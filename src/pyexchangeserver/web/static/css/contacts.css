@@ -1,0 +1,175 @@
+/* Contacts: styles of the Contacts pages only (loaded by no other page).
+   Shared look lives in tokens.css and shell.css.
+   Measured on iCloud.com. */
+
+/* ---- panes: the list pane scrolls inside, so the letter index can sit on its edge ---------- */
+
+body.app-contacts .pane-list { display: flex; flex-direction: column; overflow: hidden; }
+.contacts-list-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.contacts-live { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.contacts-selection { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0; }
+.contacts-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 24px 0; }
+.contact-list { list-style: none; margin: 0; padding: 0; }
+.contacts-live > .list-header { padding-bottom: var(--space-1); }
+
+/* ---- the Lists sidebar ------------------------------------------------------------------- */
+
+.sidebar-heading-row { display: flex; align-items: center; justify-content: space-between; }
+.icon-button {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); cursor: pointer;
+}
+.icon-button:hover { background: var(--bg-hover); color: var(--accent); }
+.sidebar-list { list-style: none; margin: 0; padding: 0; }
+.sidebar-row { display: flex; align-items: center; }
+.sidebar-row .sidebar-item { flex: 1; min-width: 0; margin-right: 0; }
+.row-menu { opacity: 0; margin-right: var(--space-2); }
+.sidebar-row:hover .row-menu,
+.row-menu[open],
+.row-menu:focus-within { opacity: 1; }
+.row-menu .menu-list { left: auto; right: 0; }
+.sidebar-note { margin: var(--space-4) var(--space-3); font-size: var(--text-small); color: var(--text-secondary); }
+
+/* ---- the list: letters, rows (17 px, surname bold, 40 px high), the index bar ---------------- */
+
+.letter-header {
+  position: sticky; top: 0; z-index: 1;
+  padding: var(--space-1) 30px; font-size: var(--text-size); font-weight: 600;
+  color: var(--text-secondary); background: var(--bg-content);
+  border-bottom: 1px solid var(--separator);
+}
+.contact-item { position: relative; }
+.contact-row {
+  display: flex; align-items: center; height: 40px; padding: 0 var(--space-3);
+  font-size: var(--text-large); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+/* the name is one inline run: the row is a flex box, which would drop the space before the surname */
+.contact-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.surname { font-weight: 700; }
+.contact-external { display: flex; align-items: center; justify-content: space-between; margin: 0 15px; }
+.contact-external .contact-row { margin: 0; font-size: var(--text-row); }
+.inline-form { margin: 0; }
+
+.contact-check { display: none; position: absolute; left: 24px; top: 12px; width: 16px; height: 16px; }
+.contacts-selection.selecting .contact-check { display: block; }
+.contacts-selection.selecting .contact-row { margin-left: 44px; }
+.selection-bar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--separator);
+  background: var(--bg-selected);
+}
+.selection-bar[hidden] { display: none; }
+.selection-bar .button:disabled { opacity: 0.45; cursor: default; }
+.selection-count { flex: 1; font-weight: 600; }
+
+.letter-index {
+  position: absolute; z-index: 2; right: 3px; top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  font-size: 11px; font-weight: 600; line-height: 1.25; color: var(--accent);
+}
+.letter-index a { padding: 0 3px; }
+.letter-index .dim { color: var(--text-tertiary); padding: 0 3px; }
+@media (max-height: 640px) { .letter-index .dim { display: none; } }
+
+/* ---- the card -------------------------------------------------------------------------- */
+
+body.app-contacts .pane-detail { overflow: auto; }
+.contact-card, .contact-edit { min-height: 100%; }
+.card-toolbar, .edit-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  height: 48px; padding: 0 var(--space-4);
+}
+.edit-toolbar { justify-content: flex-start; }
+.card-toolbar-end { display: flex; align-items: center; gap: var(--space-1); color: var(--accent); }
+.card-menu .menu-button { color: var(--accent); }
+.text-button {
+  padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-s);
+  background: transparent; color: var(--accent); font-size: var(--text-large); cursor: pointer;
+}
+.text-button:hover { background: var(--bg-hover); }
+.text-button-strong { font-weight: 600; }
+.card-column, .edit-body { max-width: 460px; margin: 0 auto; padding: var(--space-2) var(--space-5) 48px; }
+
+.card-head { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-4); }
+.contact-photo { flex: none; border-radius: 50%; object-fit: cover; }
+.contact-photo-large { width: 80px; height: 80px; }
+.monogram {
+  display: grid; place-items: center; background: #8e8e93; color: #fff;
+  font-family: var(--font-display); font-size: 30px; font-weight: 600;
+}
+.card-title h2 { font-family: var(--font-display); font-size: 24px; font-weight: 600; line-height: 1.2; }
+.card-sub { color: var(--text-secondary); font-size: var(--text-row); }
+
+.card-fields { list-style: none; margin: 0; padding: 0; }
+.card-field {
+  display: flex; align-items: flex-start; gap: var(--space-3);
+  padding: var(--space-3) 0; border-bottom: 1px solid var(--separator);
+}
+.field-icon {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  border-radius: 50%; background: var(--accent); color: #fff;
+}
+.field-icon .icon { width: 16px; height: 16px; }
+.field-body { min-width: 0; }
+.field-label { display: block; font-size: var(--text-size); color: var(--text-secondary); }
+.field-value { font-size: var(--text-large); overflow-wrap: anywhere; }
+.field-value a { color: var(--accent); }
+.notes-text { white-space: pre-wrap; }
+.card-notice { margin-top: var(--space-2); }
+.card-lists { margin-top: var(--space-4); }
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: var(--space-1) 0 0; padding: 0; }
+.chip { padding: 2px var(--space-3); border-radius: 999px; background: var(--bg-selected); }
+
+/* ---- the edit form ------------------------------------------------------------------------ */
+
+.edit-photo { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-3); }
+.photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.edit-section { margin-top: var(--space-4); }
+.edit-section > h2 { margin-bottom: var(--space-2); font-size: var(--text-row); font-weight: 600; }
+.edit-section-closed > h2 { display: inline; margin-right: var(--space-2); }
+.edit-row { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+.edit-address { margin-bottom: var(--space-3); }
+.edit-address > .edit-input { margin-bottom: var(--space-2); }
+.edit-section > .edit-input { margin-bottom: var(--space-2); }
+.edit-input, .edit-select {
+  min-width: 0; padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--separator); border-radius: var(--radius-s);
+  background: var(--bg-raised); font-size: var(--text-row);
+}
+.edit-input { flex: 1; width: 100%; }
+.edit-input[aria-invalid="true"] { border-color: var(--danger); }
+.edit-select { flex: none; max-width: 140px; }
+.edit-select-wide { flex: 1; max-width: none; }
+.edit-notes { resize: vertical; min-height: 96px; }
+.add-row {
+  display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) 0;
+  border: 0; background: transparent; color: var(--accent); font-size: var(--text-row); cursor: pointer;
+}
+.add-row[disabled] { opacity: 0.4; cursor: default; }
+.remove-row {
+  display: grid; place-items: center; flex: none; padding: 0;
+  border: 0; background: transparent; color: var(--danger); cursor: pointer;
+}
+.remove-row .icon { width: 20px; height: 20px; }
+.add-menu > .menu-button { gap: var(--space-2); justify-content: flex-start; color: var(--accent); font-size: var(--text-row); }
+.add-menu > .menu-button .icon { color: var(--accent); }
+.edit-note { margin-bottom: var(--space-2); font-size: var(--text-small); color: var(--text-secondary); }
+.form-banner { margin-bottom: var(--space-3); border-radius: var(--radius-s); }
+.delete-contact {
+  width: 100%; margin-top: var(--space-6); padding: var(--space-3);
+  border: 0; border-radius: var(--radius-m); background: var(--bg-selected);
+  color: var(--danger); font-size: var(--text-large); cursor: pointer;
+}
+.prompt-card .edit-input { width: 100%; flex: none; }
+
+@media (max-width: 760px) {
+  .contacts-scroll { max-height: 60vh; }
+}
+
+/* ---- the settings sheet (Sort Order, Display Order) ------------------------------------------- */
+
+.sidebar-heading-end { display: flex; align-items: center; gap: var(--space-1); }
+.settings-form { display: flex; flex-direction: column; gap: var(--space-3); max-width: 460px; }
+.settings-form .field-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.settings-form .edit-select { min-width: 180px; max-width: none; }
+.settings-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }

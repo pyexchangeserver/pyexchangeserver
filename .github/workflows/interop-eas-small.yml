@@ -1,0 +1,572 @@
+# Four small EAS Interop-TestSuites on CI (Phase 4, follow-on to the proven
+# MS-ASCMD harness in interop-msascmd.yml — read that file's comments first;
+# the toolchain steps here are copies).
+#
+# Builds Microsoft's MS-ASHTTP, MS-ASPROV, MS-ASNOTE, and MS-ASCNTC
+# conformance suites (VS2013-era .NET Framework + PTF 1.0.x) on
+# windows-latest, boots our Python server on loopback TLS
+# (https://localhost:8443), and runs the ASHTTP_TESTS / ASPROV_TESTS /
+# ASNOTE_TESTS / ASCNTC_TESTS selections below. Selection: 42 cases -- MS-ASHTTP 15,
+# MS-ASPROV 5, MS-ASNOTE 9, MS-ASCNTC 13. MS-ASCNTC runs in full (13 of 13).
+# Still out: ItemOperations multipart, ValidateCert, remote wipe and the
+# policy-status paths, Supported->Status 4 (the per-case blockers are in the
+# comments above each selection line).
+#
+# Steps are deliberately granular so a failure pinpoints the broken layer:
+# clone -> shim injection -> PTF install -> MSTest-v1 reference resolution ->
+# msbuild (x4) -> server boot -> staging (x2) -> vstest (x2). Everything
+# diagnostic (msbuild logs, PTF install log, PTF debug/XML logs, trx, server
+# log) is uploaded on all paths.
+
+name: Interop EAS small suites
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "interop/**"
+      - "migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/interop-eas-small.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "interop/**"
+      - "migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/interop-eas-small.yml"
+
+concurrency:
+  group: interop-eas-small-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # OfficeDev/Interop-TestSuites master as of 2025-06-25 (last upstream commit).
+  INTEROP_REPO: https://github.com/OfficeDev/Interop-TestSuites
+  INTEROP_SHA: fe87ed3253de01804a2ae6e1d0015943da6023f8
+  # Protocol Test Framework 1.0.7500.0 — the last .NET Framework (MSTest v1)
+  # PTF release; the 2.x line is .NET-only and incompatible with these suites.
+  PTF_MSI_URL: https://github.com/microsoft/ProtocolTestFramework/releases/download/1.0.7500.0/ProtocolTestFrameworkInstaller.msi
+  PTF_MSI_SHA256: 62d61320fdd17083948e2746de6ee44167bb3903aa96d933b8ac02d91dd9bf0f
+  # MSTest v1 framework assembly fallback if VS2022 no longer ships it.
+  QT_PKG_ID: VS.QualityTools.UnitTestFramework
+  QT_PKG_VERSION: 15.0.27323.2
+  # Spec Explorer 2010 Power Tool 3.5.3146.0 (marketplace MSI, Microsoft,
+  # 2013). PTF 1.0's TestTools.dll hard-references Microsoft.SpecExplorer.
+  # Runtime 2.2.0.0 (the [TestAdapter] attribute on IAdapter), so adapter
+  # creation throws FileNotFoundException without it; the PTF MSI doesn't
+  # ship it.
+  SPECEXPLORER_MSI_URL: https://marketplace.visualstudio.com/_apis/public/gallery/publishers/SpecExplorerTeam/vsextensions/SpecExplorer2010VisualStudioPowerTool-5089/3.5.3146.0/vspackage
+  SPECEXPLORER_MSI_SHA256: 97a0c5c6eb81c28cd94dba4251d77df205193538d16141d3656983aaa334a342
+  # Comma-separated explicit /Tests: lists (vstest substring-matches, so full
+  # case names, never scenario prefixes). S01_TC02/S01_TC05/S01_TC06/S02_TC01 ride
+  # the transport fixes (gzip, version-400, X-MS-RP FolderSync headers);
+  # S01_TC07/TC08 (Search LongId -> SmartForward/SmartReply by LongId) need the
+  # LongId handed out by Search. S01_TC13 is ResolveRecipients, S03_TC06 a policy
+  # status case, MSASNOTE_S02_TC01 a Search case, and the ItemOperations Fetch
+  # cases (MSASCNTC_S02_TC01-03, MSASNOTE_S03_TC01-02) need the item returned as
+  # the folder's own class with Schema; MSASCNTC_S03_TC01 needs Search to find a
+  # contact by its FileAs.
+  # Still out: S01_TC09/TC10 (meeting-request flows), MSASHTTP_S01_TC12 / S03_TC01
+  # (ItemOperations multipart), S01_TC14 (ValidateCert); S01_TC03/TC04, S02_TC03,
+  # S03_TC04 are excluded by profile; MSASPROV_S01_TC01, S02 (remote wipe) and
+  # S03_TC01/02/05 (policy status paths); MSASNOTE_S01_TC04 (Supported -> Status 4).
+  ASHTTP_TESTS: MSASHTTP_S01_TC01_VerifyContentTypeResponseHeader,MSASHTTP_S01_TC02_VerifyContentEncodingResponseHeader,MSASHTTP_S01_TC05_CommandParameter_SaveInSent_Base64,MSASHTTP_S01_TC06_CommandParameter_SaveInSent_PlainText,MSASHTTP_S01_TC07_CommandParameter_LongId_Base64,MSASHTTP_S01_TC08_CommandParameter_LongId_PlainText,MSASHTTP_S01_TC11_CommandCode_FolderRelatedCommands,MSASHTTP_S02_TC01_Verify400StatusCode,MSASHTTP_S02_TC02_Verify401StatusCode,MSASHTTP_S02_TC04_Verify404StatusCode,MSASHTTP_S02_TC05_Verify501StatusCode,MSASHTTP_S03_TC02_SetUserAgentRequestHeader,MSASHTTP_S03_TC03_SetPolicyKeyRequestHeader,MSASHTTP_S04_TC01_HTTPOPTIONS,MSASHTTP_S01_TC13_CommandCode_UserRelatedCommands
+  # Selection: the S01 acknowledge and S03 negative-status cases that our
+  # Provision implementation covers today (5 of 12); S02 remote-wipe cases wait on
+  # server-side wipe machinery.
+  ASPROV_TESTS: MSASPROV_S01_TC02_WithoutAcknowledgingSecurityPolicySettings,MSASPROV_S01_TC03_InitialPreviouslySettingUnset,MSASPROV_S03_TC03_VerifyProvisionStatus2,MSASPROV_S03_TC04_VerifyInvalidPolicyKey,MSASPROV_S03_TC06_VerifyPolicyStatus145
+  # MS-ASNOTE S01 Sync-path cases the Notes-class package covers:
+  # Categories/LastModifiedDate/MessageClass round-trip, invalid-MessageClass
+  # Status 6, and plain/HTML/RTF body-type conversion. Search (S02_TC01) and the
+  # class-correct ItemOperations Fetch with Schema (S03_TC01/TC02) run too (9 of
+  # 10 cases). Still blocked: S01_TC04 only (Supported->Status 4 needs a
+  # Sync-layer change).
+  ASNOTE_TESTS: MSASNOTE_S01_TC01_Sync_AddNote,MSASNOTE_S01_TC02_Sync_ChangeNote_WithoutBodyInRequest,MSASNOTE_S01_TC03_Sync_LastModifiedDateIgnored,MSASNOTE_S01_TC05_Sync_InvalidMessageClass,MSASNOTE_S01_TC06_Sync_AddNote_WithBodyTypes,MSASNOTE_S01_TC07_Sync_ChangeNote_Categories,MSASNOTE_S02_TC01_Search_GetZeroOrMoreNotes,MSASNOTE_S03_TC01_ItemOperations_GetZeroOrMoreNotes,MSASNOTE_S03_TC02_ItemOperations_SchemaViewFetch
+  # MS-ASCNTC S01 Sync-path cases the Contacts-class package covers:
+  # full field surface + Categories/Children round-trip, ghosted-container
+  # preserve, 300-child containers, Picture>48KB->Status 6, body truncation.
+  # Nothing is blocked: S01_TC04 (recipient-information-cache population),
+  # S02_TC01-03 (class-correct ItemOperations serialization) and S03_TC01
+  # (Search by FileAs) run too, so all 13 run.
+  ASCNTC_TESTS: MSASCNTC_S01_TC01_Sync_AddContact,MSASCNTC_S01_TC02_Sync_GhostedElements_ExceptAssistantName,MSASCNTC_S01_TC03_Sync_GhostedElement_AssistantName,MSASCNTC_S01_TC05_Sync_Status6_PictureExceeds48KB,MSASCNTC_S01_TC06_Sync_AddContact_300CategoryElements,MSASCNTC_S01_TC07_Sync_AddContact_300ChildElements,MSASCNTC_S01_TC08_Sync_TruncatedBody,MSASCNTC_S01_TC09_Sync_NonTruncatedBody,MSASCNTC_S01_TC04_Sync_RefreshRecipientInformationCache,MSASCNTC_S02_TC01_ItemOperations_RetrieveContact,MSASCNTC_S02_TC02_ItemOperations_TruncateBody,MSASCNTC_S02_TC03_ItemOperations_SchemaViewFetch,MSASCNTC_S03_TC01_Search_RetrieveContact
+  # Short paths: the suite tree nests deep enough to flirt with MAX_PATH.
+  ITS_DIR: C:\its
+  PTF_IMAGE_DIR: C:\ptf-image
+  PTF_FILES_DIR: C:\ptf-files
+  REFS_DIR: C:\refs
+  ASHTTP_RUN_DIR: C:\ashttp-run
+  ASPROV_RUN_DIR: C:\asprov-run
+  ASNOTE_RUN_DIR: C:\asnote-run
+  ASCNTC_RUN_DIR: C:\ascntc-run
+  SUT_DIR: C:\interop-sut
+  # Diagnostics all live on C:\ — upload-artifact v4 cannot compute a common
+  # root across drives (RUNNER_TEMP is on D:\ on windows-latest).
+  DIAG_DIR: C:\diag
+
+jobs:
+  eas-small:
+    name: Build 4 suites + run ASHTTP/ASPROV selections (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out our server
+        uses: actions/checkout@v5
+
+      - name: Clone Interop-TestSuites (pinned)
+        run: |
+          git config --global core.longpaths true
+          git init $env:ITS_DIR
+          git -C $env:ITS_DIR remote add origin $env:INTEROP_REPO
+          git -C $env:ITS_DIR fetch --depth 1 origin $env:INTEROP_SHA
+          git -C $env:ITS_DIR checkout --detach FETCH_HEAD
+          git -C $env:ITS_DIR log -1 --oneline
+
+      # Modern VSTest dropped the legacy TestSettings (TMI) mode, so PTF 1.0's
+      # test site is no longer registered before the first test-class ctor
+      # runs ("Unable to create instance ... Cannot get the test site").
+      # Compile an [AssemblyInitialize] shim into each suite dll that registers
+      # the site up front; the scenario classes' own ClassInitialize calls
+      # then find it and reuse it. The shim derives the suite name from the
+      # test assembly, so the same file serves all four suites (and MS-ASCMD).
+      # See interop/shim/PtfSiteBootstrap.cs.
+      - name: Inject PTF site bootstrap shim (all four suites)
+        run: |
+          foreach ($suite in "MS-ASHTTP", "MS-ASPROV", "MS-ASNOTE", "MS-ASCNTC") {
+            $ts = "$env:ITS_DIR\ExchangeActiveSync\Source\$suite\TestSuite"
+            Copy-Item "$env:GITHUB_WORKSPACE\interop\shim\PtfSiteBootstrap.cs" $ts -Force
+            $proj = Join-Path $ts "${suite}_TestSuite.csproj"
+            $anchor = '<Compile Include="TestSuiteBase.cs" />'
+            $xml = Get-Content $proj -Raw
+            if (-not $xml.Contains($anchor)) {
+              throw "shim injection anchor '$anchor' not found in $proj -- upstream csproj drifted, update this step"
+            }
+            $xml = $xml.Replace($anchor, $anchor + "`r`n" + '    <Compile Include="PtfSiteBootstrap.cs" />')
+            Set-Content $proj $xml -NoNewline
+            "PtfSiteBootstrap.cs injected into ${suite}_TestSuite.csproj (anchor: TestSuiteBase.cs)"
+          }
+
+      # PTF 1.0.x installs Microsoft.Protocols.TestTools(.VSTS) into the GAC and
+      # registers its install dir (site.ptfconfig lives there). We ALSO extract
+      # an administrative image so the same assemblies are available as loose
+      # files: they feed msbuild /p:ReferencePath and get bin-placed next to the
+      # test DLL as a GAC fallback at runtime.
+      - name: Install Protocol Test Framework 1.0.7500.0
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "ptf.msi"
+          Invoke-WebRequest -Uri $env:PTF_MSI_URL -OutFile $msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:PTF_MSI_SHA256) { throw "PTF MSI hash mismatch: $hash" }
+
+          New-Item -ItemType Directory -Force $env:DIAG_DIR | Out-Null
+          $log = Join-Path $env:DIAG_DIR "ptf-install.log"
+          $p = Start-Process msiexec -ArgumentList "/i", $msi, "/qn", "/norestart", "/l*v", $log -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Get-Content $log -Tail 80
+            throw "msiexec /i failed with $($p.ExitCode)"
+          }
+
+          $p = Start-Process msiexec -ArgumentList "/a", $msi, "/qn", "TARGETDIR=$env:PTF_IMAGE_DIR" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a (extract) failed with $($p.ExitCode)" }
+          New-Item -ItemType Directory -Force $env:PTF_FILES_DIR | Out-Null
+          Get-ChildItem $env:PTF_IMAGE_DIR -Recurse -File -Include "*.dll", "site.ptfconfig", "TestConfig.xsd" |
+            ForEach-Object { Copy-Item $_.FullName $env:PTF_FILES_DIR -Force }
+
+          "--- extracted PTF files ---"
+          Get-ChildItem $env:PTF_FILES_DIR | Select-Object Name, Length
+          "--- GAC check ---"
+          Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL" -Directory -Filter "Microsoft.Protocols.TestTools*" |
+            Select-Object -ExpandProperty Name
+
+      # Full Spec Explorer installation demands VS2010/2012, so extract the
+      # MSI administratively and GAC the runtime assemblies ourselves (the
+      # runner is admin; Publish.GacInstall handles strong-named dlls). Also
+      # bin-place them with the PTF loose files as a probing fallback. The
+      # identity check is strict: PTF binds to exactly
+      # Microsoft.SpecExplorer.Runtime, Version=2.2.0.0, token 31bf3856ad364e35.
+      #
+      # shell: powershell (5.1) is required: Publish.GacInstall lives in
+      # System.EnterpriseServices, a .NET Framework API that malfunctions
+      # under pwsh 7 (it hunts for fusion.dll next to pwsh and throws).
+      - name: Provide Spec Explorer runtime (PTF prerequisite)
+        shell: powershell
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "specexplorer.msi"
+          Invoke-WebRequest -Uri $env:SPECEXPLORER_MSI_URL -OutFile $msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:SPECEXPLORER_MSI_SHA256) { throw "Spec Explorer MSI hash mismatch: $hash" }
+
+          $img = "C:\se-image"
+          $p = Start-Process msiexec -ArgumentList "/a", $msi, "/qn", "TARGETDIR=$img" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a (extract) failed with $($p.ExitCode)" }
+
+          $dlls = Get-ChildItem $img -Recurse -File -Include "Microsoft.SpecExplorer.*.dll", "Microsoft.Xrt*.dll"
+          if (-not $dlls) { throw "no Spec Explorer assemblies in extracted image" }
+          $runtime = $dlls | Where-Object Name -eq "Microsoft.SpecExplorer.Runtime.dll" | Select-Object -First 1
+          if (-not $runtime) { throw "Microsoft.SpecExplorer.Runtime.dll not found in image" }
+          $fullName = [Reflection.AssemblyName]::GetAssemblyName($runtime.FullName).FullName
+          "runtime identity: $fullName"
+          if ($fullName -notmatch "Version=2\.2\.0\.0" -or $fullName -notmatch "31bf3856ad364e35") {
+            throw "unexpected Spec Explorer runtime identity: $fullName"
+          }
+
+          [void][Reflection.Assembly]::Load("System.EnterpriseServices, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a")
+          $publish = New-Object System.EnterpriseServices.Internal.Publish
+          foreach ($d in ($dlls | Sort-Object Name -Unique)) {
+            # GAC only the runtime pieces PTF binds to; design-time dlls
+            # (Cord tooling, Intellisense) just get bin-placed for probing.
+            if ($d.Name -match "^Microsoft\.(SpecExplorer|Xrt)\..*Runtime.*\.dll$" -or $d.Name -eq "Microsoft.SpecExplorer.Runtime.dll") {
+              "GAC + bin-place: $($d.Name)"
+              $publish.GacInstall($d.FullName)
+            } else {
+              "bin-place only: $($d.Name)"
+            }
+            Copy-Item $d.FullName $env:PTF_FILES_DIR -Force
+          }
+          "--- GAC check (v4 + legacy roots) ---"
+          $gac = @(Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL" -Directory -Filter "Microsoft.SpecExplorer*" -ErrorAction SilentlyContinue) +
+                 @(Get-ChildItem "$env:windir\assembly\GAC_MSIL" -Directory -Filter "Microsoft.SpecExplorer*" -ErrorAction SilentlyContinue)
+          $gac | Select-Object -ExpandProperty Name
+          if (-not $gac) { throw "Spec Explorer assemblies did not land in either GAC root" }
+
+      # The suites reference the MSTest v1 framework assembly by simple name
+      # (no HintPath). Prefer the copy shipped inside the installed VS; fall
+      # back to the VS2017-era NuGet repack if VS2022+ dropped it.
+      - name: Resolve MSTest v1 reference assembly (QualityTools)
+        run: |
+          New-Item -ItemType Directory -Force $env:REFS_DIR | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          "VS installation: $vs"
+          $dll = Get-ChildItem -Path (Join-Path $vs "Common7\IDE") -Recurse -File `
+            -Filter "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($dll) {
+            "Using QualityTools from VS: $($dll.FullName)"
+          } else {
+            "Not shipped with this VS; falling back to NuGet $env:QT_PKG_ID $env:QT_PKG_VERSION"
+            nuget install $env:QT_PKG_ID -Version $env:QT_PKG_VERSION -OutputDirectory "$env:RUNNER_TEMP\qtpkg" -NonInteractive
+            $dll = Get-ChildItem "$env:RUNNER_TEMP\qtpkg" -Recurse -File `
+              -Filter "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll" | Select-Object -First 1
+          }
+          if (-not $dll) { throw "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll not found (VS or NuGet)" }
+          Copy-Item $dll.FullName $env:REFS_DIR -Force
+          [Reflection.AssemblyName]::GetAssemblyName((Join-Path $env:REFS_DIR $dll.Name)).FullName
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      # VS2013-era solutions on modern tooling: retarget v4.5.1 -> v4.8 on the
+      # command line (the 4.5.1 targeting pack is not on current images) and
+      # feed the PTF + MSTest v1 assemblies via ReferencePath so the
+      # HintPath-less references resolve.
+      #
+      # shell: cmd is load-bearing. pwsh 7 mangles the semicoloned switches
+      # (MSB1006), and its `--%` stop-parsing token does NOT cmd-expand %VAR%
+      # (so %ITS_DIR% reached msbuild literally -> MSB1009). cmd expands %VAR%
+      # and hands the argument tail to msbuild verbatim. The ReferencePath
+      # VALUE must additionally be quoted: msbuild itself splits an unquoted
+      # /p: value at `;` into a second property definition (MSB1006 again,
+      # "Switch: C:\ptf-files"). The /flp semicolon is NOT quoted — there it
+      # really does separate file-logger parameters. The `>` folds this to the
+      # one physical line cmd executes.
+      - name: Build MS-ASHTTP.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeActiveSync\Source\MS-ASHTTP\MS-ASHTTP.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msashttp.log;verbosity=detailed
+
+      - name: Build MS-ASPROV.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeActiveSync\Source\MS-ASPROV\MS-ASPROV.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msasprov.log;verbosity=detailed
+
+      # MS-ASNOTE: built and run (Sync-path selection, see ASNOTE_TESTS).
+      - name: Build MS-ASNOTE.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeActiveSync\Source\MS-ASNOTE\MS-ASNOTE.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msasnote.log;verbosity=detailed
+
+      # MS-ASCNTC: built and run (Sync-path selection, see ASCNTC_TESTS).
+      - name: Build MS-ASCNTC.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeActiveSync\Source\MS-ASCNTC\MS-ASCNTC.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msascntc.log;verbosity=detailed
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies (locked)
+        run: uv sync --frozen
+
+      # Provisions the union of the interop mailboxes named in
+      # interop/ptfconfig (msascmd_*, msashttp_*, msasprov_*, msasnote_*,
+      # msascntc_*), boots the real server with a trustme TLS cert on
+      # https://localhost:8443, verifies the EAS OPTIONS handshake, and exits
+      # leaving the server running.
+      - name: Boot server + provision test users
+        run: uv run python interop/boot_server.py --work-dir $env:SUT_DIR
+
+      # The suites' ValidateServerCertificate is NOT accept-all: it tolerates
+      # an untrusted root only for strictly SELF-signed certs (Subject ==
+      # Issuer). Our trustme leaf is CA-issued, so the CA must be trusted for
+      # the chain to validate (name mismatch is separately tolerated for
+      # localhost). certutil accepts PEM directly.
+      - name: Trust the test CA (LocalMachine Root)
+        run: certutil -addstore -f Root "$env:SUT_DIR\ca.pem"
+
+      - name: Loopback sanity probe (OPTIONS)
+        run: |
+          $resp = Invoke-WebRequest -Method Options -Uri "https://localhost:8443/Microsoft-Server-ActiveSync" -SkipCertificateCheck
+          "HTTP $($resp.StatusCode)"
+          "MS-ASProtocolVersions: $($resp.Headers['MS-ASProtocolVersions'])"
+          "MS-ASProtocolCommands: $($resp.Headers['MS-ASProtocolCommands'])"
+
+      # vstest legacy (.testsettings) deployment was removed from modern VSTest,
+      # so replicate the suite testsettings' <Deployment> list by hand into one
+      # flat run directory per suite: test binaries, ptfconfig set, response
+      # XSDs (read relative to CWD), SUT-control ps1 scripts, PTF loose files.
+      # Our interop/ptfconfig overrides are copied LAST so they win. That
+      # directory now holds configs for five suites — harmless (distinct
+      # filenames per suite) and it keeps this step a single wildcard copy.
+      - name: Stage MS-ASHTTP run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeActiveSync\Source"
+          $ts = "$src\MS-ASHTTP\TestSuite"
+          New-Item -ItemType Directory -Force $env:ASHTTP_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:ASHTTP_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-ASHTTP_TestSuite.ptfconfig" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASHTTP_TestSuite.deployment.ptfconfig" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASHTTP_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASHTTP_RequirementSpecification.xml" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$ts\Resources\EmailWithAttachment.txt" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$src\Common\ActiveSyncClient\SchemaValidation\*.xsd" $env:ASHTTP_RUN_DIR -Force
+          # MS-ASHTTP's one SUT-control script ships in Common, not under the
+          # suite's Adapter dir like the others.
+          Copy-Item "$src\Common\Common\CommonScript\ConfigureSSLSetting.ps1" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:ASHTTP_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:ASHTTP_RUN_DIR -Force
+          # Our overrides last: SUT host/creds/EAS 16.1 (see interop/ptfconfig/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\*.ptfconfig" $env:ASHTTP_RUN_DIR -Force
+          # SUT-control scripts last, over the stock Exchange-remoting ones:
+          # our ConfigureSSLSetting stub wins (see interop/sut-scripts/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\sut-scripts\*.ps1" $env:ASHTTP_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:ASHTTP_RUN_DIR | Select-Object Name, Length
+
+      - name: Stage MS-ASPROV run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeActiveSync\Source"
+          $ts = "$src\MS-ASPROV\TestSuite"
+          New-Item -ItemType Directory -Force $env:ASPROV_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:ASPROV_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-ASPROV_TestSuite.ptfconfig" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASPROV_TestSuite.deployment.ptfconfig" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASPROV_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASPROV_RequirementSpecification.xml" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$src\Common\ActiveSyncClient\SchemaValidation\*.xsd" $env:ASPROV_RUN_DIR -Force
+          # Stock SUT scripts first so the layout matches the stock deployment;
+          # our interop/sut-scripts versions overwrite them below.
+          Copy-Item "$src\MS-ASPROV\Adapter\SUTControlAdapter\Implementation\*.ps1" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:ASPROV_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:ASPROV_RUN_DIR -Force
+          # Our overrides last: SUT host/creds/EAS 16.1 (see interop/ptfconfig/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\*.ptfconfig" $env:ASPROV_RUN_DIR -Force
+          # SUT-control scripts last, over the stock Exchange-remoting ones:
+          # they shell to `uv run pyexchange-admin` against the live store
+          # (see interop/sut-scripts/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\sut-scripts\*.ps1" $env:ASPROV_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:ASPROV_RUN_DIR | Select-Object Name, Length
+
+      # MS-ASNOTE and MS-ASCNTC declare only a managed protocol adapter (no
+      # SUT-control ps1), so their staging is the ASPROV shape minus the SUT
+      # scripts. ASNOTE's ptfconfig override uses the SINGULAR UserName; ASCNTC
+      # uses User1Name/User2Name (interop/ptfconfig/).
+      - name: Stage MS-ASNOTE run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeActiveSync\Source"
+          $ts = "$src\MS-ASNOTE\TestSuite"
+          New-Item -ItemType Directory -Force $env:ASNOTE_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:ASNOTE_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-ASNOTE_TestSuite.ptfconfig" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASNOTE_TestSuite.deployment.ptfconfig" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASNOTE_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASNOTE_RequirementSpecification.xml" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$src\Common\ActiveSyncClient\SchemaValidation\*.xsd" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:ASNOTE_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:ASNOTE_RUN_DIR -Force
+          # Our overrides last: SUT host/creds/EAS 16.1 (see interop/ptfconfig/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\*.ptfconfig" $env:ASNOTE_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:ASNOTE_RUN_DIR | Select-Object Name, Length
+
+      - name: Stage MS-ASCNTC run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeActiveSync\Source"
+          $ts = "$src\MS-ASCNTC\TestSuite"
+          New-Item -ItemType Directory -Force $env:ASCNTC_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:ASCNTC_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-ASCNTC_TestSuite.ptfconfig" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASCNTC_TestSuite.deployment.ptfconfig" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASCNTC_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$ts\MS-ASCNTC_RequirementSpecification.xml" $env:ASCNTC_RUN_DIR -Force
+          # SmallPhoto.jpg / BigPhoto.jpg are read relative to CWD (Picture cases).
+          Copy-Item "$ts\Resources\*" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$src\Common\ActiveSyncClient\SchemaValidation\*.xsd" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:ASCNTC_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:ASCNTC_RUN_DIR -Force
+          # Our overrides last: SUT host/creds/EAS 16.1 (see interop/ptfconfig/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\*.ptfconfig" $env:ASCNTC_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:ASCNTC_RUN_DIR | Select-Object Name, Length
+
+      # vswhere runs in pwsh (path juggling is easier there); the resolved
+      # vstest path is exported through $GITHUB_ENV so the cmd run steps below
+      # can expand it as %VSTEST_EXE%.
+      - name: Resolve vstest.console.exe
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products * -find "Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" | Select-Object -First 1
+          if (-not $vstest) { throw "vstest.console.exe not found" }
+          "vstest: $vstest"
+          "--- available test adapters (MSTest v1 support check) ---"
+          Get-ChildItem (Join-Path (Split-Path $vstest) "Extensions") -Filter "*.dll" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty Name
+          "VSTEST_EXE=$vstest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # No /Settings: the shipped runsettings force ForcedLegacyMode/
+      # testsettings (the removed TMI runner), and a minimal runsettings with
+      # DeploymentEnabled=false is IGNORED by this executor (verified via the
+      # effective-settings dump in vstest-diag.log) -- the v1 adapter always
+      # deploys to a timestamped TestResults\Deploy_...\Out dir. The bootstrap
+      # shim copies the staged files into that dir at AssemblyInitialize time
+      # instead (see interop/shim/PtfSiteBootstrap.cs); the step-level RUN_DIR
+      # tells it which staged dir to copy from. CWD must still be the staged
+      # dir: the suite's client reads XSDs relative to it.
+      #
+      # shell: cmd for the same reason as the build steps: pwsh mangles the
+      # semicolon in /logger:trx;LogFileName=... and `--%` does not expand
+      # %VAR%. cmd expands %VSTEST_EXE%/%ASHTTP_TESTS% and passes the
+      # argument tail through untouched.
+      - name: Run selected MS-ASHTTP cases
+        shell: cmd
+        working-directory: C:\ashttp-run
+        env:
+          RUN_DIR: C:\ashttp-run
+        run: >
+          "%VSTEST_EXE%" MS-ASHTTP_TestSuite.dll
+          /Tests:%ASHTTP_TESTS%
+          /logger:trx;LogFileName=ashttp.trx
+          /Diag:C:\ashttp-run\TestResults\vstest-diag.log
+
+      # !cancelled(): a red ASHTTP step must not mask the ASPROV result — the
+      # two suites share nothing but the server, and we want both verdicts
+      # from one run.
+      - name: Run selected MS-ASPROV cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\asprov-run
+        env:
+          RUN_DIR: C:\asprov-run
+        run: >
+          "%VSTEST_EXE%" MS-ASPROV_TestSuite.dll
+          /Tests:%ASPROV_TESTS%
+          /logger:trx;LogFileName=asprov.trx
+          /Diag:C:\asprov-run\TestResults\vstest-diag.log
+
+      # !cancelled() as above: each suite shares only the server, so one red
+      # step must not mask the others' verdicts.
+      - name: Run selected MS-ASNOTE cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\asnote-run
+        env:
+          RUN_DIR: C:\asnote-run
+        run: >
+          "%VSTEST_EXE%" MS-ASNOTE_TestSuite.dll
+          /Tests:%ASNOTE_TESTS%
+          /logger:trx;LogFileName=asnote.trx
+          /Diag:C:\asnote-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-ASCNTC cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\ascntc-run
+        env:
+          RUN_DIR: C:\ascntc-run
+        run: >
+          "%VSTEST_EXE%" MS-ASCNTC_TestSuite.dll
+          /Tests:%ASCNTC_TESTS%
+          /logger:trx;LogFileName=ascntc.trx
+          /Diag:C:\ascntc-run\TestResults\vstest-diag.log
+
+      - name: Stop server + tail its log
+        if: always()
+        run: |
+          $pidFile = Join-Path $env:SUT_DIR "server.pid"
+          if (Test-Path $pidFile) {
+            $srvPid = Get-Content $pidFile
+            Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
+            "stopped server (pid $srvPid)"
+          }
+          $log = Join-Path $env:SUT_DIR "server.log"
+          if (Test-Path $log) {
+            "--- server.log (tail) ---"
+            Get-Content $log -Tail 100
+          }
+
+      - name: Upload logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eas-small-interop-run
+          if-no-files-found: warn
+          path: |
+            C:\ashttp-run\TestResults\**
+            C:\ashttp-run\*_DebugLog.txt
+            C:\ashttp-run\*_Log.xml
+            C:\asprov-run\TestResults\**
+            C:\asprov-run\*_DebugLog.txt
+            C:\asprov-run\*_Log.xml
+            C:\asnote-run\TestResults\**
+            C:\asnote-run\*_DebugLog.txt
+            C:\asnote-run\*_Log.xml
+            C:\ascntc-run\TestResults\**
+            C:\ascntc-run\*_DebugLog.txt
+            C:\ascntc-run\*_Log.xml
+            C:\interop-sut\server.log
+            C:\diag\**

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# pyx-litestream <litestream arguments...>
+#
+# Runs the Litestream binary with this box's config (/etc/pyexchangeserver/litestream.yml) and the
+# bucket credentials (/etc/pyexchangeserver/backup/s3.env) loaded -- the config refers to them as
+# ${...}, so a bare `litestream restore ...` fails with "bucket required". Examples:
+#
+#   (PYX_DB_FILE is the database, /var/lib/pyexchange/pyexchange.db unless ops.env says otherwise)
+#   pyx-litestream status                                      # local position
+#   pyx-litestream ltx -level 9 "$PYX_DB_FILE"     # the daily snapshots
+#   pyx-litestream restore -o /var/tmp/restore.db "$PYX_DB_FILE"
+#   pyx-litestream restore -timestamp 2026-10-15T09:30:00Z -o /var/tmp/restore.db "$PYX_DB_FILE"
+#   pyx-litestream sync -wait "$PYX_DB_FILE"      # push everything now
+#   pyx-litestream list                                        # is the daemon replicating?
+#
+# Secrets are loaded into this process's environment only; nothing is printed. The umask is 077: Litestream
+# creates the file named by -o with the process umask (a root shell has 022), and a restored copy of the whole
+# mail database must be owner-only from the moment it exists.
+set -euo pipefail
+umask 077
+# ops.env (the same file lib.sh and pyxops read) may move the state directory or name the database file
+PYX_OPS_ENV="${PYX_OPS_ENV:-/etc/pyexchangeserver/ops.env}"
+# shellcheck disable=SC1090
+if [[ -r "$PYX_OPS_ENV" ]]; then set -a; . "$PYX_OPS_ENV"; set +a; fi
+PYX_STATE_DIR="${PYX_STATE_DIR:-/var/lib/pyexchange}"
+export PYX_DB_FILE="${PYX_DB_FILE:-$PYX_STATE_DIR/pyexchange.db}"   # litestream.yml's database: ${PYX_DB_FILE}
+BACKUP_DIR="${PYX_OPS_BACKUP_DIR:-/etc/pyexchangeserver/backup}"
+[[ -r "$BACKUP_DIR/s3.env" ]] || { echo "pyx-litestream: cannot read $BACKUP_DIR/s3.env (run as root)" >&2; exit 1; }
+set -a
+# shellcheck disable=SC1091
+. "$BACKUP_DIR/s3.env"
+set +a
+export LITESTREAM_CONFIG="${LITESTREAM_CONFIG:-/etc/pyexchangeserver/litestream.yml}"
+exec "${PYX_LITESTREAM_BIN:-/usr/local/bin/litestream}" "$@"

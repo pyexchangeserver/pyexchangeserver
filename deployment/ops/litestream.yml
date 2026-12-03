@@ -1,0 +1,74 @@
+# Litestream 0.5 -- continuous, encrypted replication of the pyexchangeserver database.
+#
+# Installed to /etc/pyexchangeserver/litestream.yml by install.sh. NO secrets live in this file:
+#   * the S3 access key / secret come from the environment (LITESTREAM_ACCESS_KEY_ID /
+#     LITESTREAM_SECRET_ACCESS_KEY) and the bucket + endpoint from PYX_BACKUP_BUCKET /
+#     PYX_BACKUP_ENDPOINT, all loaded from /etc/pyexchangeserver/backup/s3.env (root-only) by the
+#     systemd unit (and by pyxops for the monitor and the restore drill);
+#   * the SSE-C key is read from /etc/pyexchangeserver/backup/ssec.key. Every object in the bucket is
+#     encrypted server-side with it; without that key a read is refused and a restore fails. The owner
+#     keeps a copy of the key -- it is NOT in the nightly config bundle and NOT in git.
+#
+# Litestream expands ${VAR} itself; never put a literal secret here. ${PYX_DB_FILE} (the database,
+# /var/lib/pyexchange/pyexchange.db unless /etc/pyexchangeserver/ops.env says otherwise) is set by
+# pyx-litestream (which litestream.service runs) and, for the restore drill and the monitor's
+# direct calls of the binary, by pyxops (Secrets.litestream_env).
+
+logging:
+  level: info
+  type: text
+  stderr: false
+
+# Control socket (root-only): lets the monitor ask "is it replicating, when did it last sync?" and
+# lets an operator force a sync (`litestream sync -wait <db>`) without signalling the daemon.
+socket:
+  enabled: true
+  path: /run/litestream.sock
+  permissions: 0600
+
+# ---- Retention: point-in-time restore for the last 30+ days --------------------------------------
+# Litestream 0.5 stores the database as LTX files: L0 = every replicated transaction batch (kept
+# 5 minutes after being compacted), compacted upward L1 (30 s) -> L2 (5 min) -> L3 (1 h), plus a
+# full SNAPSHOT (level 9) every `snapshot.interval`. Snapshots older than `snapshot.retention` are
+# deleted, and so is every lower-level file older than the oldest kept snapshot. A restore to time T
+# needs a snapshot older than T plus the LTX files after it, so the restore window is
+# `snapshot.retention` minus one snapshot interval:
+#   retention 768 h (32 d) - interval 24 h = 31 days of point-in-time restore, to within seconds.
+# Cost: the database is small (~4 MB today); 33 snapshots at roughly 1 MB compressed each plus the
+# transaction files is tens of MB of bucket. Object count is the thing that grows with activity
+# (at most ~3000 small files/day while the database changes constantly), which only affects how long
+# a `--timestamp` restore spends listing them -- seconds to a couple of minutes, never a problem.
+snapshot:
+  interval: 24h
+  retention: 768h
+
+# (levels / l0-retention are left at Litestream's defaults: 30s, 5m, 1h and 5m.)
+
+dbs:
+  - path: ${PYX_DB_FILE}
+    # Litestream's own bookkeeping (local LTX files). Kept OUT of the app directory (a git checkout) so
+    # deploy.sh's "refuse a dirty work tree" check is never tripped by it.
+    meta-path: /var/lib/litestream/pyexchange
+
+    # How Litestream coexists with the server (tested with the real app writing, see
+    # docs/operations.md): it keeps one long read transaction and does its own PASSIVE checkpoints
+    # (never blocking readers or writers) -- every minute or 1000 pages (~4 MB) of WAL. The server's
+    # own default auto-checkpoint therefore only ever makes partial progress; that is fine. Only if
+    # the WAL somehow passes truncate-page-n (~500 MB) does it escalate to one brief TRUNCATE
+    # checkpoint, and the server's busy_timeout=5000 absorbs the pause. No change to the server's
+    # SQLite settings is needed.
+    monitor-interval: 1s
+    checkpoint-interval: 1m
+    min-checkpoint-page-count: 1000
+    truncate-page-n: 121359
+
+    replica:
+      type: s3
+      bucket: ${PYX_BACKUP_BUCKET}
+      path: pyexchange/db
+      endpoint: ${PYX_BACKUP_ENDPOINT}
+      region: hel1
+      force-path-style: true
+      sync-interval: 1s
+      sse-customer-algorithm: AES256
+      sse-customer-key-path: /etc/pyexchangeserver/backup/ssec.key

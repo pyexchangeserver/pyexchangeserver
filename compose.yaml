@@ -1,0 +1,203 @@
+# pyexchangeserver on a ROOTLESS Docker host. The full guide is docs/install-docker.md;
+# read its "Client addresses" section BEFORE the first `up`.
+#
+#   docker compose up -d --build            # the server, with ONE volume (pyx-data -> /data)
+#   docker compose logs pyexchange          # the first run prints the setup URL and token here
+#   docker compose --profile rspamd up -d   # + rspamd, Redis and a private resolver (optional)
+#   docker compose --profile backup up -d   # + Litestream, replicating the database to S3 (optional)
+#   docker compose --profile monitor up -d  # + the monitor, ntfy alerts, restore drill, DMARC digest (optional)
+#
+# THE ONE VOLUME. The server keeps all of its state in `pyx-data` (mounted at /data): the database and its
+# -wal / -shm, the DKIM keys, the ACME account and certificates, the setup state, the restart marker.
+# Back that volume up (docs/install-docker.md) and nothing else of the server is lost. The two optional
+# profiles do NOT fit in it, and they say so below:
+#   * rspamd profile : three more small volumes (rspamd's Bayes/statistics, Redis, the generated
+#                      rspamd configuration). All are disposable: losing them loses the spam filter's
+#                      learning, never mail.
+#   * backup profile : NO extra volume. Litestream mounts pyx-data (it must read the database's WAL) and
+#                      keeps its bookkeeping beside the database, inside the same volume; its S3 keys
+#                      and its encryption key come from secrets files, not a volume.
+#   * monitor profile: NO extra volume. It mounts pyx-data too (its state is in /data/monitor, the
+#                      restore drill's scratch copies in /data/.drill-tmp) and reads secrets/monitor.env.
+#
+# THE SOURCE ADDRESS of every client must reach the server. Rootless Docker's default port driver rewrites
+# every client to one internal address, which breaks SPF, DMARC, greylisting and the login limiter. Set
+# the slirp4netns port driver (or pasta) in dockerd-rootless BEFORE starting this file, see docs/install-docker.md.
+# The server warns on its Health page when every recent client has the same address.
+#
+# The Docker socket is never mounted into any container here.
+
+name: pyexchange
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  pyexchange:
+    <<: *hardening
+    image: ${PYX_IMAGE:-pyexchangeserver:local}
+    build: .
+    init: true
+    user: "10001:10001"
+    volumes:
+      - pyx-data:/data
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    ports:
+      # host port : container port. The host ports below 1024 need, ONCE on the host:
+      #   sudo sysctl -w net.ipv4.ip_unprivileged_port_start=25     (persist it in /etc/sysctl.d/)
+      - "25:2525"      # SMTP (inbound mail)
+      - "587:2587"     # submission (STARTTLS)
+      - "465:2465"     # SMTPS (implicit TLS)
+      - "443:8443"     # HTTPS: webmail, admin, Exchange ActiveSync, EWS, Autodiscover
+      - "80:8080"      # HTTP-01 (certificates) and the redirect to HTTPS
+      - "8445:8445"    # the first-run wizard (answers only until it is finished)
+    stop_grace_period: 30s
+    # Extra PYEXCHANGE_* settings (rspamd's address, a smarthost ...) go in pyexchange.env next to this
+    # file; Compose (2.24 or newer) skips it when it does not exist. A setting given here is an env
+    # setting and shows read-only in the admin panel.
+    env_file:
+      - path: ./pyexchange.env
+        required: false
+
+  # ---- optional: rspamd (spam filtering) -------------------------------------------------------------
+  # Put PYX_RSPAMD_PASSWORD in .env, then add to pyexchange.env:
+  #   PYEXCHANGE_RSPAMD_URL=http://rspamd:11333
+  #   PYEXCHANGE_RSPAMD_PASSWORD=<the same password>
+  # and run `docker compose --profile rspamd up -d` (docs/install-docker.md, section 10).
+  rspamd-init:
+    image: rspamd/rspamd:4.2.0@sha256:063ba7817e2ffba07a8b7ec8224dcdcecf74aefad551f5cae6196dbf3e58603f
+    profiles: [rspamd]
+    restart: "no"
+    user: "0:0"            # root INSIDE the user namespace: it only writes the generated configuration
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, CHOWN, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PYX_RSPAMD_PASSWORD: ${PYX_RSPAMD_PASSWORD:-}
+    volumes:
+      - pyx-rspamd-conf:/out
+      - ./deployment/rspamd/local.d:/src:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ -n "$$PYX_RSPAMD_PASSWORD" ] || { echo "set PYX_RSPAMD_PASSWORD (openssl rand -hex 16) in .env" >&2; exit 1; }
+        HASH="$$(rspamadm pw -p "$$PYX_RSPAMD_PASSWORD")"
+        cp /src/* /out/
+        printf 'count = 1;\npassword = "%s";\nenable_password = "%s";\nallow_file_and_shm_inputs = false;\n' "$$HASH" "$$HASH" > /out/worker-controller.inc
+        printf 'allow_file_and_shm_inputs = false;\n' > /out/worker-normal.inc
+        printf 'servers = "rspamd-redis:6379";\n' > /out/redis.conf
+        printf 'backend = "redis";\nautolearn = false;\n' > /out/classifier-bayes.conf
+        printf 'dns {\n  nameserver = ["172.31.53.53:53"];\n}\n' > /out/options.inc
+        printf 'enabled = false;\n' > /out/worker-proxy.inc
+        printf 'enabled = false;\n' > /out/worker-fuzzy.inc
+        chmod 0644 /out/*
+
+  rspamd:
+    <<: *hardening
+    image: rspamd/rspamd:4.2.0@sha256:063ba7817e2ffba07a8b7ec8224dcdcecf74aefad551f5cae6196dbf3e58603f
+    profiles: [rspamd]
+    read_only: false       # rspamd writes its run and log directories
+    depends_on:
+      rspamd-init: {condition: service_completed_successfully}
+      rspamd-redis: {condition: service_started}
+      rspamd-unbound: {condition: service_started}
+    environment:
+      RSPAMD_LOCAL_ADDR: 0.0.0.0
+    volumes:
+      - pyx-rspamd-conf:/etc/rspamd/local.d:ro
+      - pyx-rspamd-data:/var/lib/rspamd
+    mem_limit: 512m
+    # no published port: only the server (same network) reaches 11333 / 11334
+
+  rspamd-redis:
+    <<: *hardening
+    image: redis:7.4.11-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    profiles: [rspamd]
+    # Start as the image's redis user: its entrypoint's switch from root needs capabilities that
+    # cap_drop removes ("setpriv: setresuid failed"). The volume takes the image's /data owner.
+    user: "999:1000"
+    command: ["redis-server", "--save", "300", "10", "--appendonly", "no", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - pyx-redis-data:/data
+    mem_limit: 256m
+
+  rspamd-unbound:
+    image: pyx-unbound:alpine3.24.2
+    build: ./deployment/rspamd/unbound
+    profiles: [rspamd]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    networks:
+      default:
+        ipv4_address: 172.31.53.53   # fixed: it is rspamd's resolver (rspamd-init writes the address)
+
+  # ---- optional: Litestream (continuous, encrypted replication of the database to S3) ------------------
+  # Needs two files next to this one, mode 0600 (docs/install-docker.md, section 7):
+  #   secrets/litestream.env   LITESTREAM_ACCESS_KEY_ID, LITESTREAM_SECRET_ACCESS_KEY, PYX_BACKUP_BUCKET, PYX_BACKUP_ENDPOINT,
+  #                            and PYX_BACKUP_REGION if the provider needs one
+  #   secrets/ssec.key         the SSE-C key (keep a copy elsewhere: without it a restore fails)
+  litestream:
+    <<: *hardening
+    image: litestream/litestream:0.5.17@sha256:4b02b9859a6b6b4087d8b8944e15f7e984bd7957cba322bbeee38b0e27b9656a
+    profiles: [backup]
+    user: "10001:10001"    # the uid that owns the database
+    depends_on: [pyexchange]
+    env_file: ./secrets/litestream.env
+    volumes:
+      - pyx-data:/data     # the SAME volume: Litestream reads the WAL; its meta-path is inside it too
+      - ./deployment/docker/litestream.yml:/etc/litestream.yml:ro
+      - ./secrets/ssec.key:/run/secrets/ssec.key:ro
+    tmpfs:
+      - /tmp
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+
+  # ---- optional: the monitor (checks and ntfy alerts every 5 minutes, weekly restore drill and DMARC digest) ----
+  # One small scheduler (python -m pyxops.scheduler) running the ops tools that are in the image. Reads, in
+  # secrets/ next to this file (docs/install-docker.md, section 10):
+  #   secrets/monitor.env      PYX_NTFY_URL (the alert topic) and, optionally, PYX_HEALTHCHECK_URL (dead-man ping)
+  # and, for the drill and the replication checks, the files of the backup profile (litestream.env, ssec.key).
+  # It has no Docker socket: it checks rspamd and Redis over the network. Run one pass by hand with
+  #   docker compose run --rm monitor python -m pyxops.monitor --dry-run
+  monitor:
+    <<: *hardening
+    image: ${PYX_IMAGE:-pyexchangeserver:local}
+    profiles: [monitor]
+    init: true
+    user: "10001:10001"
+    depends_on: [pyexchange]
+    command: ["python", "-m", "pyxops.scheduler"]
+    environment:
+      PYX_OPS_DEPLOYMENT: docker
+    env_file:
+      - path: ./pyexchange.env      # the server's own names (host name, rspamd address ...), read-only here
+        required: false
+    volumes:
+      - pyx-data:/data              # the SAME volume: the database (read-only opens), the monitor's state, the drill's copies
+      - ./deployment/docker/litestream.yml:/etc/litestream.yml:ro
+      - ./secrets:/run/secrets:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 384m
+    healthcheck:
+      disable: true                 # the image's check probes the server's SMTP port, which is not here
+    # no published port
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.53.0/24
+
+volumes:
+  # A fixed name (not prefixed with the project's): the backup and restore commands of
+  # docs/install-docker.md name the volume pyx-data.
+  pyx-data:
+    name: pyx-data
+  pyx-rspamd-conf:
+  pyx-rspamd-data:
+  pyx-redis-data:

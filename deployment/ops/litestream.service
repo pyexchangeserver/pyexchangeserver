@@ -1,0 +1,27 @@
+[Unit]
+Description=Litestream: continuous encrypted replication of the pyexchangeserver database
+Documentation=https://github.com/pyexchangeserver/pyexchangeserver https://github.com/pyexchangeserver/pyexchangeserver/blob/main/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+# Start BEFORE the server (replication is already watching when it first writes) and therefore
+# stop AFTER it: systemd reverses the order on shutdown, so Litestream does its final sync once the
+# server has stopped writing. No Requires=/BindsTo=: a Litestream problem never takes mail down.
+Before=pyexchangeserver.service
+
+[Service]
+Type=simple
+User=root
+# LITESTREAM_ACCESS_KEY_ID, LITESTREAM_SECRET_ACCESS_KEY, PYX_BACKUP_BUCKET, PYX_BACKUP_ENDPOINT
+# (pyx-litestream loads s3.env and ops.env, and sets PYX_DB_FILE, the database litestream.yml names)
+ExecStart=/usr/local/sbin/pyx-litestream replicate -config /etc/pyexchangeserver/litestream.yml
+Restart=always
+RestartSec=10
+# SIGTERM makes it flush the last transactions before exiting
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

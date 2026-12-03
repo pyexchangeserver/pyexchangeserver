@@ -1,0 +1,1180 @@
+"""The compose panel, autosave, attachments and Send, through the endpoints the page's
+script calls. No test mails a real address: remote recipients are ``@example.invalid`` and the
+harness has no relay (the message is queued in ``OutboundMessage`` and goes nowhere)."""
+
+from __future__ import annotations
+
+import json
+import tracemalloc
+
+from aiohttp import FormData
+from lxml import html as lxml_html
+from sqlalchemy import select
+
+from pyexchangeserver.compose import MSG_IN_REPLY_TO, MSG_REFERENCES
+from pyexchangeserver.replystate import LAST_VERB_KEY
+from pyexchangeserver.store import (
+    Folder,
+    Item,
+    OutboundMessage,
+    RecipientType,
+    SpecialFolder,
+    add_alias,
+    session_scope,
+    user_by_address,
+)
+from pyexchangeserver.store.service import folder_by_role
+from pyexchangeserver.web.apps.mail import drafts
+
+from ..harness import ORIGIN
+from ..helpers import assert_clean_markup, assert_cross_mailbox_404
+from .helpers import PNG, Mail, mids_in
+
+CID = "0123456789abcdef0123456789abcdef"
+HOSTILE_EDITOR_HTML = (
+    '<p onclick="x()">Hi <img src="data:image/png;base64,AAAA"> <script>bad()</script>'
+    '<a href="javascript:x()">l</a><a href="https://ok.example/">ok</a></p>'
+)
+
+
+async def post(harness, path, data=None, *, client=None, **headers):  # noqa: ANN001, ANN201
+    client = client or harness.client
+    token = await harness.csrf_token(client)
+    return await client.post(
+        path,
+        data=data,
+        headers={"Origin": ORIGIN, "X-CSRF-Token": token, **headers},
+        allow_redirects=False,
+    )
+
+
+def form(**fields):  # noqa: ANN003, ANN201
+    """What compose.js posts: lists become repeated fields."""
+    pairs: list[tuple[str, str]] = []
+    base = {"compose_id": CID, "from": "", "subject": "", "body": "<div>hi</div>"}
+    base.update(fields)
+    for key, value in base.items():
+        if isinstance(value, list | tuple):
+            pairs += [(key, v) for v in value]
+        elif value is not None:
+            pairs.append((key, str(value)))
+    return pairs
+
+
+def stored_draft(mail: Mail, mid: int | None = None):  # noqa: ANN201
+    with session_scope(mail.harness.factory) as session:
+        folder = folder_by_role(session, mail.mailbox_id, SpecialFolder.DRAFTS)
+        assert folder is not None
+        items = session.scalars(select(Item).where(Item.folder_id == folder.id)).all()
+        found = [i for i in items if mid is None or i.mid == mid]
+        assert len(found) == 1, f"{len(found)} drafts"
+        item = found[0]
+        return {
+            "mid": item.mid,
+            "cn": item.change_number,
+            "subject": item.subject,
+            "body": item.body,
+            "type": item.native_body_type,
+            "rows": sorted(
+                (int(r.recipient_type), r.email_address, r.display_name) for r in item.recipients
+            ),
+            "props": {p.prop_key: p.value_text for p in item.properties},
+            "mime": item.mime_blob,
+            "attachments": [(a.attach_number, a.name, a.size) for a in item.attachments],
+            "message_id": item.internet_message_id,
+        }
+
+
+async def test_a_blank_panel_a_to_link_and_the_form_it_posts(mail_web) -> None:
+    harness, mail = mail_web
+    page = await harness.client.get("/mail/compose")
+    text = await page.text()
+    assert page.status == 200 and 'id="compose"' in text and 'id="mail-list"' in text
+    assert_clean_markup(text)
+    tree = lxml_html.fromstring(text)
+    panel = tree.xpath('//*[@id="compose"]')[0]
+    assert len(panel.get("data-compose-id")) == 32
+    assert panel.get("data-mid") is None
+    fragment = await (
+        await harness.client.get("/mail/compose", headers={"HX-Request": "true"})
+    ).text()
+    assert 'id="mail-list"' not in fragment and 'id="compose"' in fragment
+    chips = lxml_html.fromstring(
+        await (
+            await harness.client.get(
+                "/mail/compose?to=Ada%20Lovelace%20%3Cada@example.net%3E&to=bob@example.net"
+            )
+        ).text()
+    ).xpath('//*[@data-chips="to"]/span[contains(@class, "chip")]')
+    assert [(c.get("data-name"), c.get("data-address")) for c in chips] == [
+        ("Ada Lovelace", "ada@example.net"),
+        ("", "bob@example.net"),
+    ]
+    assert (await harness.client.get("/mail/compose?reply=99999")).status == 404
+    assert (await harness.client.get("/mail/compose?reply=abc")).status == 404
+
+
+async def test_a_reply_quotes_the_cleaned_original_and_threads(mail_web) -> None:
+    harness, mail = mail_web
+    mid = mail.deliver(
+        sender="Bob Sender <bob@example.net>",
+        to="alice@example.invalid, Carl <carl@example.net>",
+        cc="dee@example.net",
+        subject="Plan",
+        html='<p>Meet at <b>noon</b></p><img src="https://track.example/p.gif">'
+        '<script>alert(1)</script><p style="color:red;position:fixed">styled</p>',
+        message_id="<orig@t.invalid>",
+        references="<root@t.invalid>",
+    )
+    reply = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?reply={mid}")).text()
+    )
+    assert reply.xpath('//*[@id="compose-subject"]/@value') == ["Re: Plan"]
+    assert [
+        c.get("data-address")
+        for c in reply.xpath('//*[@data-chips="to"]/span[contains(@class,"chip")]')
+    ] == ["bob@example.net"]
+    assert not reply.xpath('//*[@data-chips="cc"]/span[contains(@class,"chip")]')
+    assert reply.xpath('//input[@name="in_reply_to"]/@value') == ["<orig@t.invalid>"]
+    assert reply.xpath('//input[@name="references"]/@value') == [
+        "<root@t.invalid> <orig@t.invalid>"
+    ]
+    initial = reply.xpath('//textarea[@id="compose-initial"]')[0].text
+    assert "wrote:" in initial and "Bob Sender" in initial and "Meet at" in initial
+    assert "<img" not in initial and "script" not in initial and "track.example" not in initial
+    assert "position" not in initial, "the quoted/edited policy drops what the display policy drops"
+    assert reply.xpath('//*[@id="compose"]/@data-source') == [f"102:{mid}"]
+    all_ = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?replyall={mid}")).text()
+    )
+    assert sorted(
+        c.get("data-address")
+        for c in all_.xpath('//*[@data-chips="cc"]/span[contains(@class,"chip")]')
+    ) == [
+        "carl@example.net",
+        "dee@example.net",
+    ], "Reply All: the others, never yourself"
+    assert all_.xpath('//*[@id="compose"]/@data-source') == [f"103:{mid}"]
+    forward = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?forward={mid}")).text()
+    )
+    assert forward.xpath('//*[@id="compose-subject"]/@value') == ["Fwd: Plan"]
+    assert not forward.xpath('//*[@data-chips="to"]/span[contains(@class,"chip")]')
+    assert "Begin forwarded message" in forward.xpath('//textarea[@id="compose-initial"]')[0].text
+    assert forward.xpath('//*[@id="compose"]/@data-source') == [f"104:{mid}"]
+
+
+async def test_the_signature_and_include_original_preferences_shape_a_reply(mail_web) -> None:
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Q", text="Original words.\n")
+    from pyexchangeserver.web.apps.mail import model
+
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, "alice@example.invalid")
+        assert user is not None
+        from pyexchangeserver.web.core.prefs import set_pref
+
+        set_pref(session, user.id, model.PREF_SIGNATURE_ON, "1")
+        set_pref(session, user.id, model.PREF_SIGNATURE, "Alice <3\nSent from the web")
+        set_pref(session, user.id, model.PREF_INCLUDE_ORIGINAL, "0")
+    initial = (
+        lxml_html.fromstring(await (await harness.client.get(f"/mail/compose?reply={mid}")).text())
+        .xpath('//textarea[@id="compose-initial"]')[0]
+        .text
+    )
+    assert "Sent from the web" in initial and "Alice &lt;3" in initial
+    assert "Original words" not in initial and "wrote:" not in initial
+    fwd = (
+        lxml_html.fromstring(
+            await (await harness.client.get(f"/mail/compose?forward={mid}")).text()
+        )
+        .xpath('//textarea[@id="compose-initial"]')[0]
+        .text
+    )
+    assert "Original words" in fwd, "a forward always carries the original"
+
+
+async def test_from_offers_the_primary_address_and_every_alias(mail_web) -> None:
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, "alice@example.invalid")
+        assert user is not None
+        add_alias(session, user, "sales@example.invalid")
+    mid = mail.deliver(to="sales@example.invalid", subject="To the alias")
+    tree = lxml_html.fromstring(await (await harness.client.get("/mail/compose")).text())
+    options = tree.xpath('//select[@id="compose-from"]/option/@value')
+    assert options == ["alice@example.invalid", "sales@example.invalid"]
+    reply = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?reply={mid}")).text()
+    )
+    assert reply.xpath('//select[@id="compose-from"]/option[@selected]/@value') == [
+        "sales@example.invalid"
+    ]
+    # the collapsed fields' summary names the address the reply goes out from, not the primary
+    # (it named the primary while the menu held the alias: a user changed it to the wrong one)
+    summary = " ".join(reply.xpath('//button[contains(@class, "compose-more")]//text()'))
+    assert "sales@example.invalid" in summary and "alice@example.invalid" not in summary
+    blank = " ".join(tree.xpath('//button[contains(@class, "compose-more")]//text()'))
+    assert "alice@example.invalid" in blank
+
+
+async def test_the_first_save_makes_the_draft_and_later_saves_update_it(mail_web) -> None:
+    harness, mail = mail_web
+    first = await post(
+        harness,
+        "/mail/compose/save",
+        form(
+            to=["Ada <ada@example.net>"],
+            cc=["cy@example.net"],
+            bcc=["blind@example.net"],
+            subject="Plan",
+            body="<p>Hello <b>there</b></p>",
+        ),
+    )
+    saved = await first.json()
+    assert first.status == 200 and saved["ok"] and saved["mid"] and saved["cn"]
+    draft = stored_draft(mail)
+    assert draft["subject"] == "Plan" and draft["type"] == 2
+    assert draft["body"].rstrip() == "<html><body><p>Hello <b>there</b></p></body></html>"
+    assert draft["rows"] == [
+        (int(RecipientType.ORIG), "alice@example.invalid", ""),
+        (int(RecipientType.TO), "ada@example.net", "Ada"),
+        (int(RecipientType.CC), "cy@example.net", ""),
+        (int(RecipientType.BCC), "blind@example.net", ""),
+    ]
+    assert draft["message_id"] == f"<web.{CID}@example.invalid>"
+    assert b"blind@example.net" not in draft["mime"], "a stored draft keeps Bcc as rows only"
+    unchanged = await post(
+        harness,
+        "/mail/compose/save",
+        form(
+            mid=saved["mid"],
+            cn=saved["cn"],
+            to=["Ada <ada@example.net>"],
+            cc=["cy@example.net"],
+            bcc=["blind@example.net"],
+            subject="Plan",
+            body="<p>Hello <b>there</b></p>",
+        ),
+    )
+    assert (await unchanged.json())["cn"] == saved["cn"], "nothing changed: no write, no new cn"
+    edited = await post(
+        harness,
+        "/mail/compose/save",
+        form(
+            mid=saved["mid"],
+            cn=saved["cn"],
+            to=["ada@example.net"],
+            subject="Plan B",
+            body="<p>Changed</p>",
+        ),
+    )
+    again = await edited.json()
+    assert again["cn"] > saved["cn"]
+    draft = stored_draft(mail)
+    assert draft["subject"] == "Plan B" and "Changed" in draft["body"]
+    assert [r for r in draft["rows"] if r[0] in (2, 3)] == []
+    assert b"Plan B" in draft["mime"] and b"Changed" in draft["mime"], "the MIME is kept current"
+
+
+async def test_a_draft_changed_elsewhere_is_a_conflict_until_forced(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["a@example.net"], subject="One"))
+    ).json()
+    from pyexchangeserver.store import touch_item
+
+    with session_scope(harness.factory) as session:
+        touch_item(session, mail.item(session, saved["mid"]))
+    stale = await post(
+        harness,
+        "/mail/compose/save",
+        form(mid=saved["mid"], cn=saved["cn"], to=["a@example.net"], subject="Two"),
+    )
+    body = await stale.json()
+    assert stale.status == 409 and body["conflict"] and body["cn"] > saved["cn"]
+    assert stored_draft(mail)["subject"] == "One"
+    forced = await post(
+        harness,
+        "/mail/compose/save",
+        form(mid=saved["mid"], cn=body["cn"], force="1", to=["a@example.net"], subject="Two"),
+    )
+    assert forced.status == 200 and stored_draft(mail)["subject"] == "Two"
+
+
+async def test_a_draft_deleted_elsewhere_is_gone_and_a_bad_page_is_refused(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.net"]))).json()
+    assert (
+        await post(
+            harness, "/mail/actions/trash", {"mids": str(saved["mid"])}, **{"HX-Request": "true"}
+        )
+    ).status == 204
+    gone = await post(
+        harness, "/mail/compose/save", form(mid=saved["mid"], cn=saved["cn"], subject="x")
+    )
+    assert gone.status == 410 and (await gone.json())["gone"]
+    assert (await post(harness, "/mail/compose/save", form(compose_id="not hex"))).status == 422
+
+
+async def test_send_files_the_copy_delivers_locally_queues_the_rest_and_consumes_the_draft(
+    mail_web,
+) -> None:
+    harness, mail = mail_web
+    other = harness.add_user("bob@example.invalid")
+    response = await post(
+        harness,
+        "/mail/compose/send",
+        form(
+            to=["bob@example.invalid", "far@example.invalid"],
+            bcc=["blind@example.invalid"],
+            subject="Hello Bob",
+            body="<p>Hi <i>Bob</i></p>",
+        ),
+    )
+    assert response.status == 200 and (await response.json())["sent"]
+    assert not mids_in(mail, SpecialFolder.DRAFTS), "sending consumes the draft"
+    (sent_mid,) = mids_in(mail, SpecialFolder.SENT)
+    with session_scope(harness.factory) as session:
+        copy = mail.item(session, sent_mid)
+        assert (
+            copy.subject == "Hello Bob"
+            and copy.internet_message_id == f"<web.{CID}@example.invalid>"
+        )
+        kinds = sorted((int(r.recipient_type), r.email_address) for r in copy.recipients)
+        assert (int(RecipientType.BCC), "blind@example.invalid") in kinds
+        assert b"multipart/alternative" in copy.mime_blob and b"Hi Bob" in copy.mime_blob
+        assert b"blind@example.invalid" not in copy.mime_blob, "no Bcc header on the wire message"
+        queued = session.scalars(select(OutboundMessage)).all()
+        assert len(queued) == 1
+        assert sorted(json.loads(queued[0].envelope_to)) == [
+            "blind@example.invalid",
+            "far@example.invalid",
+        ]
+        assert queued[0].envelope_from == "alice@example.invalid"
+        bob = user_by_address(session, "bob@example.invalid")
+        assert bob is not None and bob.mailbox is not None
+        inbox = folder_by_role(session, bob.mailbox.id, SpecialFolder.INBOX)
+        assert inbox is not None
+        delivered = session.scalars(select(Item).where(Item.folder_id == inbox.id)).all()
+        assert [i.subject for i in delivered] == ["Hello Bob"]
+        assert other.mailbox_id == bob.mailbox.id
+
+
+async def test_send_is_idempotent_and_a_late_save_does_not_recreate_the_draft(mail_web) -> None:
+    harness, mail = mail_web
+    fields = form(to=["far@example.invalid"], subject="Once", body="<p>Once</p>")
+    first = await (await post(harness, "/mail/compose/send", fields)).json()
+    second = await (await post(harness, "/mail/compose/send", fields)).json()
+    assert first["sent"] and second["sent"]
+    assert len(mids_in(mail, SpecialFolder.SENT)) == 1
+    with session_scope(harness.factory) as session:
+        assert len(session.scalars(select(OutboundMessage)).all()) == 1
+    late = await post(
+        harness, "/mail/compose/save", form(to=["far@example.invalid"], subject="Once (late)")
+    )
+    assert (await late.json()).get("sent") is True
+    assert not mids_in(mail, SpecialFolder.DRAFTS), "the late autosave created nothing"
+
+
+async def test_send_checks_recipients_addresses_and_the_draft_it_belongs_to(mail_web) -> None:
+    harness, mail = mail_web
+    none = await post(harness, "/mail/compose/send", form(subject="Nobody"))
+    assert none.status == 422 and "recipient" in (await none.json())["error"]
+    bad = await post(harness, "/mail/compose/send", form(to=["not an address"], subject="Bad"))
+    assert bad.status == 422 and "not an e-mail address" in (await bad.json())["error"]
+    assert not mids_in(mail, SpecialFolder.SENT)
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    from pyexchangeserver.store import touch_item
+
+    with session_scope(harness.factory) as session:
+        touch_item(session, mail.item(session, saved["mid"]))
+    stale = await post(
+        harness,
+        "/mail/compose/send",
+        form(mid=saved["mid"], cn=saved["cn"], to=["a@example.invalid"]),
+    )
+    assert stale.status == 409 and not mids_in(mail, SpecialFolder.SENT), (
+        "a stale Send sends nothing"
+    )
+
+
+async def test_a_from_the_user_may_not_use_is_rewritten_and_an_alias_is_kept(mail_web) -> None:
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, "alice@example.invalid")
+        assert user is not None
+        add_alias(session, user, "sales@example.invalid")
+    await post(
+        harness,
+        "/mail/compose/send",
+        form(**{"from": "sales@example.invalid"}, to=["x@example.invalid"], subject="As alias"),
+    )
+    forged = "f" * 32
+    await post(
+        harness,
+        "/mail/compose/send",
+        form(
+            compose_id=forged,
+            **{"from": "ceo@bank.example"},
+            to=["x@example.invalid"],
+            subject="Forged",
+        ),
+    )
+    with session_scope(harness.factory) as session:
+        rows = {
+            i.subject: bytes(i.mime_blob or b"")
+            for i in session.scalars(
+                select(Item)
+                .join(Folder, Folder.id == Item.folder_id)
+                .where(Folder.special_role == "sent")
+            )
+        }
+    assert b"From: sales@example.invalid" in rows["As alias"]
+    assert b"ceo@bank.example" not in rows["Forged"] and b"alice@example.invalid" in rows["Forged"]
+
+
+async def test_a_reply_marks_the_original_replied_and_threads_the_sent_copy(mail_web) -> None:
+    harness, mail = mail_web
+    mid = mail.deliver(
+        sender="Bob <bob@example.invalid>", subject="Question", message_id="<q@t.invalid>"
+    )
+    fields = form(
+        to=["bob@example.invalid"],
+        subject="Re: Question",
+        in_reply_to="<q@t.invalid>",
+        references="<q@t.invalid>",
+        source=f"102:{mid}",
+    )
+    await post(harness, "/mail/compose/save", fields)
+    draft = stored_draft(mail)
+    assert (
+        draft["props"][MSG_REFERENCES] == "<q@t.invalid>"
+        and draft["props"][MSG_IN_REPLY_TO] == "<q@t.invalid>"
+    )
+    assert b"In-Reply-To: <q@t.invalid>" in draft["mime"]
+    sent = await post(
+        harness,
+        "/mail/compose/send",
+        form(
+            mid=draft["mid"],
+            cn=draft["cn"],
+            to=["bob@example.invalid"],
+            subject="Re: Question",
+            in_reply_to="<q@t.invalid>",
+            references="<q@t.invalid>",
+            source=f"102:{mid}",
+        ),
+    )
+    assert (await sent.json())["sent"]
+    with session_scope(harness.factory) as session:
+        original = mail.item(session, mid)
+        assert (
+            next(p.value_text for p in original.properties if p.prop_key == LAST_VERB_KEY) == "102"
+        )
+        (copy,) = session.scalars(
+            select(Item)
+            .join(Folder, Folder.id == Item.folder_id)
+            .where(Folder.special_role == "sent")
+        ).all()
+        assert copy.conversation_id == original.conversation_id and copy.conversation_id is not None
+    listed = await (
+        await harness.client.get(f"/mail/folder/{mail.fid(SpecialFolder.INBOX)}")
+    ).text()
+    row = lxml_html.fromstring(listed).xpath(f'//a[@data-mid="{mid}"]')[0]
+    assert row.xpath('.//use[contains(@href, "#reply")]'), "the list shows the replied arrow"
+
+
+async def _upload(
+    harness, mid, cn, name, data, content_type="application/octet-stream", *, cap_headers=None
+):  # noqa: ANN001, ANN201
+    token = await harness.csrf_token(harness.client)
+    body = FormData()
+    body.add_field("compose_id", CID)
+    body.add_field("mid", str(mid))
+    if cn is not None:
+        body.add_field("cn", str(cn))
+    body.add_field("file", data, filename=name, content_type=content_type)
+    return await harness.client.post(
+        "/mail/compose/attach", data=body, headers={"Origin": ORIGIN, "X-CSRF-Token": token}
+    )
+
+
+async def test_attachments_upload_remove_and_travel_with_the_sent_mail(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["far@example.invalid"], subject="Files"))
+    ).json()
+    up = await _upload(harness, saved["mid"], saved["cn"], "pic.png", PNG, "image/png")
+    done = await up.json()
+    assert (
+        up.status == 200
+        and done["attachments"][0]["name"] == "pic.png"
+        and done["cn"] > saved["cn"]
+    )
+    up2 = await _upload(harness, saved["mid"], done["cn"], "notes.txt", b"hello", "text/plain")
+    both = await up2.json()
+    assert [a["name"] for a in both["attachments"]] == ["pic.png", "notes.txt"]
+    assert drafts._file_name("../../etc/pass\\wd") == "wd"  # noqa: SLF001
+    assert drafts._file_name("a\r\nBcc: x@y.z.txt") == "a Bcc: x@y.z.txt"  # noqa: SLF001
+    assert drafts._file_name("   ") == "attachment"  # noqa: SLF001
+    draft = stored_draft(mail)
+    assert len(draft["attachments"]) == 2 and b"pic.png" in draft["mime"], (
+        "refresh_mime carries them"
+    )
+    removed = await post(
+        harness, "/mail/compose/attach/remove", {"mid": saved["mid"], "number": 1, "cn": both["cn"]}
+    )
+    assert removed.status == 200 and len((await removed.json())["attachments"]) == 1
+    stale = await post(
+        harness,
+        "/mail/compose/attach/remove",
+        {"mid": saved["mid"], "number": 0, "cn": saved["cn"]},
+    )
+    assert stale.status == 409
+    mine = await _upload(
+        harness, saved["mid"], (await removed.json())["cn"], "weird.bin", b"x", "not a type"
+    )
+    assert (await mine.json())["attachments"][-1]["type"] in (
+        "application/octet-stream",
+        "application/x-msdownload",
+    )
+    sent = await post(
+        harness,
+        "/mail/compose/send",
+        form(
+            mid=saved["mid"],
+            cn=(await mine.json())["cn"],
+            to=["far@example.invalid"],
+            subject="Files",
+        ),
+    )
+    assert (await sent.json())["sent"]
+    with session_scope(harness.factory) as session:
+        (copy,) = session.scalars(
+            select(Item)
+            .join(Folder, Folder.id == Item.folder_id)
+            .where(Folder.special_role == "sent")
+        ).all()
+        assert sorted(a.name for a in copy.attachments) == sorted(["pic.png", "weird.bin"])
+
+
+async def test_an_upload_over_the_cap_is_refused_and_memory_stays_bounded(make_web) -> None:
+    from ..harness import dev_config
+
+    harness = await make_web(config=dev_config(web_max_body_bytes=6 * 1024 * 1024))
+    mail = Mail(harness)
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    big = await _upload(harness, saved["mid"], saved["cn"], "huge.bin", b"\0" * (7 * 1024 * 1024))
+    assert big.status == 413 and not stored_draft(mail)["attachments"]
+    size = 5 * 1024 * 1024
+    tracemalloc.start()
+    ok = await _upload(harness, saved["mid"], saved["cn"], "max.bin", b"\1" * size)
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert ok.status == 200
+    # The test process holds the client's copies too (the form, the request body): a generous
+    # bound for the whole round trip; the server's own cost is measured on its own below.
+    assert peak < 16 * size, f"peak {peak / size:.1f}x the file"
+    total = await _upload(
+        harness, saved["mid"], (await ok.json())["cn"], "more.bin", b"\2" * (2 * 1024 * 1024)
+    )
+    assert total.status == 413, "the total of a message's attachments is capped"
+
+
+async def test_adding_the_largest_file_costs_a_bounded_multiple_of_its_size(make_web) -> None:
+    """The draft's MIME is composed again from the rows (``compose.refresh_mime``: base64 and the
+    serialised message, as for EWS CreateAttachment), so the server's peak is a multiple of the
+    file: measured here at 8 MiB (the cap is 35 MiB a message), it must stay under 9 times."""
+    harness = await make_web()
+    mail = Mail(harness)
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    size = 8 * 1024 * 1024
+    content = b"\3" * size
+    tracemalloc.start()
+    with session_scope(harness.factory) as session:
+        outcome = drafts.add_file(
+            session,
+            mail.mailbox_id,
+            saved["mid"],
+            name="max.bin",
+            content_type="application/octet-stream",
+            content=content,
+            change_number=None,
+            cap=drafts.MAX_ATTACHMENTS_BYTES,
+        )
+    _current, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert outcome.status == "ok"
+    assert peak < 9 * size, f"peak {peak / size:.1f}x the file"
+
+
+async def test_a_forward_takes_the_originals_files_along_on_its_first_save(mail_web) -> None:
+    harness, mail = mail_web
+    mid = mail.deliver(
+        subject="With files",
+        attachments=[("a.txt", "text/plain", b"AAA"), ("b.txt", "text/plain", b"BBB")],
+        text="see",
+    )
+    panel = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?forward={mid}")).text()
+    )
+    numbers = panel.xpath("//li[@data-forward-number]/@data-forward-number")
+    assert numbers == ["0", "1"] and panel.xpath('//*[@id="compose"]/@data-forward-from') == [
+        str(mid)
+    ]
+    saved = await post(
+        harness,
+        "/mail/compose/save",
+        form(
+            to=["a@example.invalid"],
+            subject="Fwd: With files",
+            forward=mid,
+            forward_keep="1",
+            source=f"104:{mid}",
+        ),
+    )
+    result = await saved.json()
+    assert [a["name"] for a in result["attachments"]] == ["b.txt"]
+    assert [a[1] for a in stored_draft(mail)["attachments"]] == ["b.txt"]
+
+
+async def test_pasted_images_and_markup_the_editor_must_not_hold_are_cleaned(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await post(
+        harness,
+        "/mail/compose/save",
+        form(
+            to=["a@example.invalid"],
+            body=HOSTILE_EDITOR_HTML,
+        ),
+    )
+    assert saved.status == 200
+    body = stored_draft(mail)["body"]
+    assert (
+        "<img" not in body
+        and "script" not in body
+        and "onclick" not in body
+        and "javascript:" not in body
+    )
+    assert 'href="https://ok.example/"' in body and "target=" not in body
+
+
+async def test_the_reopened_draft_shows_its_files_and_keeps_its_compose_id(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (
+        await post(
+            harness,
+            "/mail/compose/save",
+            form(to=["a@example.invalid"], cc=["c@example.invalid"], subject="Resume"),
+        )
+    ).json()
+    await _upload(harness, saved["mid"], saved["cn"], "doc.pdf", b"%PDF", "application/pdf")
+    page = lxml_html.fromstring(
+        await (await harness.client.get(f"/mail/compose?draft={saved['mid']}")).text()
+    )
+    assert page.xpath('//*[@id="compose"]/@data-compose-id') == [CID], (
+        "the web's own draft keeps its id"
+    )
+    assert page.xpath('//*[@id="compose-subject"]/@value') == ["Resume"]
+    assert page.xpath('//li[@data-number]//a[contains(@class,"compose-file-name")]/text()') == [
+        "doc.pdf"
+    ]
+    assert page.xpath('//*[@data-chips="cc"]/span[contains(@class,"chip")]/@data-address') == [
+        "c@example.invalid"
+    ]
+    assert (await harness.client.get("/mail/compose?draft=99999")).status == 404
+
+
+async def test_discard_deletes_a_draft_and_leaves_everything_else_alone(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    kept = mail.deliver(subject="Not a draft")
+    assert (await post(harness, "/mail/compose/discard", {"mid": kept})).status == 204
+    assert mail.is_read(kept) is False and mids_in(mail, SpecialFolder.INBOX) == [kept]
+    assert (await post(harness, "/mail/compose/discard", {"mid": saved["mid"]})).status == 204
+    assert not mids_in(mail, SpecialFolder.DRAFTS)
+
+
+async def test_suggestions_come_from_contacts_then_the_directory(mail_web) -> None:
+    harness, mail = mail_web
+    harness.add_user("carla@example.invalid")
+    with session_scope(harness.factory) as session:
+        from pyexchangeserver.store import ItemProperty, create_item
+        from pyexchangeserver.store.constants import PT_UNICODE
+
+        folder = session.scalar(
+            select(Folder).where(
+                Folder.mailbox_id == mail.mailbox_id, Folder.special_role == "contacts"
+            )
+        )
+        assert folder is not None
+        create_item(
+            session,
+            folder=folder,
+            message_class="IPM.Contact",
+            subject="Carl Contact",
+            properties=[
+                ItemProperty(
+                    prop_key="eas:Contacts:FirstName", prop_type=PT_UNICODE, value_text="Carl"
+                ),
+                ItemProperty(
+                    prop_key="eas:Contacts:LastName", prop_type=PT_UNICODE, value_text="Contact"
+                ),
+                ItemProperty(
+                    prop_key="eas:Contacts:Email1Address",
+                    prop_type=PT_UNICODE,
+                    value_text="carl@example.net",
+                ),
+                ItemProperty(
+                    prop_key="eas:Contacts:Email2Address",
+                    prop_type=PT_UNICODE,
+                    value_text="carl.work@example.net",
+                ),
+            ],
+        )
+    found = await (await harness.client.get("/mail/compose/suggest?q=car")).json()
+    assert [p["address"] for p in found] == [
+        "carl@example.net",
+        "carl.work@example.net",
+        "carla@example.invalid",
+    ]
+    assert found[0]["name"] == "Carl Contact" or found[0]["name"] == "Carl"
+    assert await (await harness.client.get("/mail/compose/suggest?q=")).json() == []
+    assert await (await harness.client.get("/mail/compose/suggest?q=%25")).json() == [], (
+        "wildcards are literal"
+    )
+
+
+async def test_nothing_in_compose_is_reachable_across_mailboxes(mail_web) -> None:
+    harness, mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["a@example.invalid"], subject="Mine"))
+    ).json()
+    intruder = harness.browser(harness.add_user("mallory@example.invalid"))
+    token = await harness.csrf_token(intruder)
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": token}
+    await assert_cross_mailbox_404(
+        intruder, f"/mail/compose?draft={saved['mid']}", "/mail/compose?draft=987654"
+    )
+    for path, data in (
+        ("/mail/compose/attach/remove", {"mid": saved["mid"], "number": 0}),
+        ("/mail/compose/discard", {"mid": saved["mid"]}),
+    ):
+        response = await intruder.post(path, data=data, headers=headers, allow_redirects=False)
+        assert response.status in (204, 410), path
+    gone = await intruder.post(
+        "/mail/compose/save",
+        data=form(mid=saved["mid"], to=["x@example.invalid"], subject="Hijack"),
+        headers=headers,
+    )
+    assert gone.status == 410
+    assert stored_draft(mail)["subject"] == "Mine", "the owner's draft was not touched"
+
+
+async def test_a_message_with_no_threading_headers_stores_none(mail_web) -> None:
+    harness, mail = mail_web
+    await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))
+    props = stored_draft(mail)["props"]
+    assert MSG_REFERENCES not in props and MSG_IN_REPLY_TO not in props
+    assert drafts.valid_address("a@example.invalid") and not drafts.valid_address("a@b")
+    assert drafts.parse_people(["Ada <ada@example.net>, bob@example.net", "junk"]) == (
+        [drafts.Person("Ada", "ada@example.net"), drafts.Person("", "bob@example.net")],
+        ["junk"],
+    )
+
+
+def test_a_display_name_the_strict_parser_rejects_does_not_drop_the_recipient() -> None:
+    """web-compose-1: the panel posts `Name <addr>` with the name unquoted; a name holding an
+    `@`, `[...]` or an unbalanced parenthesis made the whole value ('', '') and the person was
+    dropped without being reported."""
+    people, bad = drafts.parse_people(
+        [
+            "Carl Doe [EXT] <carl@example.net>",
+            "jane@example.org <jane@example.org>",
+            "Bob (x <bob@example.net>",
+            "Dee <dee@example.net>",
+        ]
+    )
+    assert bad == []
+    assert [p.address for p in people] == [
+        "carl@example.net",
+        "jane@example.org",
+        "bob@example.net",
+        "dee@example.net",
+    ]
+    assert people[0].name == "Carl Doe [EXT]"
+    # Several in one value, and a bad one is still reported as bad.
+    people, bad = drafts.parse_people(["A [x] <a@example.net>, junk, B <b@example.net>"])
+    assert [p.address for p in people] == ["a@example.net", "b@example.net"]
+    assert bad == ["junk"]
+
+
+# --------------------------------------------------------------------------------------------
+# Audit fixes: bounded recipient parsing (W3), uploads (W6, W11), forward cap (W5), XML-illegal
+# characters (W7), a draft gone elsewhere (W4)
+# --------------------------------------------------------------------------------------------
+
+
+async def test_a_huge_recipient_list_is_refused_before_it_is_parsed(mail_web, monkeypatch) -> None:
+    """Audit W3: `getaddresses` ran ON THE EVENT LOOP over everything posted as To/Cc/Bcc, before
+    the 200-recipient cap was looked at: a 3 MB list stalled every protocol of the process for
+    ~10 s. The size is checked first and the parsing is done off the loop."""
+    harness, _mail = mail_web
+    parsed: list[int] = []
+    original = drafts.parse_people
+
+    def spy(values, **kwargs):  # noqa: ANN001, ANN202
+        values = list(values)
+        parsed.append(sum(len(v) for v in values))
+        return original(values, **kwargs)
+
+    monkeypatch.setattr(drafts, "parse_people", spy)
+    many = ",".join(f"u{i}@d{i}.invalid" for i in range(150_000))  # 3.4 MB
+    refused = await post(harness, "/mail/compose/save", form(to=[many]))
+    assert refused.status == 422 and "200 recipients" in (await refused.json())["error"]
+    # 1500 fields: under the request-body guard's field cap (web/core/bodyguard.py, which answers
+    # 400 above 2000), so this is the compose route's own refusal
+    flood = await post(harness, "/mail/compose/send", form(to=["a@x.invalid"] * 1500))
+    assert flood.status == 422
+    assert parsed == [], "nothing that large reached the address parser"
+    # the size caps are generous: 200 recipients with long display names go through
+    names = [f'"{"N" * 80} {i}" <u{i}@example.invalid>' for i in range(200)]
+    assert sum(len(n) for n in names) < drafts.MAX_RECIPIENT_CHARS
+    ok = await post(harness, "/mail/compose/save", form(to=names))
+    assert ok.status == 200 and len(parsed) == 3, "To, Cc and Bcc, parsed once each"
+    over = await post(
+        harness, "/mail/compose/save", form(compose_id="1" * 32, to=names, cc=["x@y.zz"])
+    )
+    assert over.status == 422, "201 recipients"
+
+
+async def test_recipients_are_parsed_off_the_event_loop(mail_web, monkeypatch) -> None:
+    import threading
+
+    harness, _mail = mail_web
+    threads: list[str] = []
+    original = drafts.parse_people
+
+    def spy(values, **kwargs):  # noqa: ANN001, ANN202
+        threads.append(threading.current_thread().name)
+        return original(values, **kwargs)
+
+    monkeypatch.setattr(drafts, "parse_people", spy)
+    assert (await post(harness, "/mail/compose/save", form(to=["a@example.net"]))).status == 200
+    assert threads and all(name != threading.main_thread().name for name in threads), threads
+
+
+URLENCODED = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+async def test_the_posted_form_is_decoded_off_the_event_loop_and_bounded(
+    mail_web, monkeypatch
+) -> None:
+    """aiohttp decodes a urlencoded form on the event loop: 4 MB of percent escapes took most of
+    a second, stalling every protocol of the process. Save and Send decode it on the executor,
+    under a size and a field bound."""
+    import threading
+    from urllib.parse import urlencode
+
+    from pyexchangeserver.web.apps.mail import compose_routes
+
+    harness, _mail = mail_web
+    threads: list[str] = []
+    original = compose_routes._decode_form  # noqa: SLF001
+
+    def spy(raw):  # noqa: ANN001, ANN202
+        threads.append(threading.current_thread().name)
+        return original(raw)
+
+    monkeypatch.setattr(compose_routes, "_decode_form", spy)
+    assert (await post(harness, "/mail/compose/save", form(to=["a@example.net"]))).status == 200
+    assert threads and all(name != threading.main_thread().name for name in threads), threads
+    # more fields than a compose form ever has
+    many = urlencode([("compose_id", CID)] + [("to", f"u{n}@example.net") for n in range(1200)])
+    refused = await post(harness, "/mail/compose/save", many, **URLENCODED)
+    assert refused.status == 422
+    # a body over the cap is refused before it is read
+    big = urlencode({"compose_id": CID, "body": "x" * (compose_routes.MAX_FORM_BYTES + 10)})
+    assert (await post(harness, "/mail/compose/save", big, **URLENCODED)).status == 413
+
+
+async def test_parse_people_stops_reading_a_list_past_its_limit() -> None:
+    entries = ",".join(f"u{i}@example{i}.invalid" for i in range(1000))
+    people, bad = drafts.parse_people([entries], limit=10)
+    assert len(people) + len(bad) == 11
+    everyone, _ = drafts.parse_people([entries])
+    assert len(everyone) == 1000
+
+
+async def test_an_address_with_a_control_character_is_no_address(mail_web) -> None:
+    """Audit W7: an address with a control character was valid (stored, mailed, put in XML)."""
+    harness, mail = mail_web
+    assert not drafts.valid_address("a\x01b@example.invalid")
+    assert not drafts.valid_address("a\x7fb@example.invalid")
+    sent = await post(
+        harness, "/mail/compose/send", form(to=["a\x01b@example.invalid"], compose_id="2" * 32)
+    )
+    assert sent.status == 422 and "not an e-mail address" in (await sent.json())["error"]
+    saved = await post(
+        harness, "/mail/compose/save", form(to=["a\x01b@example.invalid", "ok@example.net"])
+    )
+    assert saved.status == 200
+    assert [r[1] for r in stored_draft(mail)["rows"] if r[0] == int(RecipientType.TO)] == [
+        "ok@example.net"
+    ]
+
+
+async def test_a_draft_gone_elsewhere_stays_gone_and_is_never_made_again_from_a_send(
+    mail_web,
+) -> None:
+    """Audit W4: Send answered 410 and compose.js then forgot the draft (mid = null) and the next
+    Send made a NEW draft from the fields and mailed it without the attachments the panel listed.
+    A request that names the draft keeps getting 410; nothing is made, nothing is sent."""
+    from pyexchangeserver.store import OutboundMessage
+
+    harness, mail = mail_web
+    fields = form(to=["far@example.invalid"], subject="Contract", compose_id="e" * 32)
+    saved = await (await post(harness, "/mail/compose/save", fields)).json()
+    assert (
+        await post(
+            harness, "/mail/actions/trash", {"mids": str(saved["mid"])}, **{"HX-Request": "true"}
+        )
+    ).status == 204
+    # the draft is in Trash now: it is no draft any more
+    for _ in range(2):
+        again = await post(
+            harness, "/mail/compose/send", [*fields, ("mid", str(saved["mid"])), ("cn", "1")]
+        )
+        assert again.status == 410
+    assert not mids_in(mail, SpecialFolder.SENT) and not mids_in(mail, SpecialFolder.DRAFTS)
+    with session_scope(harness.factory) as session:
+        assert not session.scalars(select(OutboundMessage.id)).all()
+
+
+async def _multipart(harness, parts: list[bytes], *, boundary: str = "BOUND"):  # noqa: ANN001, ANN202
+    token = await harness.csrf_token(harness.client)
+    body = b"".join(b"--" + boundary.encode() + b"\r\n" + part + b"\r\n" for part in parts)
+    body += b"--" + boundary.encode() + b"--\r\n"
+    return await harness.client.post(
+        "/mail/compose/attach",
+        data=body,
+        headers={
+            "Origin": ORIGIN,
+            "X-CSRF-Token": token,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+
+
+async def test_a_malformed_upload_is_a_422_not_a_500(mail_web) -> None:
+    """Audit W11: a part whose own type is multipart/* raised `ValueError: boundary missed`; a
+    field with an unknown charset or transfer encoding raised in `part.text()`."""
+    harness, _mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["far@example.invalid"]))
+    ).json()
+    field = lambda name, value: (  # noqa: E731
+        f'Content-Disposition: form-data; name="{name}"\r\n\r\n{value}'.encode()
+    )
+    mid = field("mid", saved["mid"])
+    nested = (
+        b'Content-Disposition: form-data; name="file"; filename="x.bin"\r\n'
+        b"Content-Type: multipart/mixed\r\n\r\njunk"
+    )
+    assert (await _multipart(harness, [mid, nested])).status == 422
+    odd_charset = (
+        b'Content-Disposition: form-data; name="cn"\r\n'
+        b"Content-Type: text/plain; charset=bogus-9\r\n\r\n" + str(saved["cn"]).encode()
+    )
+    odd_encoding = (
+        b'Content-Disposition: form-data; name="note"\r\n'
+        b"Content-Transfer-Encoding: base64\r\n\r\n!!!not base64!!!"
+    )
+    plain_file = (
+        b'Content-Disposition: form-data; name="file"; filename="ok.txt"\r\n'
+        b"Content-Type: text/plain\r\n\r\nhello"
+    )
+    done = await _multipart(harness, [mid, odd_charset, odd_encoding, plain_file])
+    assert done.status == 200 and (await done.json())["attachments"][0]["name"] == "ok.txt"
+    token = await harness.csrf_token(harness.client)
+    for body, ctype in (
+        (b"nothing", "text/plain"),
+        (b"--B\r\ntruncated", "multipart/form-data; boundary=B"),
+        (b"x", "multipart/form-data"),
+    ):
+        response = await harness.client.post(
+            "/mail/compose/attach",
+            data=body,
+            headers={"Origin": ORIGIN, "X-CSRF-Token": token, "Content-Type": ctype},
+        )
+        assert response.status in (400, 422), (ctype, response.status)
+
+
+async def test_a_form_field_of_an_upload_is_read_only_as_far_as_it_is_used(
+    mail_web, monkeypatch
+) -> None:
+    """Audit W6: `part.text()` read a field WHOLE (up to the 64 MiB body) before it was cut to 200
+    characters. Now at most FIELD_MAX bytes are read; the rest is skipped as the reader moves on."""
+    from aiohttp import BodyPartReader
+
+    harness, _mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["far@example.invalid"]))
+    ).json()
+
+    async def whole(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        raise AssertionError(f"form field {self.name!r} was read whole")
+
+    monkeypatch.setattr(BodyPartReader, "text", whole)
+    monkeypatch.setattr(BodyPartReader, "read", whole)
+    junk = b'Content-Disposition: form-data; name="huge"\r\n\r\n' + b"9" * 3_000_000
+    mid = f'Content-Disposition: form-data; name="mid"\r\n\r\n{saved["mid"]}'.encode()
+    file = (
+        b'Content-Disposition: form-data; name="file"; filename="a.txt"\r\n'
+        b"Content-Type: text/plain\r\n\r\nhello"
+    )
+    response = await _multipart(harness, [junk, mid, file])
+    assert response.status == 200, await response.text()
+
+
+async def test_at_most_two_uploads_are_stored_at_once(mail_web, monkeypatch) -> None:
+    """Audit W6: the upload slot was given back before the file was stored, so finished uploads
+    queued for the database holding their bytes."""
+    import asyncio
+    import threading
+    import time
+
+    harness, _mail = mail_web
+    saved = await (
+        await post(harness, "/mail/compose/save", form(to=["far@example.invalid"]))
+    ).json()
+    live = peak = 0
+    lock = threading.Lock()
+    original = drafts.add_file
+
+    def spy(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        nonlocal live, peak
+        with lock:
+            live += 1
+            peak = max(peak, live)
+        time.sleep(0.05)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                live -= 1
+
+    monkeypatch.setattr(drafts, "add_file", spy)
+    answers = await asyncio.gather(
+        *(_upload(harness, saved["mid"], None, f"f{n}.txt", b"x" * 100) for n in range(6))
+    )
+    assert all(a.status in (200, 409) for a in answers), [a.status for a in answers]
+    assert peak <= 2, f"{peak} files were being stored at once"
+
+
+async def test_the_files_of_a_forward_are_held_to_the_attachment_total(make_web) -> None:
+    """Audit W5: a forward copied every chosen file whatever the total (`add_file` caps it)."""
+    from ..harness import dev_config
+
+    cap = 1024 * 1024
+    harness = await make_web(config=dev_config(web_max_body_bytes=cap))
+    mail = Mail(harness)
+    blob = b"\5" * (cap // 2 + 1000)
+    mid = mail.deliver(
+        subject="Big files",
+        attachments=[(f"{n}.bin", "application/octet-stream", blob) for n in range(3)],
+    )
+    keep = "0,1,2"
+    # Send with a forward over the cap: refused whole, nothing made, nothing mailed
+    refused = await post(
+        harness,
+        "/mail/compose/send",
+        form(to=["far@example.invalid"], forward=mid, forward_keep=keep, compose_id="7" * 32),
+    )
+    assert refused.status == 422 and "do not fit" in (await refused.json())["error"]
+    assert not mids_in(mail, SpecialFolder.DRAFTS) and not mids_in(mail, SpecialFolder.SENT)
+    # a save keeps what fits and says what it left out; the chips come from the stored draft
+    saved = await post(
+        harness,
+        "/mail/compose/save",
+        form(to=["far@example.invalid"], forward=mid, forward_keep=keep, compose_id="8" * 32),
+    )
+    result = await saved.json()
+    assert saved.status == 200 and "2 attachments do not fit" in result["note"]
+    assert [a["name"] for a in result["attachments"]] == ["0.bin"]
+    assert sum(a[2] for a in stored_draft(mail)["attachments"]) <= cap
+
+
+async def test_text_the_mail_app_stores_holds_no_character_xml_cannot(mail_web) -> None:
+    """Audit W7: a control character in a subject, file name, display name, In-Reply-To or body
+    was stored and made EWS's answer malformed XML for the Mac."""
+    harness, mail = mail_web
+    fields = form(
+        to=["Ab\x02c <a@example.invalid>"],
+        subject="s\x01u\x0bb",
+        body="<p>x\x0cy\u0003z</p>",
+        in_reply_to="<id\x04@example.invalid>",
+        references="<r\x05@example.invalid>",
+    )
+    saved = await (await post(harness, "/mail/compose/save", fields)).json()
+    draft = stored_draft(mail)
+    assert draft["subject"] == "sub" and "\x0c" not in draft["body"] and "\x03" not in draft["body"]
+    assert [r[2] for r in draft["rows"] if r[0] == int(RecipientType.TO)] == ["Abc"]
+    assert all("\x04" not in v and "\x05" not in v for v in draft["props"].values() if v)
+    file = (
+        b"Content-Disposition: form-data; name=\"file\"; filename*=utf-8''re%06port%1F.txt\r\n"
+        b"Content-Type: text/plain\r\n\r\nhello"
+    )
+    mid = f'Content-Disposition: form-data; name="mid"\r\n\r\n{saved["mid"]}'.encode()
+    up = await _multipart(harness, [mid, file])
+    assert (await up.json())["attachments"][0]["name"] == "report.txt"
+    # the Mac reads these as XML: a folder-less check on the draft's EWS form
+    from xml.etree import ElementTree
+
+    from pyexchangeserver.ews.serializers import serialize_item
+
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, saved["mid"])
+        xml = serialize_item(item, "Default")
+    ElementTree.fromstring(
+        '<r xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">' + xml + "</r>"
+    )
+
+
+async def test_the_send_envelope_reads_the_headers_only(mail_web) -> None:
+    """Audit W6: the envelope parsed the whole message, decoding every attachment, twice (the
+    message to send and the stored draft) to read three headers."""
+    from pyexchangeserver.content.mime import parse_message
+
+    harness, mail = mail_web
+    saved = await (
+        await post(
+            harness,
+            "/mail/compose/save",
+            form(
+                to=["Ada <ada@example.net>"],
+                cc=["bob@example.net"],
+                bcc=["hidden@example.net"],
+                subject="Files",
+            ),
+        )
+    ).json()
+    await _upload(harness, saved["mid"], saved["cn"], "big.bin", b"\x07" * 300_000)
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, saved["mid"])
+        raw = item.mime_blob
+        assert raw is not None and len(raw) > 300_000
+        block = drafts._header_block(raw)  # noqa: SLF001
+        assert len(block) < 2000 and b"big.bin" not in block
+        full = parse_message(raw)
+        found = drafts.envelope_addresses(item, raw)
+        assert found == ["ada@example.net", "bob@example.net", "hidden@example.net"]
+        assert {a.address for a in [*full.to, *full.cc]} <= set(found)
+
+
+def test_the_header_block_ends_at_the_first_blank_line() -> None:
+    block = drafts._header_block  # noqa: SLF001
+    assert block(b"A: 1\r\nB: 2\r\n\r\nbody\r\n\r\nmore") == b"A: 1\r\nB: 2\r\n\r\n"
+    assert block(b"A: 1\nB: 2\n\nbody") == b"A: 1\nB: 2\r\n\r\n"
+    assert block(b"A: 1\r\nB: 2") == b"A: 1\r\nB: 2"

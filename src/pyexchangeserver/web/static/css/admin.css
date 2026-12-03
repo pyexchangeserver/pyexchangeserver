@@ -1,0 +1,253 @@
+/* The admin: loaded on /admin pages only (after tokens.css and shell.css). Colours and sizes come
+   from the tokens, so light and dark both work; no inline styles anywhere (the admin's CSP forbids
+   them). On a phone the sidebar becomes a row of tabs above the page. */
+
+body.app-admin { --accent: var(--accent-blue); --sidebar-width: 240px; }
+
+/* ---- the elevation and confirmation forms ---------------------------------------------- */
+
+.admin-step {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5) var(--space-4);
+  background: var(--bg-sidebar);
+}
+.admin-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: min(400px, 100%);
+  padding: var(--space-6) var(--space-5);
+  border-radius: var(--radius-l);
+  background: var(--bg-content);
+  box-shadow: var(--shadow);
+}
+.admin-step-card > .icon { align-self: center; color: var(--accent); }
+.admin-step-card h1 { font-size: var(--text-title); text-align: center; }
+.admin-step-card .admin-lead { text-align: center; }
+.admin-step-back { align-self: center; color: var(--text-secondary); }
+.admin-step-card .button { text-align: center; }
+
+/* ---- the frame ---------------------------------------------------------------------------- */
+
+.admin-shell {
+  flex: 1;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  min-height: 0;
+}
+.admin-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-2);
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-sidebar);
+}
+.admin-nav { display: flex; flex-direction: column; gap: 2px; }
+.admin-nav-item { margin: 0; }
+.admin-main { min-width: 0; padding: var(--space-5) var(--space-5) var(--space-6); }
+
+.admin-session {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.admin-session-who { color: var(--text); font-size: var(--text-size); overflow-wrap: anywhere; }
+.admin-leave .button { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); }
+
+/* ---- pages and cards ----------------------------------------------------------------------- */
+
+.admin-page { max-width: 960px; display: flex; flex-direction: column; gap: var(--space-5); }
+.admin-head h1 { font-family: var(--font-display); font-size: var(--text-title); font-weight: 600; }
+.admin-lead,
+.admin-note { color: var(--text-secondary); }
+.admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-4); }
+.admin-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+}
+.admin-card h2 { font-size: var(--text-large); font-weight: 600; }
+.admin-empty { align-items: center; text-align: center; padding: var(--space-6) var(--space-4); }
+.admin-empty > .icon { color: var(--accent); }
+
+.admin-checklist,
+.admin-activity { display: flex; flex-direction: column; gap: var(--space-2); }
+.admin-check { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.admin-check > .icon { color: var(--text-tertiary); }
+.admin-check-label { flex: 1 1 0; min-width: 6rem; overflow-wrap: anywhere; }
+.admin-check > .admin-note { flex-basis: 100%; padding-left: calc(var(--space-2) + 1.25rem); }
+.admin-check > .admin-badge { white-space: nowrap; }
+.admin-check-where { white-space: nowrap; }
+.admin-deep { display: flex; align-items: center; gap: var(--space-2); }
+.admin-status-title { font-weight: 600; }
+.admin-check-where { color: var(--text-secondary); font-size: var(--text-small); }
+.admin-activity-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--separator);
+}
+.admin-activity-row:last-child { border-bottom: 0; }
+.admin-activity-what { font-weight: 600; }
+.admin-activity-who,
+.admin-activity-target,
+.admin-activity-when { color: var(--text-secondary); overflow-wrap: anywhere; }
+.admin-activity-when { margin-left: auto; }
+
+/* ---- phone: tabs above the page ---------------------------------------------------------- */
+
+@media (max-width: 760px) {
+  .admin-shell { display: block; }
+  .admin-side { border-right: 0; border-bottom: 1px solid var(--border-sidebar); padding: var(--space-2); gap: var(--space-2); }
+  .admin-nav { flex-direction: row; overflow-x: auto; gap: var(--space-1); padding-bottom: var(--space-1); }
+  .admin-nav-item { flex: 0 0 auto; white-space: nowrap; }
+  .admin-session { margin-top: 0; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+  .admin-leave .button { width: auto; }
+  .admin-main { padding: var(--space-4); }
+}
+
+/* ---- panels: forms, tables, badges --------------------------------------------------------- */
+
+.admin-banner {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+}
+.admin-banner-error { color: var(--danger); border: 1px solid var(--danger); }
+.admin-form { gap: var(--space-3); }
+.admin-form .field select,
+.admin-filter .field select {
+  padding: var(--space-2);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-m);
+  background: var(--bg-content);
+  color: var(--text);
+}
+.admin-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; }
+/* an address in one of the server's domains: the part before the @, then the domain chosen */
+.admin-address { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.admin-address input { flex: 1 1 10rem; min-width: 0; }
+.admin-address select { flex: 0 1 auto; max-width: 100%; }
+.admin-address-at { color: var(--text-secondary); }
+.admin-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.admin-hint { font-size: var(--text-small); color: var(--text-secondary); }
+.admin-back { color: var(--text-secondary); font-size: var(--text-small); }
+.admin-facts { display: flex; flex-direction: column; gap: var(--space-2); }
+.admin-table { width: 100%; border-collapse: collapse; }
+.admin-table th,
+.admin-table td {
+  padding: var(--space-2);
+  text-align: left;
+  border-bottom: 1px solid var(--separator);
+  overflow-wrap: anywhere;
+}
+.admin-table th { font-size: var(--text-small); color: var(--text-secondary); font-weight: 600; }
+.admin-cell-main { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.admin-badges { display: inline-flex; gap: var(--space-1); flex-wrap: wrap; }
+.admin-badge {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.admin-badge-admin { background: var(--accent); color: var(--accent-text); }
+.admin-badge-off { color: var(--danger); border: 1px solid var(--danger); background: transparent; }
+.admin-pager { display: flex; gap: var(--space-3); align-items: center; }
+.admin-danger { border-color: var(--danger); }
+.admin-table-scroll { overflow-x: auto; }
+.admin-inline { display: inline-flex; margin-left: var(--space-3); }
+.admin-alias { overflow-wrap: anywhere; }
+.admin-alias + .admin-badges { margin-left: var(--space-2); }
+@media (max-width: 760px) {
+  /* a wide table scrolls inside the page instead of crushing its columns into letters */
+  .admin-table { display: block; overflow-x: auto; }
+  .admin-table th { white-space: nowrap; }
+}
+
+/* ---- the tabs of one account, and a job's progress ---------------------------------------- */
+
+.admin-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.admin-tab {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-m);
+  color: var(--text-secondary);
+}
+.admin-tab:hover { background: var(--bg-hover); }
+.admin-tab-active { background: var(--bg-selected); color: var(--text); font-weight: 600; }
+.admin-progress { width: 100%; height: 0.5rem; accent-color: var(--accent); }
+.admin-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: var(--space-2); }
+.admin-inline-form { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end; }
+.admin-flags { display: flex; flex-direction: column; gap: var(--space-1); }
+
+/* ---- settings, queue, health, backups, logs ------------------------------------------------- */
+
+.admin-badge-ok { border: 1px solid var(--accent); background: transparent; color: var(--text); }
+.admin-badge-warn { border: 1px dashed var(--danger); background: transparent; color: var(--text); font-weight: 600; }
+.admin-warn { border-color: var(--danger); }
+.admin-command {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.admin-setting { display: flex; flex-direction: column; gap: var(--space-1); }
+.admin-setting-locked input { color: var(--text-secondary); }
+.admin-check-inline { display: inline-flex; gap: var(--space-1); align-items: center; font-size: var(--text-small); }
+.admin-count-value { font-size: var(--text-large, 1.5rem); font-weight: 600; }
+.admin-queue-error { max-width: 24rem; color: var(--text-secondary); }
+.admin-outcome[data-state="failed"] { border-color: var(--danger); }
+.admin-key {
+  display: block;
+  padding: var(--space-3);
+  border: 2px solid var(--danger);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+  font-family: var(--font-mono, monospace);
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.admin-log {
+  max-height: 32rem;
+  overflow: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--bg-hover);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.admin-launch-done .admin-check-label { text-decoration: line-through; color: var(--text-secondary); }
+
+/* ---- the Domains panel: mail tests and reports ---------------------------------------------- */
+
+.probe-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-4); padding: 0; margin: 0; }
+.probe-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--separator); border-radius: var(--radius-m); }
+.probe-card h3 { font-size: var(--text-large); }
+.probe-address { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; overflow-wrap: anywhere; }
+.probe-result { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); }
+.probe-result dt { color: var(--text-secondary); }
+.probe-result dd { margin: 0; overflow-wrap: anywhere; }
+.probe-good { color: var(--cal-green); }
+.probe-note, .probe-waiting { color: var(--cal-orange); }
+.probe-failed { color: var(--danger); }
+.dkim-stages { padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); }
+.dmarc-card { display: flex; flex-direction: column; gap: var(--space-2); }

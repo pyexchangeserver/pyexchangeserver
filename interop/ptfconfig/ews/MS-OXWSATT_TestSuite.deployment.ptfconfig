@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSATT suite deployment config for runs against our
+     server (see interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host/version decisions).
+
+     UserName is a BARE local part: Common.InitializeServiceBinding builds a
+     NetworkCredential(UserName, UserPassword, Domain), so .NET sends
+     "pyexchange.test\msoxwsatt_user01" as the HTTP Basic username, which the
+     server folds back to msoxwsatt_user01@pyexchange.test — the primary address
+     interop/boot_server.py provisions. The MS-OXWSATT adapter reads UserName /
+     UserPassword (see MS-OXWSATTAdapter.Initialize). Password is CI-throwaway.
+     Keep the local part in sync with interop/boot_server.py TEST_USERS. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="UserName" value="msoxwsatt_user01" />
+    <Property name="UserPassword" value="Password01!" />
+  </Properties>
+</TestSite>

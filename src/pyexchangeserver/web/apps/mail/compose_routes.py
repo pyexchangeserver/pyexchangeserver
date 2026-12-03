@@ -1,0 +1,767 @@
+"""Mail: the compose endpoints.
+
+``GET  /mail/compose``          the panel; ``?to=`` (repeatable, ``Name <a@b>`` or ``a@b``),
+                                ``?reply=`` / ``?replyall=`` / ``?forward=`` (a message id) or
+                                ``?draft=`` (reopen a draft). htmx: the panel for ``<body>``; a
+                                plain request: the Inbox page with the panel on it
+``GET  /mail/compose/suggest``  ``?q=`` JSON ``[{"name", "address"}]`` (contacts, then directory)
+``POST /mail/compose/save``     autosave: create or update the draft; JSON
+``POST /mail/compose/send``     save and send; JSON
+``POST /mail/compose/schedule`` Send later: the same fields and ``when`` (the time in the user's
+                                zone); saves, checks that the message can be sent, holds it until
+                                then; JSON (``scheduled.py``)
+``POST /mail/compose/attach``   multipart (``compose_id``, ``mid``, ``cn``, then ``file`` last),
+                                streamed with a byte counter; JSON
+``POST /mail/compose/attach/remove``  ``mid``, ``number``, ``cn``; JSON
+``POST /mail/compose/discard``  ``mid``: delete a draft made in this compose (Don't Save); ``204``
+
+Save and send take: ``compose_id`` (the page's, 16-64 hex), ``mid`` and ``cn`` (the draft and its
+change number once it exists; ``cn`` is checked: ``409`` and the current ``cn`` when the draft
+changed elsewhere, unless ``force=1``), ``from``, ``to`` / ``cc`` / ``bcc`` (repeated), ``subject``,
+``body`` (the editor's HTML), ``in_reply_to``, ``references``, ``source`` (``102|103|104:<mid>``),
+``forward`` (the original's mid) and ``forward_keep`` (its attachment numbers to take along).
+
+JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"sent": true`` when the message went, or
+had gone before; ``"note"`` when something the user should read came with the save), ``409
+{"conflict", "cn"}``, ``410 {"gone"}`` (the draft was deleted elsewhere: it is never made again
+from a request that names it, the page offers "Save as New Draft"), ``422 {"error"}``, ``413
+{"error"}`` (an upload over the cap).
+
+The recipients are bounded BEFORE they are parsed (``drafts.MAX_RECIPIENT_CHARS``) and parsed off
+the event loop, and so is the decoding of the urlencoded form itself (``MAX_FORM_BYTES``,
+``MAX_FORM_FIELDS``). An upload is read part by part with a small cap on the form fields, holds one
+of the two upload slots until its file is stored, and a malformed one is a ``422``, never a ``500``.
+
+A save and a send do their whole-message work BEFORE the write transaction that stores it:
+a read-only read of the facts, a compute with no session, then a short write
+that checks again what the compute step relied on (``drafts`` has the three steps; ``_save`` and
+``_send`` below run them on ``DbWork``, one call after the other, each taking its turn of the
+browser's in-flight limit). The answers are those of the single transaction they replace. So do an
+upload and the removal of a file: the draft's new MIME is composed before the
+write, which used to compose it, from every file, under the write lock (``_attach`` and
+``post_remove_attachment``).
+
+A Send has a fourth step, after its write has returned. A local
+recipient's rule that forwards or replies is only RECORDED by the commit's delivery; the sends it
+recorded come out of the write in its outcome and are composed here, on ``DbWork.settle``, outside
+any write transaction and before the request is answered, so a forward is queued when the Send is
+answered, as it was before the rules left the transaction. Nothing the step does changes the
+answer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import mimetypes
+import re
+import tempfile
+import weakref
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl
+
+from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import HttpProcessingError
+from multidict import MultiDict, MultiDictProxy
+
+from ....pendingsend import slot_size_of
+from ....scheduledsend import REFUSALS, ScheduleRefusedError, check_due, now_utc
+from ....smtp.submission import LargeMessageSlot
+from ...core.dates import long_date
+from ...core.dbwork import DbWork
+from ...core.sessions import SessionInfo, request_prefs, request_zone, session_of
+from ...core.textinput import strip_xml_illegal
+from . import drafts
+from .actions_routes import parse_id, parse_mids
+from .compose_views import compose_panel
+from .drafts import DraftData, DraftOutcome
+from .scheduled import already_scheduled, parse_when, schedule_draft
+
+if TYPE_CHECKING:
+    from .routes import MailRoutes
+
+logger = logging.getLogger(__name__)
+
+_SOURCE = re.compile(r"(102|103|104):[0-9]{1,18}\Z")
+_TYPE = re.compile(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*\Z")
+#: Uploads in flight across the server.
+MAX_UPLOADS = 2
+CHUNK = 64 * 1024
+#: Parts of one upload (``compose_id``, ``mid``, ``cn``, ``file``): more is not our page. Every
+#: part is an insert into a dict and a read, so the count is bounded as well as the bytes.
+MAX_PARTS = 12
+#: The longest value read from a form field of an upload (compose id, draft id, change number).
+FIELD_MAX = 200
+#: The largest form a save or send may post: the editor's HTML (2 million characters, up to three
+#: bytes each once percent-encoded) and the recipients with room to spare.
+MAX_FORM_BYTES = 8 * 1024 * 1024
+#: The most fields it may hold (a recipient per chip, and about a dozen others).
+MAX_FORM_FIELDS = 1000
+
+
+@dataclass(slots=True)
+class _Upload:
+    """What an attach request held: the form fields, then the file."""
+
+    fields: dict[str, str] = field(default_factory=dict)
+    name: str = ""
+    content_type: str = ""
+    content: bytes | None = None
+
+
+async def _small_field(part: BodyPartReader) -> str:
+    """The first :data:`FIELD_MAX` bytes of a form field, as text; the rest is not kept (the
+    reader skips it on the way to the next part)."""
+    data = b""
+    while len(data) < FIELD_MAX and (chunk := await part.read_chunk(FIELD_MAX - len(data))):
+        data += chunk
+    return data.decode("utf-8", "replace")
+
+
+def _json(payload: object, status: int = 200) -> web.Response:
+    return web.json_response(payload, status=status)
+
+
+def _attachments(outcome: DraftOutcome) -> list[dict[str, object]]:
+    return [
+        {"number": a.number, "name": a.name, "size": a.size, "type": a.content_type}
+        for a in outcome.attachments
+    ]
+
+
+def _answer(outcome: DraftOutcome) -> web.Response:
+    if outcome.status == "ok":
+        return _json(
+            {
+                "ok": True,
+                "mid": outcome.mid,
+                "cn": outcome.change_number,
+                "attachments": _attachments(outcome),
+                **({"note": outcome.note} if outcome.note else {}),
+            }
+        )
+    if outcome.status == "sent":
+        return _json({"ok": True, "sent": True})
+    if outcome.status == "conflict":
+        return _json({"conflict": True, "cn": outcome.change_number}, 409)
+    if outcome.status == "gone":
+        return _json({"gone": True}, 410)
+    return _json({"error": outcome.error or "That did not work."}, 422)
+
+
+def _parse_recipients(
+    fields: list[list[str]],
+) -> list[tuple[list[drafts.Person], list[str]]]:
+    """To, Cc and Bcc as people (and the entries that are no address), each list read no further
+    than one more than the most a message may have."""
+    return [drafts.parse_people(values, limit=drafts.MAX_RECIPIENTS) for values in fields]
+
+
+def _decode_form(raw: bytes) -> MultiDictProxy[Any]:
+    """A urlencoded body as aiohttp's ``request.post()`` decodes it (UTF-8, blank values kept),
+    with a bound on the number of fields."""
+    pairs = parse_qsl(
+        raw.decode("utf-8", "replace"), keep_blank_values=True, max_num_fields=MAX_FORM_FIELDS
+    )
+    return MultiDictProxy(MultiDict(pairs))
+
+
+def _clean_body(markup: str) -> str:
+    """The editor's HTML through the compose policy, without the characters XML cannot hold."""
+    return drafts.clean_body(strip_xml_illegal(markup[: drafts.MAX_BODY_CHARS]))
+
+
+class ComposeRoutes:
+    def __init__(self, pages: MailRoutes) -> None:
+        self.pages = pages
+        self.dbwork: DbWork = pages.dbwork
+        self.config = pages.context.config
+        self._uploads = asyncio.Semaphore(MAX_UPLOADS)
+        # Held weakly, like DbWork's semaphores: a compose nobody is sending takes its lock with it.
+        self._send_locks: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+
+    # -- the panel ------------------------------------------------------------------------------
+
+    async def get_compose(self, request: web.Request) -> web.Response:
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        query = request.query
+        ids = {
+            name: parse_id(query.get(name)) for name in ("reply", "replyall", "forward", "draft")
+        }
+        if any(query.get(name) and ids[name] is None for name in ids):
+            raise web.HTTPNotFound
+        seed = await self.dbwork.read(
+            drafts.new_compose,
+            info.mailbox_id,
+            info.user_id,
+            zone=request_zone(request),
+            clock=request_prefs(request).clock,
+            to=query.getall("to", []),
+            reply=ids["reply"],
+            replyall=ids["replyall"],
+            forward=ids["forward"],
+            draft=ids["draft"],
+            size_cap=self.config.web_max_body_bytes,
+            key=info.id_hash,
+        )
+        if seed is None:
+            raise web.HTTPNotFound
+        return await self.pages.overlay_response(
+            request, compose_panel(seed, info.csrf_token, request_zone(request)), None
+        )
+
+    async def get_suggest(self, request: web.Request) -> web.Response:
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        needle = request.query.get("q", "")[:100]
+        found = await self.dbwork.read(drafts.suggest, info.mailbox_id, needle, key=info.id_hash)
+        return _json([{"name": p.name, "address": p.address} for p in found])
+
+    # -- save and send ----------------------------------------------------------------------------
+
+    async def _form(self, request: web.Request, key: object) -> MultiDictProxy[Any] | web.Response:
+        """The posted form. The page posts urlencoded text; aiohttp decodes that ON THE EVENT LOOP
+        (a few MB of percent escapes cost most of a second there, stalling every protocol of the
+        process), so it is read here and decoded on the web executor, under a size and a field
+        bound. Anything else (a plain multipart form) goes to aiohttp as before."""
+        if request.content_type != "application/x-www-form-urlencoded":
+            return await request.post()
+        if request.content_length is not None and request.content_length > MAX_FORM_BYTES:
+            return _json({"error": "That message is too big to save."}, 413)
+        try:
+            return await self.dbwork.compute(_decode_form, await request.read(), key=key)
+        except ValueError:
+            return _json({"error": "That form is not valid."}, 422)
+
+    async def _data(
+        self, request: web.Request
+    ) -> tuple[DraftData, int | None, int | None, bool, list[str]] | web.Response:
+        info = session_of(request)
+        form = await self._form(request, info.id_hash)
+        if isinstance(form, web.Response):
+            return form
+        compose_id = str(form.get("compose_id", ""))
+        if not drafts.COMPOSE_ID.match(compose_id):
+            return _json({"error": "This page is out of date: reload it."}, 422)
+        # What is posted as recipients is bounded before any of it is parsed, and parsed off the
+        # event loop: `getaddresses` over megabytes stalled every protocol at once.
+        fields = [[str(v) for v in form.getall(name, [])] for name in ("to", "cc", "bcc")]
+        if (
+            sum(len(values) for values in fields) > drafts.MAX_RECIPIENT_VALUES
+            or sum(len(v) for values in fields for v in values) > drafts.MAX_RECIPIENT_CHARS
+        ):
+            return _json({"error": f"At most {drafts.MAX_RECIPIENTS} recipients."}, 422)
+        (to, bad_to), (cc, bad_cc), (bcc, bad_bcc) = await self.dbwork.compute(
+            _parse_recipients, fields, key=info.id_hash
+        )
+        if len(to) + len(cc) + len(bcc) > drafts.MAX_RECIPIENTS:
+            return _json({"error": f"At most {drafts.MAX_RECIPIENTS} recipients."}, 422)
+        body = await self.dbwork.compute(_clean_body, str(form.get("body", "")), key=info.id_hash)
+        source = str(form.get("source", ""))
+        data = DraftData(
+            compose_id=compose_id,
+            sender=str(form.get("from", "")),
+            to=tuple(to),
+            cc=tuple(cc),
+            bcc=tuple(bcc),
+            subject=drafts.header_safe(strip_xml_illegal(str(form.get("subject", ""))))[
+                : drafts.SUBJECT_MAX
+            ],
+            body=body,
+            in_reply_to=strip_xml_illegal(str(form.get("in_reply_to", "")))[:998],
+            references=strip_xml_illegal(str(form.get("references", "")))[:4000],
+            source=source if _SOURCE.match(source) else "",
+            forward_from=parse_id(form.get("forward")),
+            forward_keep=parse_mids(form.get("forward_keep")),
+            when=str(form.get("when", ""))[:40],
+        )
+        return (
+            data,
+            parse_id(form.get("mid")),
+            parse_id(form.get("cn")),
+            form.get("force") == "1",
+            [*bad_to, *bad_cc, *bad_bcc],
+        )
+
+    async def post_save(self, request: web.Request) -> web.Response:
+        parsed = await self._data(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        data, mid, cn, force, _bad = parsed
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        return _answer(await self._save(info, data, mid=mid, cn=cn, force=force))
+
+    async def post_send(self, request: web.Request) -> web.Response:
+        parsed = await self._data(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        data, mid, cn, force, bad = parsed
+        if bad:
+            return _json({"error": f"“{bad[0]}” is not an e-mail address."}, 422)
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        outcome = await self._send(info, data, mid=mid, cn=cn, force=force)
+        if outcome.status in ("sent", "already"):
+            return _json({"ok": True, "sent": True})
+        return _answer(DraftOutcome(outcome.status, None, outcome.change_number, outcome.error))
+
+    async def post_schedule(self, request: web.Request) -> web.Response:
+        """Send later: save what the page holds, check that it can be sent, and hold it until the
+        time chosen (``when``, in the user's zone). Nothing is sent now."""
+        parsed = await self._data(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        data, mid, cn, force, bad = parsed
+        if bad:
+            return _json({"error": f"“{bad[0]}” is not an e-mail address."}, 422)
+        zone = request_zone(request)
+        due = parse_when(data.when, zone)
+        if due is None:
+            return _json({"error": "Choose a date and a time."}, 422)
+        try:
+            check_due(due, now_utc())
+        except ScheduleRefusedError as refused:
+            return _json({"error": REFUSALS[refused.code]}, 422)
+        if not data.recipients:
+            return _json({"error": "Add at least one recipient."}, 422)
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        key = info.id_hash
+        lock = self._send_locks.get((info.mailbox_id, data.compose_id))
+        if lock is None:
+            lock = self._send_locks[(info.mailbox_id, data.compose_id)] = asyncio.Lock()
+        async with lock:  # (one at a time per compose, as a Send is)
+            held_at = await self.dbwork.read(
+                already_scheduled, info.mailbox_id, data.compose_id, key=key
+            )
+            if held_at is not None:  # (held already: the answer the first press got)
+                return _json(
+                    {
+                        "ok": True,
+                        "scheduled": True,
+                        "when": long_date(held_at, zone, clock=request_prefs(request).clock),
+                    }
+                )
+            if await self.dbwork.read(
+                drafts.already_sent, info.mailbox_id, data.compose_id, key=key
+            ):
+                return _json({"error": "This message was sent already."}, 422)
+            saved = await self._save(info, data, mid=mid, cn=cn, force=force, sending=True)
+            stop = drafts.after_save(saved)
+            if stop is not None:
+                if stop.status in ("sent", "already"):
+                    return _json({"error": "This message was sent already."}, 422)
+                return _answer(DraftOutcome(stop.status, None, stop.change_number, stop.error))
+            assert saved.mid is not None
+            slot = LargeMessageSlot()
+            # (the message is prepared as a Send prepares it, and dropped: to know it can go)
+            try:
+                checked = await self._prepare(info, data, saved.mid, slot)
+            finally:
+                slot.release()
+            if isinstance(checked, drafts.SendOutcome):
+                return _answer(
+                    DraftOutcome(checked.status, None, checked.change_number, checked.error)
+                )
+            del checked
+            held = await self.dbwork.write(
+                schedule_draft, info.mailbox_id, saved.mid, due, config=self.config, key=key
+            )
+        if held.status != "ok":
+            return _answer(DraftOutcome(held.status, None, None, held.error))
+        return _json(
+            {
+                "ok": True,
+                "scheduled": True,
+                "when": long_date(due, zone, clock=request_prefs(request).clock),
+            }
+        )
+
+    async def _save(
+        self,
+        info: SessionInfo,
+        data: DraftData,
+        *,
+        mid: int | None,
+        cn: int | None,
+        force: bool,
+        sending: bool = False,
+    ) -> DraftOutcome:
+        """A save in its three phases (``drafts.save_draft`` runs the same ones in line), each a
+        call of its own on ``DbWork`` and so each taking its turn of the browser's in-flight limit:
+        what the rows answer by themselves is answered by the read-only read; else the MIME is
+        composed with no session and the write stores it. Only the write holds the write lock."""
+        assert info.mailbox_id is not None
+        key = info.id_hash
+        facts = await self.dbwork.read(
+            drafts.read_save,
+            info.mailbox_id,
+            info.user_id,
+            data,
+            mid=mid,
+            change_number=cn,
+            force=force,
+            config=self.config,
+            sending=sending,
+            snapshot=False,
+            key=key,
+        )
+        if facts.outcome is not None:
+            return facts.outcome
+        if facts.needs_plan:
+            # A save that edits a large draft, or takes large files along, waits for its
+            # large-message slot HERE, on the event loop: no DbWork thread, session, transaction or
+            # per-browser place is held while it waits. The compose then
+            # runs inside the slot, and the slot goes back when it is over, before the write.
+            slot = LargeMessageSlot()
+            try:
+                await slot.take_on_the_loop(facts.size)
+                plan, forward = await self.dbwork.settle(
+                    drafts.plan_saved, facts, data, key=key, slot=slot
+                )
+            finally:
+                slot.release()
+        else:
+            plan, forward = None, facts.forward
+        del facts  # (the snapshot is as big as the draft: let it go before the write)
+        return await self.dbwork.write(
+            drafts.write_save,
+            info.mailbox_id,
+            info.user_id,
+            data,
+            mid=mid,
+            change_number=cn,
+            force=force,
+            config=self.config,
+            sending=sending,
+            forward=forward,
+            plan=plan,
+            key=key,
+        )
+
+    async def _prepare(
+        self, info: SessionInfo, data: DraftData, mid: int, slot: LargeMessageSlot
+    ) -> drafts.PreparedWebSend | drafts.SendOutcome:
+        """The read, the load and the compute of a Send, for the draft the save made: the message
+        prepared, or the answer when there is none to send. The read weighs the draft; the Send then
+        takes the large-message slot into ``slot``, waiting for it if it must **here, on the event
+        loop**, with no DbWork thread, session or transaction held, and
+        the load only then reads the draft; the snapshot goes when this returns."""
+        assert info.mailbox_id is not None
+        key = info.id_hash
+        facts = await self.dbwork.read(
+            drafts.read_send, info.mailbox_id, info.user_id, data, mid, snapshot=False, key=key
+        )
+        if facts.outcome is not None:
+            return facts.outcome
+        await slot.take_on_the_loop(facts.size)
+        facts = await self.dbwork.settle(
+            drafts.load_send, info.mailbox_id, facts, slot, self.config.header_limits, key=key
+        )
+        if facts.outcome is not None:
+            return facts.outcome
+        prepared = await self.dbwork.compute(
+            drafts.prepare_web_send, facts, self.config.header_limits, key=key
+        )
+        if prepared.refusal is not None:
+            return drafts.SendOutcome("invalid", prepared.refusal)
+        return prepared
+
+    async def _send(
+        self, info: SessionInfo, data: DraftData, *, mid: int | None, cn: int | None, force: bool
+    ) -> drafts.SendOutcome:
+        """Save what the page holds, then send the draft as it is now: ``drafts.send_draft``'s
+        steps, in the same order and with the same answers, each of the heavy ones before the
+        transaction that stores its result.
+
+        One compose is sent by one request at a time. The whole of a Send used to be one write
+        transaction, so a second press of the same Send (a retry after a lost answer, another tab)
+        waited for the first and then found its Sent copy: "already". Now that the save and the
+        commit are transactions of their own, with seconds of preparation between them for a large
+        message, a second press that ran beside the first would find the draft changed by the
+        first's save and answer a conflict, and would prepare the message a second time. So it
+        waits its turn here, and is answered "already". (The commit still checks for the Sent copy
+        first, which is what keeps a Send from ever being made twice.)"""
+        assert info.mailbox_id is not None
+        key = info.id_hash
+        lock = self._send_locks.get((info.mailbox_id, data.compose_id))
+        if lock is None:
+            lock = self._send_locks[(info.mailbox_id, data.compose_id)] = asyncio.Lock()
+        async with lock:
+            return await self._send_alone(info, data, mid=mid, cn=cn, force=force, key=key)
+
+    async def _send_alone(
+        self,
+        info: SessionInfo,
+        data: DraftData,
+        *,
+        mid: int | None,
+        cn: int | None,
+        force: bool,
+        key: str,
+    ) -> drafts.SendOutcome:
+        """The steps of :meth:`_send`, in the order ``drafts.send_draft`` takes them. The
+        large-message slot is held by a handle from the preparation to the end of the commit and of
+        the step after it that composes the rule sends the commit recorded, which run on different
+        executor threads, and given back whatever way the request ends."""
+        assert info.mailbox_id is not None
+        if await self.dbwork.read(drafts.already_sent, info.mailbox_id, data.compose_id, key=key):
+            return drafts.SendOutcome("already")
+        if not data.recipients:
+            return drafts.SendOutcome("invalid", "Add at least one recipient.")
+        saved = await self._save(info, data, mid=mid, cn=cn, force=force, sending=True)
+        stop = drafts.after_save(saved)
+        if stop is not None:
+            return stop
+        assert saved.mid is not None
+        slot = LargeMessageSlot()
+        try:
+            prepared = await self._prepare(info, data, saved.mid, slot)
+            if isinstance(prepared, drafts.SendOutcome):
+                return prepared
+            outcome = await self.dbwork.write(
+                drafts.commit_web_send,
+                info.mailbox_id,
+                info.user_id,
+                data,
+                prepared,
+                config=self.config,
+                slot=slot,
+                key=key,
+            )
+            # Committed: the message prepared (the wire bytes and the reading of them) is read by
+            # nobody any more, and is let go of before the rule sends it recorded are composed, in
+            # the slot, beside which it would otherwise stand until this request ended.
+            # The sends hold the bytes THEY need.
+            del prepared
+            if outcome.recorded:
+                await self._compose_recorded(outcome, slot, key=key)
+                # The sends it recorded are composed: what they held (the message and its files)
+                # goes with them, and the outcome that is returned (and that this frame holds when
+                # the slot is given back) is the answer and no more.
+                outcome = replace(outcome, recorded=())
+            return outcome
+        finally:
+            slot.release()
+
+    async def _compose_recorded(
+        self, outcome: drafts.SendOutcome, slot: LargeMessageSlot, *, key: str
+    ) -> None:
+        """The step after a Send's write: compose and queue the rule sends the commit recorded, on
+        ``DbWork.settle`` and before the slot is given back. The Send has committed, so nothing
+        here may change its answer: a step that fails is logged, and the rows it did not fill are
+        the relay's (``pendingsend.compose_stored_send`` finds them after their grace).
+
+        A Send that took no slot (its message is small) may have recorded a forward that needs one
+        (an inline forward is a third longer than its source): the Send's handle takes it here,
+        on the event loop, so that the step on the web's executor finds its thread inside the slot
+        and waits for nothing."""
+        if not outcome.recorded:
+            return
+        try:
+            if not slot.taken:
+                await slot.take_on_the_loop(slot_size_of(outcome.recorded))
+            await self.dbwork.settle(
+                drafts.compose_recorded_sends, outcome.recorded, slot, self.config, key=key
+            )
+        except Exception:
+            logger.exception(
+                "a web Send committed, but its recorded rule sends were not composed; "
+                "the relay will find them"
+            )
+
+    # -- attachments ------------------------------------------------------------------------
+
+    async def post_attach(self, request: web.Request) -> web.Response:
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        cap = self.config.web_max_body_bytes
+        if not request.content_type.startswith("multipart/"):
+            return _json({"error": "Nothing to attach."}, 422)
+        # One of the two upload slots is held until the file is stored: a finished upload does not
+        # wait with its bytes in memory for the database while others stream in.
+        async with self._uploads:
+            try:
+                upload = await self._read_upload(request, info.mailbox_id, cap, info.id_hash)
+            except (ValueError, RuntimeError, TypeError, HttpProcessingError):
+                # a part that is itself multipart, a missing boundary, a truncated body ...
+                return _json({"error": "That upload could not be read."}, 422)
+            if isinstance(upload, web.Response):
+                return upload
+            mid = parse_id(upload.fields.get("mid"))
+            if mid is None or upload.content is None:
+                return _json({"error": "Nothing to attach."}, 422)
+            content_type = upload.content_type
+            if not _TYPE.match(content_type):
+                content_type = mimetypes.guess_type(upload.name)[0] or "application/octet-stream"
+            outcome = await self._attach(
+                info,
+                mid,
+                name=upload.name,
+                content_type=content_type,
+                content=upload.content,
+                change_number=parse_id(upload.fields.get("cn")),
+                cap=cap,
+            )
+        return _answer(outcome)
+
+    async def _attach(
+        self,
+        info: SessionInfo,
+        mid: int,
+        *,
+        name: str,
+        content_type: str,
+        content: bytes,
+        change_number: int | None,
+        cap: int,
+    ) -> DraftOutcome:
+        """An upload in its three steps, each a call of its own on ``DbWork`` and so each taking its
+        turn of the browser's in-flight limit: what the rows alone answer is answered by the
+        read-only read; else the draft's new MIME is composed with no session (taking a
+        large-message slot first, and waiting for it **on the event loop**, with no DbWork thread
+        or transaction held) and the write stores the file and that MIME.
+        Only the write holds the write lock. The caller holds one of the upload slots through all
+        three: the file is in memory until it is stored."""
+        assert info.mailbox_id is not None
+        key = info.id_hash
+        facts = await self.dbwork.read(
+            drafts.read_upload,
+            info.mailbox_id,
+            mid,
+            size=len(content),
+            change_number=change_number,
+            cap=cap,
+            snapshot=False,
+            key=key,
+        )
+        if facts.outcome is not None:
+            return facts.outcome
+        slot = LargeMessageSlot()
+        try:
+            await slot.take_on_the_loop(facts.size)
+            plan = await self.dbwork.settle(
+                drafts.plan_uploaded, facts, name, content_type, content, key=key, slot=slot
+            )
+        finally:
+            slot.release()
+        del facts  # (the snapshot is as big as the draft: let it go before the write)
+        return await self.dbwork.write(
+            drafts.add_file,
+            info.mailbox_id,
+            mid,
+            name=name,
+            content_type=content_type,
+            content=content,
+            change_number=change_number,
+            cap=cap,
+            plan=plan,
+            key=key,
+        )
+
+    async def _read_upload(
+        self, request: web.Request, mailbox_id: int, cap: int, key: object
+    ) -> _Upload | web.Response:
+        """The multipart body, part by part: the small form fields (compose id, draft, change
+        number) before the file, then the file, streamed to a spool with a byte counter. Anything
+        that is not the file is read at most :data:`FIELD_MAX` bytes of (``part.text()`` read a
+        field whole, up to the 64 MiB body, before the old code cut it to 200 characters)."""
+        upload = _Upload()
+        reader = await request.multipart()
+        parts = 0
+        while (part := await reader.next()) is not None:
+            parts += 1
+            if parts > MAX_PARTS:
+                return _json({"error": "That is not an upload."}, 422)
+            if not isinstance(part, BodyPartReader):
+                continue
+            if part.name != "file":
+                upload.fields[part.name or ""] = await _small_field(part)
+                continue
+            upload.name = part.filename or "attachment"
+            upload.content_type = (
+                part.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            )
+            mid = parse_id(upload.fields.get("mid"))
+            room = (
+                await self.dbwork.read(drafts.attachments_room, mailbox_id, mid, cap, key=key)
+                if mid is not None
+                else None
+            )
+            if room is None:
+                return _json({"gone": True}, 410)
+            total = 0
+            with tempfile.SpooledTemporaryFile(max_size=1 << 20) as spool:
+                while chunk := await part.read_chunk(CHUNK):
+                    total += len(chunk)
+                    if total > room:
+                        return _json({"error": "That file is too big."}, 413)
+                    spool.write(chunk)
+                spool.seek(0)
+                upload.content = spool.read()
+        return upload
+
+    async def post_remove_attachment(self, request: web.Request) -> web.Response:
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        form = await request.post()
+        mid, number = parse_id(form.get("mid")), parse_id(form.get("number"))
+        if mid is None or number is None:
+            raise web.HTTPNotFound
+        key = info.id_hash
+        change_number = parse_id(form.get("cn"))
+        facts = await self.dbwork.read(
+            drafts.read_removal,
+            info.mailbox_id,
+            mid,
+            number,
+            change_number,
+            snapshot=False,
+            key=key,
+        )
+        if facts.outcome is not None:
+            return _answer(facts.outcome)
+        # (the slot of a large draft is waited for here, on the event loop)
+        slot = LargeMessageSlot()
+        try:
+            await slot.take_on_the_loop(facts.size)
+            plan = await self.dbwork.settle(drafts.plan_removed, facts, number, key=key, slot=slot)
+        finally:
+            slot.release()
+        del facts  # (the snapshot is as big as the draft: let it go before the write)
+        outcome = await self.dbwork.write(
+            drafts.remove_file,
+            info.mailbox_id,
+            mid,
+            number,
+            change_number,
+            plan=plan,
+            key=key,
+        )
+        return _answer(outcome)
+
+    async def post_discard(self, request: web.Request) -> web.Response:
+        info = session_of(request)
+        assert info.mailbox_id is not None
+        mid = parse_id((await request.post()).get("mid"))
+        if mid is None:
+            raise web.HTTPNotFound
+        await self.dbwork.write(drafts.discard_draft, info.mailbox_id, mid, key=info.id_hash)
+        return web.Response(status=204)
+
+    def routes(self) -> list[web.RouteDef]:
+        return [
+            web.get("/mail/compose", self.get_compose),
+            web.get("/mail/compose/suggest", self.get_suggest),
+            web.post("/mail/compose/save", self.post_save),
+            web.post("/mail/compose/send", self.post_send),
+            web.post("/mail/compose/schedule", self.post_schedule),
+            web.post("/mail/compose/attach", self.post_attach),
+            web.post("/mail/compose/attach/remove", self.post_remove_attachment),
+            web.post("/mail/compose/discard", self.post_discard),
+        ]

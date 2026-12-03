@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/) (before 1.0, a minor version may change behaviour).
+
+## [Unreleased]
+
+* Send later: the web mail compose panel can schedule a message for a time up to a year ahead (a *Scheduled*
+  view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
+  honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent
+  (account, sender address, domain, limits). See `docs/send-later.md`.
+
+## [0.1.0]
+
+The first public release.
+
+* Exchange ActiveSync 16.1 for iOS: mail, calendar, contacts, tasks (Reminders) and notes, push (Ping),
+  search, the global address list, meeting requests and responses.
+* Exchange Web Services for macOS Mail, Calendar, Contacts, Reminders and Notes, with streaming
+  notifications, Autodiscover and free/busy.
+* SMTP: inbound on port 25 with SPF, DKIM, DMARC and ARC, greylisting and optional rspamd; submission on
+  587 and 465; DKIM signing per domain; forwarding with SRS; inbox rules and Out-of-Office.
+* A web UI (mail, calendar, contacts, reminders, notes) and an admin panel with two-step sign-in.
+* A first-run setup wizard, direct TLS with Let's Encrypt (`pyexchange-admin tls-order` orders the
+  certificate of a restore or a move), and installs with rootless Docker or systemd.
+* A `monitor` profile for Docker installs: the checks with ntfy alerts and a dead-man ping, the weekly restore
+  drill and the DMARC digest, in one small container from the server's image.
+* SMTPUTF8 (RFC 6531) and internationalised headers (RFC 6532): the SMTP listeners offer `SMTPUTF8`,
+  accounts and aliases may have non-ASCII addresses (domains are stored as A-labels), messages with raw UTF-8
+  headers are stored, shown and DKIM-signed as received, and the relay sends `SMTPUTF8` where the next hop
+  offers it or fails the recipients with a `5.6.7` bounce where it does not.

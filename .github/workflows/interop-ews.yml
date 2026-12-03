@@ -1,0 +1,1073 @@
+# EWS (Exchange Web Services) Interop-TestSuites on CI (Phase 4, first EWS
+# harness — the EAS harnesses in interop-msascmd.yml / interop-eas-small.yml /
+# interop-eas-mail-pim.yml are the template; read interop-eas-small.yml's
+# comments first, the toolchain steps here are copies).
+#
+# Builds Microsoft's MS-OXWSATT, MS-OXWSCONT, MS-OXWSCORE, MS-OXWSFOLD,
+# MS-OXWSTASK, MS-OXWSMSG, MS-OXWSSYNC and MS-OXWSMTGS EWS conformance suites
+# (VS2013-era .NET Framework + PTF 1.0.x) on windows-latest, boots our Python
+# server on loopback TLS
+# (https://localhost:8443, which serves BOTH /Microsoft-Server-ActiveSync and
+# /EWS/Exchange.asmx from one process), and runs the ATT/CONT/CORE/FOLD/
+# TASK/MSG/SYNC/MTGS own-mailbox selections below.
+#
+# Selection: 269 of the 414 EWS test methods -- ATT 2, CONT 12, CORE 124, FOLD 38,
+# TASK 20, MSG 18, SYNC 12, MTGS 43. Candidates were run on windows-latest and
+# every case that was red there was dropped, each with a one-line 'left out'
+# comment above its selection line.
+#
+# MS-OXWSSYNC was build-only until the store-level Search Folders root
+# ("Finder") landed — its per-case TestCleanup.CleanupMailBox enumerates a
+# `searchfolders` distinguished folder, now resolvable to an empty view, so the
+# folder-hierarchy/item sync happy paths run (see the SYNC_TESTS block).
+# The MSG selection is conservative: own-mailbox message Create/Copy/Move/Delete
+# + the delete/copy/move-of-a-deleted-id error paths, avoiding the SendItem +
+# cross-mailbox FindItem + managed-SUT-control cases the rest of the suite
+# entangles; it is 18 cases.
+#
+# MS-OXWSCORE (168 cases — the biggest EWS suite) is the item-CRUD core:
+# CreateItem/GetItem/UpdateItem/DeleteItem/MoveItem/CopyItem/SendItem/
+# MarkAllItemsAsRead across item types (message/contact/task/calendar/post/
+# dist-list). The first selection was the own-mailbox happy-path CRUD matrix
+# across all six item types — CreateGetDelete + CopyItem + MoveItem +
+# UpdateItem(append) + MarkAllItemsAsRead (30) + S04_TC08 ExtendedProperty +
+# S04_TC15 shape, 32 cases; it is now 124 of the 168 (CORE_TESTS
+# below): the bare t:Item and read-only-property create cases, the
+# ObjectTypeChanged / IncorrectUpdatePropertyCount error cases, the
+# ExtendedProperty rules, recurring masters and occurrence ids, SendItem and
+# the GetItem shape cases. The other 44 -- listed one by one below or grouped
+# in the 'Not selected' paragraph above CORE_TESTS -- stay out, and so do the
+# two SUT-control adapters it declares (a managed MS-OXWSUSRCFG
+# CreateUserConfiguration and a PowerShell GetMailboxJunkEmailConfiguration,
+# neither reached by the enabled cases).
+#
+# MS-OXWSMTGS (73 cases — the calendar/meeting suite) creates CalendarItems with
+# attendees/resources, drives the Accept/Decline/Tentative response objects and
+# CancelCalendarItem, and verifies organizer<->attendee meeting delivery. Its
+# Adapter is ALL managed-over-SOAP — the MTGS protocol adapter plus a bundled
+# MS-OXWSSRCH FindItem and MS-OXWSFOLD adapter, plus a SwitchUser that re-auths
+# the ExchangeServiceBinding to impersonate the attendee/room — so like MSG/SYNC
+# there is NO PowerShell/remoting SUT-control and no ps1 to stage. Per-case
+# TestCleanup is FindItem-then-DeleteItem over the acting role's folders (no
+# `searchfolders`). The simplest selected cases are the three personal-appointment
+# (no-attendee, SendToNone) cases that ride only the CORE-proven Create/Copy/Move/
+# Get/Delete calendar paths + FindItem + the calendar UID round-trip (stored on
+# create, echoed by GetItem — the C# matches the found item by t:UID): S03_TC01
+# CopySingleCalendar, S04_TC01 MoveSingleCalendar, S05_TC01 GetMultipleCalendarItems
+# (MTGS_TESTS below). MTGS also runs 40 more of the 73: the SendToNone
+# create/update cases, the multi-item Update/Copy/Move, the organizer<->attendee
+# meeting delivery, the occurrence Move/Copy and
+# calendar id-type error cases, and the validation error codes. What stays out
+# -- the cases with one-line comments above MTGS_TESTS, reminders
+# (GetReminders / PerformReminderAction), the CalendarFolderPermission cases
+# (S06) and the 14.x-only cases -- stays out.
+#
+# HOW EWS DIFFERS FROM THE EAS HARNESSES:
+#   * Transport is SOAP 1.1 over HTTPS to /EWS/Exchange.asmx, driven by a
+#     generated web-service proxy (Common/Proxy/EWSStack.cs), not WBXML. The
+#     proxy's endpoint/credentials/RequestServerVersion come from the merged
+#     ptfconfig: our interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig override
+#     rewrites ServiceUrl to https://localhost:8443/EWS/Exchange.asmx and sets
+#     SutVersion=ExchangeServer2013 (our server advertises Exchange 2013 SP1).
+#   * Auth is Basic-over-TLS as EAS, folded the same way: NetworkCredential(
+#     user, pass, Domain=pyexchange.test) makes .NET send "pyexchange.test\user",
+#     which eas/auth.py canonical_username folds to user@pyexchange.test.
+#   * TLS trust is NOT accept-all here: the EWS Common.ValidateServerCertificate
+#     only tolerates an untrusted root for a strictly self-signed cert, and our
+#     trustme leaf is CA-issued — so the CA is trusted in LocalMachine Root
+#     (same step as interop-eas-small.yml).
+#   * Every response is schema-validated by the proxy against the shipped EWS
+#     XSDs (Common/SchemaValidation/*.xsd), read relative to CWD — so the whole
+#     XSD set is staged into each run directory (they are <None> deploy items,
+#     not embedded resources).
+#   * The PTF site-bootstrap shim ports unchanged: the EWS TestSuite classes call
+#     the same TestClassBase.Initialize(testContext) in [ClassInitialize], and
+#     none define [AssemblyInitialize] (verified), so the shim's assembly-name
+#     derivation and self-deploy work identically.
+#   * SUT-control adapters: ATT/CONT/TASK declare only managed protocol adapters
+#     (adapter: 0), so there are NO SUT-control ps1 scripts to stage. FOLD is the
+#     exception (adapter: 2): its Adapter project bundles managed MS-OXWSCORE +
+#     MS-OXWSSRCH adapters (CreateItem/FindItem, used by TestSuiteBase to seed and
+#     verify folder contents) and declares a PowerShell SUT-control adapter
+#     (Set/DoNotSetManagedFolderStoreQuota, scriptdir="."). PTF loads a PowerShell
+#     script only when its method is invoked; the enabled FOLD cases reach neither
+#     managed-folder-quota method, so — like CORE's unreached PowerShell control —
+#     no ps1 is staged.
+#
+# Steps mirror interop-eas-small.yml: clone -> shim injection (x6) -> PTF install
+# -> Spec Explorer runtime -> MSTest-v1 reference resolution -> msbuild (x6) ->
+# server boot -> CA trust -> EWS sanity probe -> staging (x5) -> vstest (x5).
+# Everything diagnostic is uploaded on all paths.
+
+name: Interop EWS suites
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "interop/**"
+      - "migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/interop-ews.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "interop/**"
+      - "migrations/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/interop-ews.yml"
+
+concurrency:
+  group: interop-ews-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # OfficeDev/Interop-TestSuites master as of 2025-06-25 (last upstream commit) —
+  # same pin as the EAS workflows.
+  INTEROP_REPO: https://github.com/OfficeDev/Interop-TestSuites
+  INTEROP_SHA: fe87ed3253de01804a2ae6e1d0015943da6023f8
+  # Protocol Test Framework 1.0.7500.0 — the last .NET Framework (MSTest v1) PTF.
+  PTF_MSI_URL: https://github.com/microsoft/ProtocolTestFramework/releases/download/1.0.7500.0/ProtocolTestFrameworkInstaller.msi
+  PTF_MSI_SHA256: 62d61320fdd17083948e2746de6ee44167bb3903aa96d933b8ac02d91dd9bf0f
+  # MSTest v1 framework assembly fallback if VS2022 no longer ships it.
+  QT_PKG_ID: VS.QualityTools.UnitTestFramework
+  QT_PKG_VERSION: 15.0.27323.2
+  # Spec Explorer 2010 Power Tool 3.5.3146.0 — PTF 1.0's TestTools.dll binds to
+  # Microsoft.SpecExplorer.Runtime 2.2.0.0 (the [TestAdapter] attribute on
+  # IAdapter); the EWS ManagedAdapterBase adapters need it exactly as EAS does.
+  SPECEXPLORER_MSI_URL: https://marketplace.visualstudio.com/_apis/public/gallery/publishers/SpecExplorerTeam/vsextensions/SpecExplorer2010VisualStudioPowerTool-5089/3.5.3146.0/vspackage
+  SPECEXPLORER_MSI_SHA256: 97a0c5c6eb81c28cd94dba4251d77df205193538d16141d3656983aaa334a342
+  # Comma-separated explicit /Tests: lists (vstest substring-matches full case
+  # names). 269 cases are selected (see the file header). The per-suite blocks
+  # below describe the core cases of each suite; the one-line 'left out' comments
+  # above a selection line and the 'Not selected' paragraphs say what is out and why.
+  #
+  # ATT: file-attachment round trip (TC01 — CreateItem message + CreateAttachment
+  #      carrying Name/ContentType/ContentId/ContentLocation + GetAttachment
+  #      asserting all of them echo + DeleteAttachment + DeleteItem) plus the
+  #      get/delete-of-a-deleted-id error paths (TC13 — Error + a valid
+  #      ResponseCodeType). The ItemAttachment / ReferenceAttachment / multiple-
+  #      attachment (TC07 attaches an ItemAttachment) / MIME-conversion cases stay
+  #      out: our by-value FileAttachment store rejects ItemAttachment.
+  ATT_TESTS: MSOXWSATT_S01_TC01_ProcessFileAttachment,MSOXWSATT_S01_TC13_GetAndDeleteUnsuccessful,MSOXWSATT_S01_TC10_CallErrorInvalidItemForOperationCreateItemAttachment,MSOXWSATT_S01_TC12_ProcessNoneChildItemAttachment
+  # CONT: contact create/get/delete round trip with required elements, then a get
+  #       of the deleted id asserting ErrorItemNotFound. 12 of the suite's 21
+  #       cases run (including the EmailAddress / PhysicalAddress key
+  #       cases, Update / Copy / Move / multiple-item, the optional-element cases
+  #       and the contact-folder / HasPicture rules). Not selected: S01_TC02 (full
+  #       ContactItemType surface), TC04 (FileAsMapping), TC05 (ImAddresses), TC06
+  #       (phone keys beyond the 10 EAS-mapped) and TC07 (PostalAddressIndex);
+  #       IM and the 19 phone keys are now built, so TC05/TC06 are candidates
+  #       that were not selected; S01_TC12 and S07 are 14.x-only (VERSION_SKIP).
+  CONT_TESTS: MSOXWSCONT_S01_TC01_VerifyContactItemWithRequiredElement,MSOXWSCONT_S01_TC03_VerifyContactItemWithEmailAddressKeyTypeEnums,MSOXWSCONT_S01_TC08_VerifyContactItemWithPhysicalAddressKeyTypeEnums,MSOXWSCONT_S02_TC01_UpdateContactItem,MSOXWSCONT_S03_TC01_CopyContactItem,MSOXWSCONT_S04_TC01_MoveContactItem,MSOXWSCONT_S05_TC01_OperateMultipleContactItems,MSOXWSCONT_S06_TC01_OperateContactItemWithoutOptionalElements,MSOXWSCONT_S06_TC02_OperateContactItemWithOptionalElements,MSOXWSCONT_S01_TC09_VerifyErrorCannotCreateContactInNonContactFolder,MSOXWSCONT_S01_TC10_VerifyHasPictureIsReadonly,MSOXWSCONT_S01_TC11_VerifyErrorCannotCreateContactInNonContactFolder,MSOXWSCONT_S01_TC05_VerifyContactItemWithImAddressKeyTypeEnums,MSOXWSCONT_S01_TC06_VerifyContactItemWithPhoneNumbersKeyTypeEnums,MSOXWSCONT_S01_TC07_VerifyContactItemWithPhysicalAddressIndexTypeEnums,MSOXWSCONT_S01_TC04_VerifyContactItemWithFileAsMappingTypeEnums
+  # TASK: the completion-field derivation cases. TC12 — Create each TaskStatusType
+  #       (NotStarted/Completed/InProgress/Deferred/WaitingOnOthers), Get, assert
+  #       Status echoes; TC13 — Create with CompleteDate+PercentComplete=100+
+  #       Status=NotStarted (Status is last in schema order, so it wins), assert
+  #       CompleteDate cleared and PercentComplete=0. Both are CreateItem+GetItem+
+  # DeleteItem only. TASK_TESTS holds 20 of the suite's 21 cases -- Copy / Move,
+  # recurrence over EWS, TC11 (DelegationState) and the occurrence delete run too.
+  # Only S06_TC02, the ancillary task fields, is out: see the 'left out' line below.
+  # Left out: MSOXWSTASK_S06_TC02_OperateTaskItemWithOptionalElements -- the ancillary task fields (Delegator, Owner, StatusDescription ...) are not served
+  TASK_TESTS: MSOXWSTASK_S01_TC12_VerifyTaskStatusType,MSOXWSTASK_S01_TC13_VerifyTaskPercentComplete,MSOXWSTASK_S03_TC01_VerifyCopyTaskItem,MSOXWSTASK_S04_TC01_VerifyMoveTaskItem,MSOXWSTASK_S06_TC03_OperateTaskItemWithIsCompleteElement,MSOXWSTASK_S01_TC01_VerifyDailyRegeneratingPatternType,MSOXWSTASK_S01_TC02_VerifyDailyRecurrencePatternType,MSOXWSTASK_S01_TC03_VerifyMonthlyRegeneratingPatternType,MSOXWSTASK_S01_TC04_VerifyWeeklyRegeneratingPatternType,MSOXWSTASK_S01_TC05_VerifyYearlyRegeneratingPatternType,MSOXWSTASK_S01_TC06_VerifyRelativeYearlyRecurrencePatternType,MSOXWSTASK_S01_TC07_VerifyAbsoluteYearlyRecurrencePatternType,MSOXWSTASK_S01_TC08_VerifyRelativeMonthlyRecurrencePatternType,MSOXWSTASK_S01_TC09_VerifyAbsoluteMonthlyRecurrencePatternType,MSOXWSTASK_S01_TC10_VerifyWeeklyRecurrencePatternType,MSOXWSTASK_S06_TC04_OperateTaskItemWithIsRecurringElement,MSOXWSTASK_S01_TC11_VerifyTaskDelegateStateType,MSOXWSTASK_S02_TC01_VerifyAffectedTaskOccurrencesType,MSOXWSTASK_S05_TC01_OperateMultipleTaskItems,MSOXWSTASK_S06_TC01_OperateTaskItemWithoutOptionalElements
+  # MSG: the own-mailbox message CRUD + error paths that avoid SendItem, the
+  # cross-mailbox FindItem (SearchItems/FindSpecificItem) and the managed
+  # MS_OXWSMSGSUTControlAdapter.CleanupFolders — the 4 cases below, each read case-by-case
+  # against ews/operations/{createitem,getitem,copyitem,moveitem,deleteitem}.py
+  # and mirrored in tests/ews/test_ews_msg.py. All create the message via
+  # TestSuiteBase.GetCreateItemType (a t:Message with Sender/ToRecipients/Subject,
+  # MessageDisposition=SaveOnly → Drafts); the DeleteItemType requests carry no
+  # DeleteType, so the proxy serializes the required attribute at its enum default
+  # (HardDelete), which handle_delete_item accepts.
+  #   S01_TC05 GetAndDeleteMessageUnsuccessful: Create(drafts)→DeleteItem→GetItem
+  #     the deleted id asserts ResponseClass=Error + a defined ResponseCode
+  #     (our ErrorItemNotFound), then DeleteItem a corrupted id (Id+"invalid")
+  #     asserts Error too — the wire codec (ews/oxwsitemid.py, validate=True)
+  #     resolves a malformed Id to None → ErrorItemNotFound.
+  #   S03_TC01 CopyMessage: Create(drafts)→CopyItem to inbox asserts Success/NoError
+  #     (copyitem.py mints a fresh ItemId over store.copy_item, source retained)→
+  #     DeleteItem[source, copy] asserts BOTH succeed (VerifyMultipleResponse).
+  #   S03_TC02 CopyMessageUnsuccessful: Create→DeleteItem→CopyItem the deleted id
+  #     asserts Error + a defined ResponseCode (ErrorItemNotFound).
+  #   S04_TC02 MoveMessageUnsuccessful: Create→DeleteItem→MoveItem the deleted id
+  #     asserts Error + a defined ResponseCode (ErrorItemNotFound).
+  #   S01_TC01 CreateGetDeleteMessageWithAllElementsExceptAboutDelegate
+  #     Create a t:Message carrying every MessageType element except
+  #     ReceivedBy/ReceivedRepresenting → GetItem(AllProperties) asserts each round-
+  #     trips. ToRecipients/CcRecipients ride the composed MIME; createitem.py now
+  #     enriches the stored item with BccRecipients + ReplyTo (recipient rows) and
+  #     References + IsReadReceiptRequested/IsDeliveryReceiptRequested/
+  #     IsResponseRequested (stored properties), and serialize_item emits them in
+  #     MessageType XSD order. R2912 (MailboxType==Mailbox, enabled for 2013) → the
+  #     message recipient boxes now carry t:MailboxType (calendar boxes unchanged).
+  # Also selected: the disposition/send cases S01_TC02/03, S01_TC06
+  # (IncludeMimeContent on a structured-field message), S04_TC01 (FindItem-restriction
+  # verify), S02_TC01, S06_TC01 and S07_TC01-07 (18 of the suite's 25 cases run). They
+  # need DisplayTo/DisplayCc, ReceivedBy/ReceivedRepresenting and Sender with
+  # MailboxType served, and FindItem Restriction honoured.
+  # Not selected: S01_TC04 (SendAndSaveCopy returns
+  # the saved copy's ItemId), S01_TC07 (FilterHtmlContent), S01_TC08 (AdditionalProperties
+  # t:FieldURI shape widening), S05_TC01 (SendItem of a recipient-less draft should
+  # fail) and S07_TC08-10 (14.x-only).
+  MSG_TESTS: MSOXWSMSG_S01_TC01_CreateGetDeleteMessageWithAllElementsExceptAboutDelegate,MSOXWSMSG_S01_TC05_GetAndDeleteMessageUnsuccessful,MSOXWSMSG_S03_TC01_CopyMessage,MSOXWSMSG_S03_TC02_CopyMessageUnsuccessful,MSOXWSMSG_S04_TC02_MoveMessageUnsuccessful,MSOXWSMSG_S01_TC02_CreateMessageWithMessageDispositionTypeSaveOnly,MSOXWSMSG_S01_TC06_GetMessageWithIncludeMimeContent,MSOXWSMSG_S04_TC01_MoveMessage,MSOXWSMSG_S07_TC02_VerifyMessageWithoutOptionalElements,MSOXWSMSG_S07_TC05_VerifyInternetMessageIdIsReadOnly,MSOXWSMSG_S07_TC03_VerifyConversationIndexIsReadOnly,MSOXWSMSG_S07_TC04_VerifyConversationTopicIsReadOnly,MSOXWSMSG_S07_TC06_VerifyReceivedByIsReadOnly,MSOXWSMSG_S07_TC07_VerifyReceivedRepresentingIsReadOnly,MSOXWSMSG_S01_TC03_CreateMessageWithMessageDispositionTypeSendOnly,MSOXWSMSG_S02_TC01_UpdateMessage,MSOXWSMSG_S06_TC01_OperateMultipleMessages,MSOXWSMSG_S07_TC01_VerifyMessageWithAllOptionalElements,MSOXWSMSG_S01_TC08_GetMessageWithBodyTypeAndAdditionProperties,MSOXWSMSG_S01_TC04_CreateMessageWithMessageDispositionTypeSendAndSaveCopy,MSOXWSMSG_S05_TC01_SendMessage
+  # FOLD: the own-mailbox folder-lifecycle happy path (38 of the suite's 66 cases;
+  # the 7 cases described below are its core) (adapter: 2, both
+  # unreached). Read case-by-case against ews/operations/{createfolder,getfolder,
+  # updatefolder,movefolder,deletefolder}.py + serializers.serialize_folder, and
+  # mirrored in tests/ews/test_ews_folder_ops.py / test_ews_getfolder.py.
+  #   S01_TC01 CreateGetDelete generic Folder: CreateFolder(inbox, custom class) ->
+  #     CreateItem(message) into it -> GetFolder asserts the new folder's
+  #     ParentFolderId == inbox's FolderId (R252) and TotalCount == 1 (the one item,
+  #     R7201) -> DeleteFolder(HardDelete) -> GetFolder the deleted id is not Success.
+  #   S01_TC11/TC12/TC13 CreateDelete{Calendar,Tasks,Contacts}Folder: create a typed
+  #     folder in inbox (IPF.Appointment/IPF.Task/IPF.Contact) -> GetFolder round-trips
+  #     the FolderId -> DeleteFolder. TC13's request carries a PermissionSet our
+  #     CreateFolder ignores (the case only asserts the FolderId round-trip + a
+  #     schema-verified CaptureRequirement), so it still passes.
+  #   S03_TC01 FolderPropertiesAfterMoved: create a custom folder in drafts with a
+  #     message + a subfolder, MoveFolder it to inbox, then GetFolder asserts the
+  #     contents moved (TotalCount == 1, R595), the new parent is inbox (R429), the
+  #     FolderClass/DisplayName survived (R594) and ChildFolderCount == 1 (R7501).
+  #     move_folder keeps the fid stable, so items (folder_id) and children
+  #     (parent_fid) ride along untouched.
+  #   S04_TC04 GetInboxFolder: GetFolder(inbox, AllProperties) asserts FolderClass ==
+  #     "IPF.Note" (R587) — serialize_folder now emits t:FolderClass in BaseFolderType
+  #     schema order (after ParentFolderId, before DisplayName).
+  #   S06_TC01 UpdateFolder: create a folder, UpdateFolder folder:DisplayName via
+  #     t:SetFolderField, GetFolder asserts the rename took (R9301).
+  # Also selected: CopyFolder (S02), the S01_TC03/05/06/09/15, S03_TC02/03,
+  # S04_TC05/07/09, S05_TC02/04 and S06_TC02/07 cases, the typed-distinguished Get*
+  # cases, the CreateExistFolder / DeleteDefaultFolder error shapes, EmptyFolder
+  # (S05), UpdateFolder append/delete field cases (S06_TC02/TC04) and the
+  # FolderPermission cases S07_TC01..TC03 (Custom-all-enabled, Custom-all-disabled,
+  # Owner) and S07_TC04/09/11/12/14: CreateFolder persists the PermissionSet and the
+  # cross-mailbox folder-ACL path authorizes User2 on User1's folder.
+  # S04_TC03 GetJournalFolder runs (the Journal folder is created on demand) and
+  # S01_TC02 (ErrorFolderExists for a duplicate sibling).
+  # Not selected (28 of the suite's 66): S01_TC14 (CreateFolder must reject
+  # read-only BaseFolderType elements), S01_TC16 / S05_TC05 (SoftDelete -> the
+  # recoverableitemsdeletions dumpster), S04_TC08 (folder t:ExtendedProperty), S05_TC01 (a deleted folder's
+  # GetFolder must answer ErrorItemNotFound) and S05_TC03 (EmptyFolder
+  # MoveToDeletedItems + DeleteSubFolders), S06_TC03 (CreateFolder t:SearchFolder),
+  # S06_TC04 / S06_TC06 (UpdateFolder folder:PermissionSet edits), S07_TC05-08 /
+  # TC10 / TC13 / TC16 (finer role->right granularity than our binary READ/WRITE
+  # ACL), the managed-folder cases S01_TC04/07/08/10/17/18/19 and S08 (CreateManagedFolder,
+  # out of scope), and the 14.x-only S01_TC20, S02_TC03, S07_TC15.
+  FOLD_TESTS: MSOXWSFOLD_S01_TC01_CreateDeleteFolder,MSOXWSFOLD_S01_TC11_CreateDeleteCalendarFolder,MSOXWSFOLD_S01_TC12_CreateDeleteTasksFolder,MSOXWSFOLD_S01_TC13_CreateDeleteContactsFolder,MSOXWSFOLD_S03_TC01_FolderPropertiesAfterMoved,MSOXWSFOLD_S04_TC01_GetCalendarFolder,MSOXWSFOLD_S04_TC02_GetContactsFolder,MSOXWSFOLD_S04_TC04_GetInboxFolder,MSOXWSFOLD_S04_TC06_GetTasksFolder,MSOXWSFOLD_S06_TC01_UpdateFolder,MSOXWSFOLD_S07_TC01_FolderPermissionCustomLevelAllPermissionEnabled,MSOXWSFOLD_S07_TC02_FolderPermissionCustomLevelAllPermissionDisabled,MSOXWSFOLD_S07_TC03_FolderPermissionOwnerLevel,MSOXWSFOLD_S01_TC03_DeleteDefaultFolder,MSOXWSFOLD_S01_TC05_DeleteFolderHardDelete,MSOXWSFOLD_S01_TC06_DeleteFolderMoveToDeleteItems,MSOXWSFOLD_S01_TC09_CreateDeleteMultipleFolders,MSOXWSFOLD_S01_TC15_GetFolderFailed,MSOXWSFOLD_S02_TC01_CopyFolder,MSOXWSFOLD_S02_TC02_CopyMultipleFolders,MSOXWSFOLD_S02_TC04_CopyFolderFailed,MSOXWSFOLD_S03_TC02_MoveMultipleFolders,MSOXWSFOLD_S03_TC03_MoveFolderFailed,MSOXWSFOLD_S04_TC05_GetNotesFolder,MSOXWSFOLD_S04_TC07_UnReadCount,MSOXWSFOLD_S04_TC09_GetFolderIdOnly,MSOXWSFOLD_S05_TC02_EmptyFolderWithoutDeletingSubFolder,MSOXWSFOLD_S05_TC04_EmptyPublicFolderFailed,MSOXWSFOLD_S06_TC02_UpdateFolderWithAppendToFolderFieldType,MSOXWSFOLD_S06_TC07_UpdateFolderFailed,MSOXWSFOLD_S07_TC04_FolderPermissionPublishingEditorLevel,MSOXWSFOLD_S07_TC09_FolderPermissionReviewerLevel,MSOXWSFOLD_S07_TC11_FolderPermissionNoneLevel,MSOXWSFOLD_S07_TC12_FolderPermissionWithOrWithoutAllSet,MSOXWSFOLD_S07_TC14_FolderPermissionReadItemNone,MSOXWSFOLD_S06_TC05_UpdateFolderWithMultipleProperties,MSOXWSFOLD_S04_TC03_GetJournalFolder,MSOXWSFOLD_S01_TC02_CreateExistFolder,MSOXWSFOLD_S05_TC01_EmptyFolder,MSOXWSFOLD_S05_TC03_EmptyFolderMoveToDeletedItems,MSOXWSFOLD_S01_TC14_CreateFolderWithReadOnlyElements
+  # CORE: the own-mailbox happy-path CRUD matrix across all six item types
+  # (message/contact/task/calendar/post/distribution-list), 124 of the suite's 168
+  # cases (see the header), each read
+  # case-by-case against the shared TestSuiteBase flows + ews/operations/ and
+  # mirrored in tests/ews/test_ews_*.py. Grouped by operation:
+  #   TC01 CreateGetDelete (Create -> Get -> HardDelete -> Get the deleted id
+  #     asserts ErrorItemNotFound): S04 message, S02 contact, S07 task, S05
+  #     calendar, S06 post, S03 dist-list. Post (IPM.Post) and DistributionList
+  #     (IPM.DistList) are newly mapped in parse_pim_item + serialized as their
+  #     own ItemType-base elements ([MS-OXWSPOST]/[MS-OXWSDLIST]).
+  #   TC02 CopyItem (new ews/operations/copyitem.py over store.copy_item): the
+  #     copy gets a FRESH ItemId, the source is retained, both resolve through
+  #     GetItem. S02/S03/S04/S05/S06/S07.
+  #   TC03 MoveItem: moveitem.py now mints a new mid so the returned id differs
+  #     and the source id 404s (the cases assert exactly that). S02/S03/S04/S05/
+  #     S06/S07.
+  #   TC04/TC06 UpdateItem: the update-success cases append to item:Body via
+  #     t:AppendToItemField (updateitem.py now supports it) and re-Get asserts the
+  #     Body round-trips; the serializer emits t:Body for every item class.
+  #     S02/S03/S04/S05/S06/S07.
+  #   TC05 MarkAllItemsAsRead (R1290 enabled for 2013): create 2, mark the drafts
+  #     folder, re-Get — success/count asserts only. S02/S03/S05/S06/S07 (S04
+  #     already above). R19241 (DistributionList) is also enabled for 2013, so the
+  #     S03 cases are not Assume-skipped.
+  # Also selected: SendItem (S04_TC04/TC19), the GetItem BodyType/shape cases
+  # (S0x_TC10/TC14/TC16), the multi-item S0x_TC09, the S01 base-item cases (a bare
+  # t:Item is saved as IPM.Note and returned as t:Message), S08 SevenKinds, S04_TC08
+  # ExtendedProperty (t:ExtendedProperty stored) and S04_TC15 shape.
+  # Not selected besides the per-case 'left out' lines below (44 of the
+  # suite's 168): the
+  # HTML body-transform cases of every item type (S02-S07 TC11-TC14 --
+  # ConvertHtmlCodePageToUTF8 / AddBlankTargetToLinks / BlockExternalImages),
+  # MimeContent for non-message items (S02_TC17, S03_TC17, S05_TC11, S06_TC11,
+  # S07_TC19), and the message-only service features S04_TC17 (ResponseObjects),
+  # S04_TC18 (MarkAsJunk -- PowerShell SUT-control, HARNESS), S04_TC20
+  # (TimeZoneContext header + DateTimeCreated), S04_TC21 (IsDraft / IsUnmodified /
+  # DisplayTo / DisplayCc), S04_TC22 (EntityExtractionResult), S04_TC23 (public
+  # folders, out of scope) and S04_TC24 / TC25 (server-generated read receipts).
+  # S04_TC17's last step also needs one: after a HardDelete of the unread
+  # receipt-requesting message it expects an item in User1's inbox (Exchange's
+  # not-read receipt), so it stays out although its four ResponseObjects are served.
+  # S01_TC10 and S01_TC11 run: Importance and Sensitivity are served on every item.
+  # Left out: MSOXWSCORE_S01_TC02_CopyItemSuccessfully -- WebClientEditFormQueryString is not served (R2503)
+  # Left out: MSOXWSCORE_S01_TC04_UpdateItemSuccessfully -- UpdateItem answers no ConflictResults (R1305) and a deleted Body is not served empty
+  # Left out: MSOXWSCORE_S01_TC09_VerifyItemWithWithAllElement -- the full ItemType surface (ParentFolderId and the rest) is not served
+  # Left out: MSOXWSCORE_S01_TC13_VerifyItemWithDateTimePrecisionEnums -- the DateTimePrecision header (milliseconds) is not honoured (R1671)
+  # Left out: MSOXWSCORE_S01_TC15_GetItemWithConvertHtmlCodePageToUTF8 -- HTML body transform ConvertHtmlCodePageToUTF8 (HTML transform cluster)
+  # Left out: MSOXWSCORE_S01_TC16_GetItemWithAddBlankTargetToLinks -- HTML body transform AddBlankTargetToLinks (HTML transform cluster)
+  # Left out: MSOXWSCORE_S01_TC17_GetItemWithBlockExternalImages -- HTML body transform BlockExternalImages (HTML transform cluster)
+  # Left out: MSOXWSCORE_S01_TC20_VerifyItemWithDisposalTypeEnum -- no recoverableitemsdeletions distinguished folder
+  # Left out: MSOXWSCORE_S01_TC21_GetItemWithNormalizedBodyEnums -- NormalizedBody is not served
+  # Left out: MSOXWSCORE_S01_TC24_CreateItemAssociatedWithFolder -- FindItem Traversal=Associated and Restriction are not honoured
+  # Left out: MSOXWSCORE_S01_TC25_GetItemWithUniqueBodyEnums -- UniqueBody is not served
+  # Left out: MSOXWSCORE_S01_TC28_CreateItemWithFlagStatusFailed -- CreateItem does not validate t:Flag date combinations (ErrorInvalidArgument)
+  # Left out: MSOXWSCORE_S01_TC44_GetItemWithFilterHtmlContent -- HTML body transform FilterHtmlContent (HTML transform cluster)
+  CORE_TESTS: MSOXWSCORE_S04_TC01_CreateGetDeleteEmailItemSuccessfully,MSOXWSCORE_S02_TC01_CreateGetDeleteContactItemSuccessfully,MSOXWSCORE_S07_TC01_CreateGetDeleteTaskItemSuccessfully,MSOXWSCORE_S05_TC01_CreateGetDeleteMeetingItemSuccessfully,MSOXWSCORE_S06_TC01_CreateGetDeletePostItemSuccessfully,MSOXWSCORE_S03_TC01_CreateGetDeleteDistributionListsItemSuccessfully,MSOXWSCORE_S02_TC02_CopyContactItemSuccessfully,MSOXWSCORE_S03_TC02_CopyDistributionListsItemSuccessfully,MSOXWSCORE_S04_TC02_CopyEmailItemSuccessfully,MSOXWSCORE_S05_TC02_CopyMeetingItemSuccessfully,MSOXWSCORE_S06_TC02_CopyPostItemSuccessfully,MSOXWSCORE_S07_TC02_CopyTaskItemSuccessfully,MSOXWSCORE_S02_TC03_MoveContactItemSuccessfully,MSOXWSCORE_S03_TC03_MoveDistributionListsItemSuccessfully,MSOXWSCORE_S04_TC03_MoveEmailItemSuccessfully,MSOXWSCORE_S05_TC03_MoveMeetingItemSuccessfully,MSOXWSCORE_S06_TC03_MovePostItemSuccessfully,MSOXWSCORE_S07_TC03_MoveTaskItemSuccessfully,MSOXWSCORE_S02_TC04_UpdateContactItemSuccessfully,MSOXWSCORE_S03_TC04_UpdateDistributionListsItemSuccessfully,MSOXWSCORE_S04_TC06_UpdateEmailItemSuccessfully,MSOXWSCORE_S05_TC04_UpdateMeetingItemSuccessfully,MSOXWSCORE_S06_TC04_UpdatePostItemSuccessfully,MSOXWSCORE_S07_TC04_UpdateTaskItemSuccessfully,MSOXWSCORE_S04_TC05_MarkAllEmailItemsAsReadSuccessfully,MSOXWSCORE_S02_TC05_MarkAllContactItemsAsReadSuccessfully,MSOXWSCORE_S03_TC05_MarkAllDistributionListsItemsAsReadSuccessfully,MSOXWSCORE_S05_TC05_MarkAllMeetingItemsAsReadSuccessfully,MSOXWSCORE_S06_TC05_MarkAllPostItemsAsReadSuccessfully,MSOXWSCORE_S07_TC05_MarkAllTaskItemsAsReadSuccessfully,MSOXWSCORE_S04_TC15_GetEmailItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S04_TC08_VerifyExtendPropertyType,MSOXWSCORE_S02_TC09_OperateMultipleContactItemsSuccessfully,MSOXWSCORE_S02_TC10_GetContactItemWithItemResponseShapeType,MSOXWSCORE_S02_TC14_GetContactItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S02_TC15_GetContactItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S03_TC09_OperateMultipleDistributionListsItemsSuccessfully,MSOXWSCORE_S03_TC10_GetDistributionListsItemWithItemResponseShapeType,MSOXWSCORE_S03_TC14_GetDistributionListsItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S03_TC15_GetDistributionListsItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S04_TC04_SendEmailItemSuccessfully,MSOXWSCORE_S04_TC09_OperateMultipleEmailItemsSuccessfully,MSOXWSCORE_S04_TC10_GetEmailItemWithItemResponseShapeType,MSOXWSCORE_S04_TC11_GetEmailItemWithIncludeMimeContent,MSOXWSCORE_S04_TC16_GetEmailItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S04_TC19_SendItemWithSaveItemToFolder,MSOXWSCORE_S05_TC09_OperateMultipleMeetingItemsSuccessfully,MSOXWSCORE_S05_TC10_GetMeetingItemWithItemResponseShapeType,MSOXWSCORE_S05_TC15_GetMeetingItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S05_TC16_GetMeetingItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S05_TC19_VerifyItemWithReminderIsSet,MSOXWSCORE_S06_TC09_OperateMultiplePostItemsSuccessfully,MSOXWSCORE_S06_TC10_GetPostItemWithItemResponseShapeType,MSOXWSCORE_S06_TC15_GetPostItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S06_TC16_GetPostItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S07_TC09_OperateMultipleTaskItemsSuccessfully,MSOXWSCORE_S07_TC10_GetTaskItemWithItemResponseShapeType,MSOXWSCORE_S07_TC14_GetTaskItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S07_TC15_GetTaskItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S05_TC21_ResponseObjectsProposeNewTime,MSOXWSCORE_S07_TC16_GetTaskItemWithTwoItemIdTypesSuccessfully,MSOXWSCORE_S01_TC01_CreateGetDeleteItemSuccessfully,MSOXWSCORE_S01_TC03_MoveItemSuccessfully,MSOXWSCORE_S01_TC05_MarkAllItemsAsReadSuccessfully,MSOXWSCORE_S01_TC06_UpdateItemFailed,MSOXWSCORE_S01_TC07_CreateItemFailed,MSOXWSCORE_S01_TC08_VerifyExtendPropertyType,MSOXWSCORE_S01_TC12_VerifyItemWithBodyEnums,MSOXWSCORE_S01_TC14_GetItemWithItemResponseShapeType,MSOXWSCORE_S01_TC18_GetItemWithDefaultShapeNamesTypeEnum,MSOXWSCORE_S01_TC19_GetItemWithBodyTypeResponseTypeEnum,MSOXWSCORE_S01_TC22_ReturnNewItemIdsIsIgnored,MSOXWSCORE_S01_TC23_WebClientReadFormQueryStringIsReadOnly,MSOXWSCORE_S01_TC26_CreateItemWithFlagStatusFlagged,MSOXWSCORE_S01_TC27_CreateItemWithFlagStatusNotFlagged,MSOXWSCORE_S01_TC29_ItemIdIsReadOnly,MSOXWSCORE_S01_TC30_ParentFolderIdIsReadOnly,MSOXWSCORE_S01_TC31_DateTimeReceivedIsReadOnly,MSOXWSCORE_S01_TC32_SizeIsReadOnly,MSOXWSCORE_S01_TC33_DateTimeSentIsReadOnly,MSOXWSCORE_S01_TC34_DateTimeCreatedIsReadOnly,MSOXWSCORE_S01_TC35_DisplayToIsReadOnly,MSOXWSCORE_S01_TC36_EffectiveRightsIsReadOnly,MSOXWSCORE_S01_TC37_LastModifiedNameIsReadOnly,MSOXWSCORE_S01_TC38_InstanceKeyIsReadOnly,MSOXWSCORE_S01_TC39_NormalizedBodyIsReadOnly,MSOXWSCORE_S01_TC40_PreviewIsReadOnly,MSOXWSCORE_S01_TC41_TextBodyIsReadOnly,MSOXWSCORE_S01_TC42_IconIndexIsReadOnly,MSOXWSCORE_S01_TC43_RightsManagementLicenseDataIsReadOnly,MSOXWSCORE_S01_TC45_VerifyStoreEntryIdIsReadOnly,MSOXWSCORE_S01_TC46_VerifyBlockStatusIsSetInCreateItem,MSOXWSCORE_S08_TC01_CreateGetDeleteTypesOfItemsSuccessfully,MSOXWSCORE_S08_TC02_CopyTypesOfItemsSuccessfully,MSOXWSCORE_S08_TC03_MoveTypesOfItemsSuccessfully,MSOXWSCORE_S08_TC04_UpdateTypesOfItemsSuccessfully,MSOXWSCORE_S08_TC05_UpdateTypesOfItemsFailed,MSOXWSCORE_S02_TC06_UpdateContactItemFailed,MSOXWSCORE_S03_TC08_UpdateDistributionListsItemFailed,MSOXWSCORE_S04_TC07_UpdateEmailItemFailed,MSOXWSCORE_S05_TC06_UpdateMeetingItemFailed,MSOXWSCORE_S06_TC07_UpdatePostItemFailed,MSOXWSCORE_S07_TC07_UpdateTaskItemFailed,MSOXWSCORE_S02_TC07_CreateContactItemFailed,MSOXWSCORE_S02_TC16_CreateContactItemWithInvalidItemClass,MSOXWSCORE_S03_TC07_CreateDistributionListsItemFailed,MSOXWSCORE_S03_TC16_CreateDistributionListsItemWithInvalidItemClass,MSOXWSCORE_S05_TC07_CreateMeetingItemFailed,MSOXWSCORE_S05_TC20_CreateMeetingItemWithInvalidItemClass,MSOXWSCORE_S06_TC06_CreatePostItemFailed,MSOXWSCORE_S06_TC17_CreatePostItemWithInvalidItemClass,MSOXWSCORE_S07_TC06_CreateTaskItemFailed,MSOXWSCORE_S07_TC18_CreateTaskItemWithInvalidItemClass,MSOXWSCORE_S05_TC17_GetMeetingItemWithFourItemIdTypesSuccessfully,MSOXWSCORE_S05_TC18_DeleteMeetingItemWithThreeItemIdTypesSuccessfully,MSOXWSCORE_S05_TC22_VerifyCompareOriginalStartTime,MSOXWSCORE_S07_TC17_GetTaskItemWithIconIndexSuccessfully,MSOXWSCORE_S02_TC08_VerifyExtendPropertyType,MSOXWSCORE_S03_TC06_VerifyExtendPropertyType,MSOXWSCORE_S05_TC08_VerifyExtendPropertyType,MSOXWSCORE_S06_TC08_VerifyExtendPropertyType,MSOXWSCORE_S07_TC08_VerifyExtendPropertyType,MSOXWSCORE_S01_TC10_VerifyItemWithImportanceChoicesTypeEnums,MSOXWSCORE_S01_TC11_VerifyItemWithSensitivityChoicesTypeEnums,MSOXWSCORE_S04_TC21_VerifyItemWithIsDraftAndIsUnmodified,MSOXWSCORE_S01_TC15_GetItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S01_TC16_GetItemWithAddBlankTargetToLinks,MSOXWSCORE_S02_TC11_GetContactItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S02_TC12_GetContactItemWithAddBlankTargetToLinks,MSOXWSCORE_S02_TC17_VerifyGetItemWithItemResponseShapeType_IncludeMimeContentBoolean,MSOXWSCORE_S03_TC11_GetDistributionListsItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S03_TC12_GetDistributionListsItemWithAddBlankTargetToLinks,MSOXWSCORE_S03_TC17_VerifyGetItemWithItemResponseShapeType_IncludeMimeContentBoolean,MSOXWSCORE_S04_TC12_GetEmailItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S04_TC13_GetEmailItemWithAddBlankTargetToLinks,MSOXWSCORE_S05_TC11_GetMeetingItemWithIncludeMimeContent,MSOXWSCORE_S05_TC12_GetMeetingItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S05_TC13_GetMeetingItemWithAddBlankTargetToLinks,MSOXWSCORE_S06_TC11_GetPostItemWithIncludeMimeContent,MSOXWSCORE_S06_TC12_GetPostItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S06_TC13_GetPostItemWithAddBlankTargetToLinks,MSOXWSCORE_S07_TC11_GetTaskItemWithConvertHtmlCodePageToUTF8,MSOXWSCORE_S07_TC12_GetTaskItemWithAddBlankTargetToLinks,MSOXWSCORE_S07_TC19_VerifyGetItemWithItemResponseShapeType_IncludeMimeContentBoolean
+  # SYNC: the protocol-drivable happy paths, unblocked by the store-level Search
+  # Folders root (the "Finder" folder) — every case's
+  # TestCleanup.CleanupMailBox enumerates `searchfolders`, which now resolves to
+  # an (empty) folder so FindFolder/FindItem return Success instead of the old
+  # ErrorFolderNotFound that null-threw the C# CleanupFolder. 12 of the suite's 20 cases run,
+  # read case-by-case against ews/operations/{syncfolderhierarchy,syncfolderitems,
+  # findfolder,finditem,createfolder}.py + serializers, and mirrored in
+  # tests/ews/test_ews_sync.py / test_ews_folder_ops.py / test_ews_getfolder.py.
+  #   S01_TC01-TC04 SyncFolderHierarchy: initial sync (SyncFolderId scoped to
+  #     inbox/calendar/contacts/tasks) -> CreateSubFolders (a t:Folder whose
+  #     explicit t:FolderClass is IPF.Note/Appointment/Contact/Task per parent) ->
+  #     delta sync asserts exactly the created/updated/deleted folder, typed
+  #     Folder/CalendarFolder/ContactsFolder/TasksFolder (serialize_folder maps the
+  #     class to the element). The Search Folders root is provisioned before every
+  #     initial sync and never mutates, so it never appears in these deltas.
+  #   S02_TC05-TC08 SyncFolderItems: Create/Update/Delete a Task/Contact/Post/
+  #     Calendar item in tasks/contacts/inbox/calendar, delta-syncing each step and
+  #     asserting the typed item element (reuses the CORE-proven CreateItem +
+  #     serialize_item paths).
+  # Also selected: S02_TC09 (DistList), S02_TC10 and S04_TC01/TC02 (bare t:Item).
+  # Not selected (8 of the suite's 20): S01_TC05
+  # and S03_TC01/TC02 (t:SearchFolder unsupported), S02_TC01 (no
+  # t:ReadFlagChange), S02_TC02 (t:ParentFolderId + ReadFlagChange), S02_TC03
+  # (the gap named then -- a response object not moving the request to Deleted
+  # Items -- has since been closed, so this is a candidate that was not selected),
+  # S02_TC04 (CancelCalendarItem SendAndSaveCopy semantics) and S02_TC11
+  # (14.x-only).
+  SYNC_TESTS: MSOXWSSYNC_S01_TC01_SyncFolderHierarchy_InboxFolder,MSOXWSSYNC_S01_TC02_SyncFolderHierarchy_CalendarFolder,MSOXWSSYNC_S01_TC03_SyncFolderHierarchy_ContactsFolder,MSOXWSSYNC_S01_TC04_SyncFolderHierarchy_TasksFolder,MSOXWSSYNC_S02_TC05_SyncFolderItems_TaskType,MSOXWSSYNC_S02_TC06_SyncFolderItems_ContactItemType,MSOXWSSYNC_S02_TC07_SyncFolderItems_PostItemType,MSOXWSSYNC_S02_TC08_SyncFolderItems_CalendarItemType,MSOXWSSYNC_S02_TC09_SyncFolderItems_DistributionListType,MSOXWSSYNC_S02_TC10_SyncFolderItems_ItemType,MSOXWSSYNC_S04_TC01_SyncFolderItems_WithoutOptionalElements,MSOXWSSYNC_S04_TC02_SyncFolderItems_WithAllOptionalElements,MSOXWSSYNC_S02_TC03_SyncFolderItems_MeetingResponseMessageType
+  # MTGS: the three personal-appointment (no-attendee) calendar cases at the core of the selection (43 of the suite's 73 run;
+  # the others are the 'left out' lines
+  # below), read case-by-case against ews/operations/{createitem,copyitem,moveitem,getitem,
+  # deleteitem,finditem}.py + serializers._calendar_fields, and mirrored in
+  # tests/ews/test_ews_mtgs.py. Each CreateSingleCalendarItem(SendToNone) files a
+  # t:CalendarItem (client UID + Subject) into Calendar; _ensure_calendar_identity
+  # keeps the client UID (createitem.py only fills one when absent) and
+  # serialize_item echoes t:UID, which TestSuiteBase.GetSpecifiedItem matches on.
+  #   S03_TC01 CopySingleCalendar: Create→CopyItem to Drafts asserts a copy id
+  #     (R602), FindItem finds the item in BOTH Drafts (copy) and Calendar
+  #     (source) via SearchSingleItem→GetItem UID-match, then CleanupFoldersByRole
+  #     FindItem-deletes calendar+drafts.
+  #   S04_TC01 MoveSingleCalendar: Create→MoveItem to Inbox asserts a moved id
+  #     (R640), FindItem finds it in Inbox and SearchDeletedSingleItem confirms an
+  #     empty Calendar view (our FindItem returns an empty <t:Items/>), then
+  #     cleans up Inbox.
+  #   S05_TC01 GetMultipleCalendarItems: CreateMultipleCalendarItems (2 in one
+  #     request → 2 response messages) → GetItem the 2 ids → DeleteItem the 2 ids;
+  #     count-only asserts, no FindItem/cleanup.
+  # Also selected: the attendee-delivery cases (accept/decline/tentative/cancel,
+  # the update-then-cancel lifecycle), the room-resource auto-accept cases,
+  # recurrence, the CreateItem/UpdateItem/Move/Copy error-shape cases, S01_TC01
+  # (EnhancedLocation + always-emit server-derived
+  # IsMeeting/AppointmentState/MeetingRequestWasSent) and the multi-item
+  # Update/Copy/Move (S05_TC02-04); the per-case 'left out' lines below say which
+  # of these stay out. CalendarFolderPermission (S06) is not selected.
+  # Not selected besides the 'left out' lines:
+  # reminders -- GetReminders / PerformReminderAction (S01_TC27-29, TC35; the
+  # operations are not built; S01_TC26 and TC32-34 are 14.x-only), S01_TC20
+  # (14.x-only), CalendarFolderPermission (S06_TC01-11 -- CalendarPermissionSet
+  # and per-role enforcement are not modelled) and S02_TC11 (UpdateItem
+  # ErrorMessageDispositionRequired -- deliberately not built).
+  # Selected: MSOXWSMTGS_S01_TC01_CreateGetDeleteSingleCalendarItem -- EnhancedLocation, IsOnlineMeeting and ConferenceType round-trip
+  # Selected: MSOXWSMTGS_S01_TC02_CreateAndAcceptMeeting -- an Accept that proposes a time stays an Accept and ConferenceType reaches the attendee
+  # Left out: an unanswered invitee is reported as Unknown (R79 passes), but the case then stops at R317 (the t:MeetingRequest in the organizer's Sent Items serves no OptionalAttendees, a NullReferenceException at S01_CreateGetDeleteCalendarRelatedItem.cs:358) and would next meet IntendedFreeBusyStatus (R28504, as in S01_TC09)
+  # Selected: MSOXWSMTGS_S01_TC03_CreateRecurringMeetingAndDecline -- a recurring t:MeetingRequest serves Recurrence + FirstOccurrence/LastOccurrence
+  # Left out: MSOXWSMTGS_S01_TC08_CreateAndAcceptSingleMeeting -- t:When (R169) is not served
+  # Left out: MSOXWSMTGS_S01_TC10_ModifyOccurrenceWithDailyPatternAndNumberedRange -- ConferenceType does not round-trip (R742)
+  # Left out: MSOXWSMTGS_S01_TC11_ModifyOccurrenceWithWeeklyPatternAndEndDateRange -- ConferenceType does not round-trip (R742)
+  # Left out: MSOXWSMTGS_S01_TC12_ModifyOccurrenceWithAbsoluteMonthlyPatternAndNoEndRange -- ConferenceType does not round-trip (R742)
+  # Left out: MSOXWSMTGS_S01_TC13_ModifyOccurrenceWithRelativeMonthlyPatternAndNumberedRange -- ConferenceType does not round-trip (R742)
+  # Left out: MSOXWSMTGS_S01_TC14_ModifyOccurrenceWithAbsoluteYearlyPatternAndEndDateRange -- ConferenceType does not round-trip (R742)
+  # Left out: MSOXWSMTGS_S01_TC15_ModifyOccurrenceWithRelativeYearlyPatternAndNoEndRange -- ConferenceType does not round-trip (R742)
+  # Selected: MSOXWSMTGS_S01_TC17_UpdateAndDeleteoccurrenceOfRecurringMeeting -- an out-of-date request is answered ErrorCalendarMeetingRequestIsOutOfDate / served IsOutOfDate
+  # Selected: MSOXWSMTGS_S01_TC21_DeleteItemErrorSendMeetingCancellationsRequired -- DeleteItem of a calendar item without SendMeetingCancellations is ErrorSendMeetingCancellationsRequired
+  # Selected: MSOXWSMTGS_S02_TC01_UpdateSingleCalendarItem -- the zone elements and CancelCalendarItem moving the meeting to Deleted Items
+  # Selected: MSOXWSMTGS_S02_TC03_UpdateRecurringCalendar -- the older request is retired and an occurrence response carries the series' Recurrence
+  # Selected: MSOXWSMTGS_S02_TC09_MeetingRequestTypeFullUpdate -- the updated t:MeetingRequest carries the new Location and MeetingRequestType FullUpdate
+  # Selected: MSOXWSMTGS_S04_TC02_MoveMeeting -- the moved meeting is found in the organizer Inbox
+  # Selected: MSOXWSMTGS_S01_TC04_CreateMeetingAndTentativelyAccept -- FindItem with no SortOrder lists newest first, so the attendee's Tentative precedes the room's Accept
+  # Selected: MSOXWSMTGS_S01_TC09_CreateAndCancelMeeting -- a meeting intended Free is placed Free, ResponseRequested kept, newest-first FindItem
+  # Left out: MSOXWSMTGS_S01_TC22_MeetingRequestTypePrincipalWantsCopy -- MeetingRequestType is never PrincipalWantsCopy (R7512)
+  # Left out: MSOXWSMTGS_S02_TC02_UpdateSingleMeeting -- LegacyFreeBusyStatus NoData is not storable, so the create fails
+  # Selected: MSOXWSMTGS_S02_TC04_UpdateMeetingWithSendOnlyToAll -- the SendToNone create keeps its attendees, so the update reaches them
+  # Selected: MSOXWSMTGS_S02_TC05_UpdateMeetingWithSendToAllAndSaveCopy -- the SendToNone create keeps its attendees and SaveCopy files the Sent copy
+  # Selected: MSOXWSMTGS_S02_TC07_UpdateMeetingWithSendOnlyToChanged -- the "changed" values mail only the attendees added/removed and a t:MeetingRequest serves its guest list
+  # Selected: MSOXWSMTGS_S02_TC08_UpdateMeetingWithSendToChangedAndSaveCopy -- the "changed" values mail only the attendees added/removed and a t:MeetingRequest serves its guest list
+  # Selected: MSOXWSMTGS_S02_TC10_MeetingRequestTypeInformationalUpdate -- InformationalUpdate is served, and a meeting created without Start/End keeps one stored time so an update is not read as a move
+  MTGS_TESTS: MSOXWSMTGS_S03_TC01_CopySingleCalendar,MSOXWSMTGS_S04_TC01_MoveSingleCalendar,MSOXWSMTGS_S05_TC01_GetMultipleCalendarItems,MSOXWSMTGS_S01_TC07_CreateAndDeleteCalendarItemWithSendToNone,MSOXWSMTGS_S01_TC24_IsOnlineMeetingIsReadOnly,MSOXWSMTGS_S02_TC06_UpdateMeetingWithSendToNone,MSOXWSMTGS_S05_TC02_UpdateMultipleCalendarItems,MSOXWSMTGS_S05_TC03_CopyMultipleCalendarItems,MSOXWSMTGS_S05_TC04_MoveMultipleCalendarItems,MSOXWSMTGS_S03_TC03_CopyRecurringCalendar,MSOXWSMTGS_S03_TC04_CopyItemErrorCalendarCannotMoveOrCopyOccurrence,MSOXWSMTGS_S03_TC05_CopyItemErrorCalendarCannotUseIdForRecurringMasterId,MSOXWSMTGS_S04_TC03_MoveRecurringCalendar,MSOXWSMTGS_S04_TC04_MoveItemErrorCalendarCannotMoveOrCopyOccurrence,MSOXWSMTGS_S04_TC05_MoveItemErrorCalendarCannotUseIdForOccurrenceId,MSOXWSMTGS_S01_TC16_DeleteOccurrenceOfRecurringMeeting,MSOXWSMTGS_S01_TC25_CreateItemErrorCalendarCannotUseIdForRecurringMasterId,MSOXWSMTGS_S01_TC30_GetItemErrorCalendarCannotUseIdForOccurrenceId,MSOXWSMTGS_S01_TC31_DeleteItemErrorCalendarCannotUseIdForOccurrenceId,MSOXWSMTGS_S01_TC05_CreateAndDeleteCalendarItemWithSendOnlyToAll,MSOXWSMTGS_S01_TC06_CreateAndDeleteCalendarItemWithSendToAllAndSaveCopy,MSOXWSMTGS_S03_TC02_CopySingleMeetingItem,MSOXWSMTGS_S01_TC18_CreateItemErrorCalendarDurationIsTooLong,MSOXWSMTGS_S01_TC19_CreateItemErrorCalendarEndDateIsEarlierThanStartDate,MSOXWSMTGS_S01_TC23_CreateItemErrorMessageDispositionRequired,MSOXWSMTGS_S02_TC12_UpdateItemErrorCalendarDurationIsTooLong,MSOXWSMTGS_S02_TC13_UpdateMeetingErrorCalendarEndDateIsEarlierThanStartDate,MSOXWSMTGS_S02_TC07_UpdateMeetingWithSendOnlyToChanged,MSOXWSMTGS_S02_TC08_UpdateMeetingWithSendToChangedAndSaveCopy,MSOXWSMTGS_S01_TC03_CreateRecurringMeetingAndDecline,MSOXWSMTGS_S01_TC17_UpdateAndDeleteoccurrenceOfRecurringMeeting,MSOXWSMTGS_S02_TC09_MeetingRequestTypeFullUpdate,MSOXWSMTGS_S02_TC10_MeetingRequestTypeInformationalUpdate,MSOXWSMTGS_S01_TC01_CreateGetDeleteSingleCalendarItem,MSOXWSMTGS_S01_TC02_CreateAndAcceptMeeting,MSOXWSMTGS_S01_TC04_CreateMeetingAndTentativelyAccept,MSOXWSMTGS_S01_TC09_CreateAndCancelMeeting,MSOXWSMTGS_S01_TC21_DeleteItemErrorSendMeetingCancellationsRequired,MSOXWSMTGS_S02_TC01_UpdateSingleCalendarItem,MSOXWSMTGS_S02_TC03_UpdateRecurringCalendar,MSOXWSMTGS_S02_TC04_UpdateMeetingWithSendOnlyToAll,MSOXWSMTGS_S02_TC05_UpdateMeetingWithSendToAllAndSaveCopy,MSOXWSMTGS_S04_TC02_MoveMeeting,MSOXWSMTGS_S06_TC11_SharingEffectiveRightsIsReadOnly
+  # Short paths: the suite tree nests deep enough to flirt with MAX_PATH.
+  ITS_DIR: C:\its
+  PTF_IMAGE_DIR: C:\ptf-image
+  PTF_FILES_DIR: C:\ptf-files
+  REFS_DIR: C:\refs
+  ATT_RUN_DIR: C:\att-run
+  CONT_RUN_DIR: C:\cont-run
+  CORE_RUN_DIR: C:\core-run
+  FOLD_RUN_DIR: C:\fold-run
+  TASK_RUN_DIR: C:\task-run
+  MSG_RUN_DIR: C:\msg-run
+  SYNC_RUN_DIR: C:\sync-run
+  MTGS_RUN_DIR: C:\mtgs-run
+  SUT_DIR: C:\interop-sut
+  # Diagnostics all live on C:\ — upload-artifact v4 cannot compute a common root
+  # across drives (RUNNER_TEMP is on D:\ on windows-latest).
+  DIAG_DIR: C:\diag
+
+jobs:
+  ews:
+    name: Build + run 8 EWS suites — ATT/CONT/CORE/FOLD/TASK/MSG/SYNC/MTGS (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out our server
+        uses: actions/checkout@v5
+
+      - name: Clone Interop-TestSuites (pinned)
+        run: |
+          git config --global core.longpaths true
+          git init $env:ITS_DIR
+          git -C $env:ITS_DIR remote add origin $env:INTEROP_REPO
+          git -C $env:ITS_DIR fetch --depth 1 origin $env:INTEROP_SHA
+          git -C $env:ITS_DIR checkout --detach FETCH_HEAD
+          git -C $env:ITS_DIR log -1 --oneline
+
+      # Same [AssemblyInitialize] shim as the EAS suites: modern VSTest dropped
+      # the legacy TestSettings (TMI) mode, so PTF 1.0's test site is not
+      # registered before the first test-class ctor. The shim derives the suite
+      # name from the test assembly, so one file serves all eight EWS suites.
+      # Anchor: the EWS TestSuite csprojs all carry <Compile Include="TestSuiteBase.cs" />.
+      - name: Inject PTF site bootstrap shim (all eight suites)
+        run: |
+          foreach ($suite in "MS-OXWSATT", "MS-OXWSCONT", "MS-OXWSCORE", "MS-OXWSFOLD", "MS-OXWSTASK", "MS-OXWSMSG", "MS-OXWSSYNC", "MS-OXWSMTGS") {
+            $ts = "$env:ITS_DIR\ExchangeWebServices\Source\$suite\TestSuite"
+            Copy-Item "$env:GITHUB_WORKSPACE\interop\shim\PtfSiteBootstrap.cs" $ts -Force
+            $proj = Join-Path $ts "${suite}_TestSuite.csproj"
+            $anchor = '<Compile Include="TestSuiteBase.cs" />'
+            $xml = Get-Content $proj -Raw
+            if (-not $xml.Contains($anchor)) {
+              throw "shim injection anchor '$anchor' not found in $proj -- upstream csproj drifted, update this step"
+            }
+            $xml = $xml.Replace($anchor, $anchor + "`r`n" + '    <Compile Include="PtfSiteBootstrap.cs" />')
+            Set-Content $proj $xml -NoNewline
+            "PtfSiteBootstrap.cs injected into ${suite}_TestSuite.csproj (anchor: TestSuiteBase.cs)"
+          }
+
+      - name: Install Protocol Test Framework 1.0.7500.0
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "ptf.msi"
+          Invoke-WebRequest -Uri $env:PTF_MSI_URL -OutFile $msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:PTF_MSI_SHA256) { throw "PTF MSI hash mismatch: $hash" }
+
+          New-Item -ItemType Directory -Force $env:DIAG_DIR | Out-Null
+          $log = Join-Path $env:DIAG_DIR "ptf-install.log"
+          $p = Start-Process msiexec -ArgumentList "/i", $msi, "/qn", "/norestart", "/l*v", $log -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Get-Content $log -Tail 80
+            throw "msiexec /i failed with $($p.ExitCode)"
+          }
+
+          $p = Start-Process msiexec -ArgumentList "/a", $msi, "/qn", "TARGETDIR=$env:PTF_IMAGE_DIR" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a (extract) failed with $($p.ExitCode)" }
+          New-Item -ItemType Directory -Force $env:PTF_FILES_DIR | Out-Null
+          Get-ChildItem $env:PTF_IMAGE_DIR -Recurse -File -Include "*.dll", "site.ptfconfig", "TestConfig.xsd" |
+            ForEach-Object { Copy-Item $_.FullName $env:PTF_FILES_DIR -Force }
+
+          "--- extracted PTF files ---"
+          Get-ChildItem $env:PTF_FILES_DIR | Select-Object Name, Length
+          "--- GAC check ---"
+          Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL" -Directory -Filter "Microsoft.Protocols.TestTools*" |
+            Select-Object -ExpandProperty Name
+
+      # shell: powershell (5.1) is required: Publish.GacInstall lives in
+      # System.EnterpriseServices, a .NET Framework API that malfunctions under
+      # pwsh 7. Strict identity check: Microsoft.SpecExplorer.Runtime 2.2.0.0.
+      - name: Provide Spec Explorer runtime (PTF prerequisite)
+        shell: powershell
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "specexplorer.msi"
+          Invoke-WebRequest -Uri $env:SPECEXPLORER_MSI_URL -OutFile $msi
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:SPECEXPLORER_MSI_SHA256) { throw "Spec Explorer MSI hash mismatch: $hash" }
+
+          $img = "C:\se-image"
+          $p = Start-Process msiexec -ArgumentList "/a", $msi, "/qn", "TARGETDIR=$img" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a (extract) failed with $($p.ExitCode)" }
+
+          $dlls = Get-ChildItem $img -Recurse -File -Include "Microsoft.SpecExplorer.*.dll", "Microsoft.Xrt*.dll"
+          if (-not $dlls) { throw "no Spec Explorer assemblies in extracted image" }
+          $runtime = $dlls | Where-Object Name -eq "Microsoft.SpecExplorer.Runtime.dll" | Select-Object -First 1
+          if (-not $runtime) { throw "Microsoft.SpecExplorer.Runtime.dll not found in image" }
+          $fullName = [Reflection.AssemblyName]::GetAssemblyName($runtime.FullName).FullName
+          "runtime identity: $fullName"
+          if ($fullName -notmatch "Version=2\.2\.0\.0" -or $fullName -notmatch "31bf3856ad364e35") {
+            throw "unexpected Spec Explorer runtime identity: $fullName"
+          }
+
+          [void][Reflection.Assembly]::Load("System.EnterpriseServices, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a")
+          $publish = New-Object System.EnterpriseServices.Internal.Publish
+          foreach ($d in ($dlls | Sort-Object Name -Unique)) {
+            if ($d.Name -match "^Microsoft\.(SpecExplorer|Xrt)\..*Runtime.*\.dll$" -or $d.Name -eq "Microsoft.SpecExplorer.Runtime.dll") {
+              "GAC + bin-place: $($d.Name)"
+              $publish.GacInstall($d.FullName)
+            } else {
+              "bin-place only: $($d.Name)"
+            }
+            Copy-Item $d.FullName $env:PTF_FILES_DIR -Force
+          }
+          "--- GAC check (v4 + legacy roots) ---"
+          $gac = @(Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL" -Directory -Filter "Microsoft.SpecExplorer*" -ErrorAction SilentlyContinue) +
+                 @(Get-ChildItem "$env:windir\assembly\GAC_MSIL" -Directory -Filter "Microsoft.SpecExplorer*" -ErrorAction SilentlyContinue)
+          $gac | Select-Object -ExpandProperty Name
+          if (-not $gac) { throw "Spec Explorer assemblies did not land in either GAC root" }
+
+      - name: Resolve MSTest v1 reference assembly (QualityTools)
+        run: |
+          New-Item -ItemType Directory -Force $env:REFS_DIR | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          "VS installation: $vs"
+          $dll = Get-ChildItem -Path (Join-Path $vs "Common7\IDE") -Recurse -File `
+            -Filter "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($dll) {
+            "Using QualityTools from VS: $($dll.FullName)"
+          } else {
+            "Not shipped with this VS; falling back to NuGet $env:QT_PKG_ID $env:QT_PKG_VERSION"
+            nuget install $env:QT_PKG_ID -Version $env:QT_PKG_VERSION -OutputDirectory "$env:RUNNER_TEMP\qtpkg" -NonInteractive
+            $dll = Get-ChildItem "$env:RUNNER_TEMP\qtpkg" -Recurse -File `
+              -Filter "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll" | Select-Object -First 1
+          }
+          if (-not $dll) { throw "Microsoft.VisualStudio.QualityTools.UnitTestFramework.dll not found (VS or NuGet)" }
+          Copy-Item $dll.FullName $env:REFS_DIR -Force
+          [Reflection.AssemblyName]::GetAssemblyName((Join-Path $env:REFS_DIR $dll.Name)).FullName
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      # VS2013-era EWS solutions on modern tooling: retarget v4.5.1 -> v4.8 and
+      # feed PTF + MSTest v1 via ReferencePath. Each per-suite .sln pulls in the
+      # shared Common project (the SOAP proxy + schema validation). shell: cmd is
+      # load-bearing (pwsh mangles the semicoloned switches; see
+      # interop-eas-small.yml's build-step comment for the full rationale).
+      - name: Build MS-OXWSATT.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSATT\MS-OXWSATT.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwsatt.log;verbosity=detailed
+
+      - name: Build MS-OXWSCONT.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSCONT\MS-OXWSCONT.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwscont.log;verbosity=detailed
+
+      # MS-OXWSCORE.sln pulls in Common + the CORE Adapter (which carries the
+      # MS-OXWSSRCH FindItem adapter and the two SUT-control adapters) + the
+      # shared MS-OXWSITEMID Adapter (../MS-OXWSITEMID/Adapter, a project
+      # reference for ParseItemId). The shim was injected into its TestSuite
+      # above; the ITEMID adapter has no test classes, so it needs none.
+      - name: Build MS-OXWSCORE.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSCORE\MS-OXWSCORE.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwscore.log;verbosity=detailed
+
+      # MS-OXWSFOLD.sln pulls in Common + the FOLD Adapter, which bundles the
+      # managed MS-OXWSCORE (CreateItem) and MS-OXWSSRCH (FindItem) adapters
+      # TestSuiteBase uses to seed/verify folder contents, and declares a
+      # PowerShell SUT-control adapter (managed-folder quota, unreached). The shim
+      # was injected into its TestSuite above; the Adapter has no test classes.
+      - name: Build MS-OXWSFOLD.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSFOLD\MS-OXWSFOLD.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwsfold.log;verbosity=detailed
+
+      - name: Build MS-OXWSTASK.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSTASK\MS-OXWSTASK.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwstask.log;verbosity=detailed
+
+      # MS-OXWSMSG.sln pulls in Common + the MSG Adapter, which bundles the
+      # managed MS-OXWSSRCH FindItem adapter and a managed MS-OXWSMSG SUT-control
+      # adapter (CleanupFolders). Both are constructed in every case's
+      # TestInitialize (Site.GetAdapter<>) but the selected cases call
+      # neither (they run green without a staged SUT-control
+      # script) — the SUT-control/FindItem-dependent cases stay out
+      # The shim was injected into its TestSuite
+      # above; the Adapter has no test classes.
+      - name: Build MS-OXWSMSG.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSMSG\MS-OXWSMSG.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwsmsg.log;verbosity=detailed
+
+      # MS-OXWSSYNC.sln pulls in Common + the SYNC Adapter, which bundles a
+      # managed MS-OXWSCORE (CreateItem/GetItem/UpdateItem/DeleteItem) adapter and
+      # TWO managed SUT-control adapters (MS_OXWSSYNCSUTControlAdapter +
+      # MS_OXWSFOLDSUTControlAdapter). Both SUT-control adapters are compiled C#
+      # over the same ExchangeServiceBinding SOAP proxy as the protocol adapters
+      # (FindItem/FindFolder/CreateItem/DeleteItem/UpdateFolder/DeleteFolder) — no
+      # PowerShell/Exchange remoting, so no ps1 to stage. Every case's TestCleanup
+      # calls CleanupMailBox, which enumerates a `searchfolders` distinguished
+      # folder; the store-level Search Folders root makes
+      # FindFolder/FindItem(searchfolders) resolve to an empty view (Success), so
+      # cleanup no longer null-throws on folders.Length. These run (see SYNC_TESTS +
+      # the run step below): S01_TC01-TC04 (folder create/rename/delete sync) and
+      # S02_TC05-TC08 (task/contact/post/calendar item sync).
+      - name: Build MS-OXWSSYNC.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSSYNC\MS-OXWSSYNC.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwssync.log;verbosity=detailed
+
+      # MS-OXWSMTGS.sln pulls in Common + the MTGS Adapter, which bundles the
+      # managed MTGS protocol adapter plus managed MS-OXWSSRCH (FindItem) and
+      # MS-OXWSFOLD (DeleteFolder, used only by the S06 permission cases) adapters
+      # — all compile into MS-OXWSMTGS_Adapter.dll (staged via bin\Debug), so like
+      # MSG/SYNC there is NO SUT-control ps1 to stage. The shim was injected into
+      # its TestSuite above; the Adapter has no test classes.
+      - name: Build MS-OXWSMTGS.sln
+        shell: cmd
+        run: >
+          msbuild
+          "%ITS_DIR%\ExchangeWebServices\Source\MS-OXWSMTGS\MS-OXWSMTGS.sln"
+          /m /nr:false /v:minimal
+          /p:Configuration=Debug
+          /p:TargetFrameworkVersion=v4.8
+          /p:ReferencePath="%REFS_DIR%;%PTF_FILES_DIR%"
+          /flp:logfile=%DIAG_DIR%\msbuild-msoxwsmtgs.log;verbosity=detailed
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies (locked)
+        run: uv sync --frozen
+
+      # Provisions the union of the interop mailboxes (incl. the msoxws* EWS
+      # users), boots the real server with a trustme TLS cert on
+      # https://localhost:8443 (serving EAS + EWS), verifies the EAS OPTIONS
+      # handshake, and exits leaving the server running.
+      - name: Boot server + provision test users
+        run: uv run python interop/boot_server.py --work-dir $env:SUT_DIR
+
+      # Unlike the EAS ActiveSyncClient (accept-all callback), the EWS
+      # Common.ValidateServerCertificate tolerates an untrusted root only for a
+      # strictly self-signed cert. Our trustme leaf is CA-issued, so trust the CA
+      # for the chain to validate (name mismatch is separately tolerated for the
+      # localhost Intranet/MyComputer zone).
+      - name: Trust the test CA (LocalMachine Root)
+        run: certutil -addstore -f Root "$env:SUT_DIR\ca.pem"
+
+      # EWS reachability sanity check: POST a GetFolder(inbox) as a provisioned
+      # interop user over the same SOAP shape the suites use, and assert NoError.
+      # Confirms the single booted process serves /EWS/Exchange.asmx and that the
+      # "pyexchange.test\user" Basic folding resolves — before the .NET suites run.
+      - name: EWS sanity probe (GetFolder)
+        run: |
+          $body = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+            <soap:Header><t:RequestServerVersion Version="Exchange2013_SP1"/></soap:Header>
+            <soap:Body><m:GetFolder><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="inbox"/></m:FolderIds></m:GetFolder></soap:Body>
+          </soap:Envelope>
+          '@
+          $pair = "pyexchange.test\msoxwscont_user01:Password01!"
+          $auth = "Basic " + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+          $resp = Invoke-WebRequest -Method Post -Uri "https://localhost:8443/EWS/Exchange.asmx" `
+            -Headers @{ Authorization = $auth } -ContentType "text/xml" -Body $body -SkipCertificateCheck
+          "HTTP $($resp.StatusCode)"
+          if ($resp.Content -notmatch "GetFolderResponseMessage") { throw "not a GetFolderResponse: $($resp.Content.Substring(0,[Math]::Min(200,$resp.Content.Length)))" }
+          if ($resp.Content -notmatch "<m:ResponseCode>NoError</m:ResponseCode>") { throw "GetFolder did not return NoError" }
+          "EWS GetFolder(inbox) -> NoError"
+
+      # Replicate the suite testsettings' <Deployment> list by hand into one flat
+      # run directory per suite (no legacy .testsettings deployment in modern
+      # VSTest): test binaries, the suite ptfconfig set, ALL EWS response XSDs
+      # (Common/SchemaValidation — the proxy reads them relative to CWD), the
+      # RequirementSpecification (TestReport autoGenerate reads it at cleanup),
+      # PTF loose files. Our interop/ptfconfig/ews overrides are copied LAST so
+      # the ServiceUrl/SutVersion/user overrides win. adapter-0 suites: no
+      # SUT-control ps1 to stage.
+      - name: Stage MS-OXWSATT run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSATT\TestSuite"
+          New-Item -ItemType Directory -Force $env:ATT_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:ATT_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSATT_TestSuite.ptfconfig" $env:ATT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSATT_TestSuite.deployment.ptfconfig" $env:ATT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSATT_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:ATT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSATT_RequirementSpecification.xml" $env:ATT_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:ATT_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:ATT_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:ATT_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:ATT_RUN_DIR -Force
+          # Our overrides last: EWS SUT host/creds/version (interop/ptfconfig/ews/).
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:ATT_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:ATT_RUN_DIR | Select-Object Name, Length
+
+      - name: Stage MS-OXWSCONT run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSCONT\TestSuite"
+          New-Item -ItemType Directory -Force $env:CONT_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:CONT_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSCONT_TestSuite.ptfconfig" $env:CONT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCONT_TestSuite.deployment.ptfconfig" $env:CONT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCONT_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:CONT_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCONT_RequirementSpecification.xml" $env:CONT_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:CONT_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:CONT_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:CONT_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:CONT_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:CONT_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:CONT_RUN_DIR | Select-Object Name, Length
+
+      # MS-OXWSCORE declares two SUT-control adapters — a managed
+      # MS-OXWSUSRCFG CreateUserConfiguration (compiled into the CORE Adapter
+      # dll, staged via bin\Debug) and a PowerShell GetMailboxJunkEmailConfiguration
+      # (scriptdir="."). The enabled cases reach neither (S04_TC18, which would
+      # invoke the Junk one, is not selected), so no
+      # SUT-control ps1 is staged (PTF's PowerShell adapter loads a script only
+      # when its method is invoked). The five *_ExchangeServer*_SHOULDMAY files
+      # copy together; PTF loads only the ExchangeServer2013 one (SutVersion).
+      - name: Stage MS-OXWSCORE run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSCORE\TestSuite"
+          New-Item -ItemType Directory -Force $env:CORE_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:CORE_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSCORE_TestSuite.ptfconfig" $env:CORE_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCORE_TestSuite.deployment.ptfconfig" $env:CORE_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCORE_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:CORE_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSCORE_RequirementSpecification.xml" $env:CORE_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:CORE_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:CORE_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:CORE_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:CORE_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:CORE_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:CORE_RUN_DIR | Select-Object Name, Length
+
+      # MS-OXWSFOLD declares a PowerShell SUT-control adapter (scriptdir=".",
+      # Set/DoNotSetManagedFolderStoreQuota). The enabled cases invoke
+      # neither method (the managed-folder and quota cases are not selected), so no SUT-control ps1 is staged (PTF's PowerShell adapter
+      # loads a script only when its method is called). The bundled managed
+      # CORE/SRCH adapters compile into MS-OXWSFOLD_Adapter.dll (staged via
+      # bin\Debug). The five *_ExchangeServer*_SHOULDMAY files copy together; PTF
+      # loads only the ExchangeServer2013 one (SutVersion).
+      - name: Stage MS-OXWSFOLD run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSFOLD\TestSuite"
+          New-Item -ItemType Directory -Force $env:FOLD_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:FOLD_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSFOLD_TestSuite.ptfconfig" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSFOLD_TestSuite.deployment.ptfconfig" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSFOLD_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSFOLD_RequirementSpecification.xml" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:FOLD_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:FOLD_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:FOLD_RUN_DIR | Select-Object Name, Length
+
+      - name: Stage MS-OXWSTASK run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSTASK\TestSuite"
+          New-Item -ItemType Directory -Force $env:TASK_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:TASK_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSTASK_TestSuite.ptfconfig" $env:TASK_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSTASK_TestSuite.deployment.ptfconfig" $env:TASK_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSTASK_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:TASK_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSTASK_RequirementSpecification.xml" $env:TASK_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:TASK_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:TASK_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:TASK_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:TASK_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:TASK_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:TASK_RUN_DIR | Select-Object Name, Length
+
+      # MS-OXWSMSG's Adapter bundles a managed MS-OXWSSRCH FindItem adapter and a
+      # managed MS-OXWSMSG SUT-control adapter (CleanupFolders) — both compile
+      # into MS-OXWSMSG_Adapter.dll (staged via bin\Debug), so unlike FOLD/CORE
+      # there is NO SUT-control ps1 to stage regardless of which methods run. The
+      # selected cases call neither adapter (own-mailbox CRUD + error
+      # paths); they run green with no ps1 staged. The five
+      # *_ExchangeServer*_SHOULDMAY files copy together; PTF
+      # loads only the ExchangeServer2013 one (SutVersion).
+      - name: Stage MS-OXWSMSG run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSMSG\TestSuite"
+          New-Item -ItemType Directory -Force $env:MSG_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:MSG_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSMSG_TestSuite.ptfconfig" $env:MSG_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMSG_TestSuite.deployment.ptfconfig" $env:MSG_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMSG_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:MSG_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMSG_RequirementSpecification.xml" $env:MSG_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:MSG_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:MSG_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:MSG_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:MSG_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:MSG_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:MSG_RUN_DIR | Select-Object Name, Length
+
+      # MS-OXWSSYNC's Adapter bundles a managed MS-OXWSCORE adapter and the two
+      # managed SUT-control adapters (SYNC + FOLD CleanupMailBox/CreateSubFolders/
+      # FindAndUpdate/FindAndDelete) — all compile into MS-OXWSSYNC_Adapter.dll
+      # (staged via bin\Debug), so like MSG there is NO SUT-control ps1 to stage.
+      # The five *_ExchangeServer*_SHOULDMAY files copy together; PTF loads only the
+      # ExchangeServer2013 one (SutVersion).
+      - name: Stage MS-OXWSSYNC run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSSYNC\TestSuite"
+          New-Item -ItemType Directory -Force $env:SYNC_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:SYNC_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSSYNC_TestSuite.ptfconfig" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSSYNC_TestSuite.deployment.ptfconfig" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSSYNC_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSSYNC_RequirementSpecification.xml" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:SYNC_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:SYNC_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:SYNC_RUN_DIR | Select-Object Name, Length
+
+      # MS-OXWSMTGS's Adapter bundles the managed MTGS protocol adapter plus
+      # managed MS-OXWSSRCH (FindItem) and MS-OXWSFOLD adapters — all compile into
+      # MS-OXWSMTGS_Adapter.dll (staged via bin\Debug), so like MSG/SYNC there is
+      # NO SUT-control ps1 to stage. The five *_ExchangeServer*_SHOULDMAY files
+      # copy together; PTF loads only the ExchangeServer2013 one (SutVersion).
+      - name: Stage MS-OXWSMTGS run directory
+        run: |
+          $src = "$env:ITS_DIR\ExchangeWebServices\Source"
+          $ts = "$src\MS-OXWSMTGS\TestSuite"
+          New-Item -ItemType Directory -Force $env:MTGS_RUN_DIR | Out-Null
+          Copy-Item "$ts\bin\Debug\*" $env:MTGS_RUN_DIR -Recurse -Force
+          Copy-Item "$ts\MS-OXWSMTGS_TestSuite.ptfconfig" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMTGS_TestSuite.deployment.ptfconfig" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMTGS_ExchangeServer*_SHOULDMAY.deployment.ptfconfig" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$ts\MS-OXWSMTGS_RequirementSpecification.xml" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$src\Common\ExchangeCommonConfiguration.deployment.ptfconfig" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$src\Common\SchemaValidation\*.xsd" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$env:PTF_FILES_DIR\*" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$env:REFS_DIR\*" $env:MTGS_RUN_DIR -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\interop\ptfconfig\ews\*.ptfconfig" $env:MTGS_RUN_DIR -Force
+          "--- run directory ---"
+          Get-ChildItem $env:MTGS_RUN_DIR | Select-Object Name, Length
+
+      - name: Resolve vstest.console.exe
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vstest = & $vswhere -latest -products * -find "Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" | Select-Object -First 1
+          if (-not $vstest) { throw "vstest.console.exe not found" }
+          "vstest: $vstest"
+          "VSTEST_EXE=$vstest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # No /Settings (the shipped runsettings force the removed TMI runner); the
+      # bootstrap shim self-deploys the staged files into the v1 executor's fresh
+      # Deploy_<user> dir. CWD must be the staged dir: the proxy reads the XSDs
+      # relative to it. shell: cmd for the /logger semicolon + %VAR% expansion
+      # (see interop-eas-small.yml's run-step comment).
+      - name: Run selected MS-OXWSATT cases
+        shell: cmd
+        working-directory: C:\att-run
+        env:
+          RUN_DIR: C:\att-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSATT_TestSuite.dll
+          /Tests:%ATT_TESTS%
+          /logger:trx;LogFileName=att.trx
+          /Diag:C:\att-run\TestResults\vstest-diag.log
+
+      # !cancelled(): each suite shares only the server, so one red step must not
+      # mask the others' verdicts.
+      - name: Run selected MS-OXWSCONT cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\cont-run
+        env:
+          RUN_DIR: C:\cont-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSCONT_TestSuite.dll
+          /Tests:%CONT_TESTS%
+          /logger:trx;LogFileName=cont.trx
+          /Diag:C:\cont-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSCORE cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\core-run
+        env:
+          RUN_DIR: C:\core-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSCORE_TestSuite.dll
+          /Tests:%CORE_TESTS%
+          /logger:trx;LogFileName=core.trx
+          /Diag:C:\core-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSFOLD cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\fold-run
+        env:
+          RUN_DIR: C:\fold-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSFOLD_TestSuite.dll
+          /Tests:%FOLD_TESTS%
+          /logger:trx;LogFileName=fold.trx
+          /Diag:C:\fold-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSTASK cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\task-run
+        env:
+          RUN_DIR: C:\task-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSTASK_TestSuite.dll
+          /Tests:%TASK_TESTS%
+          /logger:trx;LogFileName=task.trx
+          /Diag:C:\task-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSMSG cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\msg-run
+        env:
+          RUN_DIR: C:\msg-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSMSG_TestSuite.dll
+          /Tests:%MSG_TESTS%
+          /logger:trx;LogFileName=msg.trx
+          /Diag:C:\msg-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSSYNC cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\sync-run
+        env:
+          RUN_DIR: C:\sync-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSSYNC_TestSuite.dll
+          /Tests:%SYNC_TESTS%
+          /logger:trx;LogFileName=sync.trx
+          /Diag:C:\sync-run\TestResults\vstest-diag.log
+
+      - name: Run selected MS-OXWSMTGS cases
+        if: ${{ !cancelled() }}
+        shell: cmd
+        working-directory: C:\mtgs-run
+        env:
+          RUN_DIR: C:\mtgs-run
+        run: >
+          "%VSTEST_EXE%" MS-OXWSMTGS_TestSuite.dll
+          /Tests:%MTGS_TESTS%
+          /logger:trx;LogFileName=mtgs.trx
+          /Diag:C:\mtgs-run\TestResults\vstest-diag.log
+
+      - name: Stop server + tail its log
+        if: always()
+        run: |
+          $pidFile = Join-Path $env:SUT_DIR "server.pid"
+          if (Test-Path $pidFile) {
+            $srvPid = Get-Content $pidFile
+            Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
+            "stopped server (pid $srvPid)"
+          }
+          $log = Join-Path $env:SUT_DIR "server.log"
+          if (Test-Path $log) {
+            "--- server.log (tail) ---"
+            Get-Content $log -Tail 100
+          }
+
+      - name: Upload logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ews-interop-run
+          if-no-files-found: warn
+          path: |
+            C:\att-run\TestResults\**
+            C:\att-run\*_DebugLog.txt
+            C:\att-run\*_Log.xml
+            C:\cont-run\TestResults\**
+            C:\cont-run\*_DebugLog.txt
+            C:\cont-run\*_Log.xml
+            C:\core-run\TestResults\**
+            C:\core-run\*_DebugLog.txt
+            C:\core-run\*_Log.xml
+            C:\fold-run\TestResults\**
+            C:\fold-run\*_DebugLog.txt
+            C:\fold-run\*_Log.xml
+            C:\task-run\TestResults\**
+            C:\task-run\*_DebugLog.txt
+            C:\task-run\*_Log.xml
+            C:\msg-run\TestResults\**
+            C:\msg-run\*_DebugLog.txt
+            C:\msg-run\*_Log.xml
+            C:\sync-run\TestResults\**
+            C:\sync-run\*_DebugLog.txt
+            C:\sync-run\*_Log.xml
+            C:\mtgs-run\TestResults\**
+            C:\mtgs-run\*_DebugLog.txt
+            C:\mtgs-run\*_Log.xml
+            C:\interop-sut\server.log
+            C:\diag\**

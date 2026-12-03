@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-ASCAL suite deployment config for runs against our
+     server (transport/host decisions live in
+     interop/ptfconfig/ExchangeCommonConfiguration.deployment.ptfconfig).
+
+     User names are BARE local parts (the suite composes "{Name}@{Domain}" with
+     Domain from the common config); they must equal the primary addresses
+     interop/boot_server.py provisions (msascal_userNN@pyexchange.test). Basic
+     auth works because the server folds "pyexchange.test\user" back to
+     user@pyexchange.test. Organizer = User1 (owns the calendar the S01 Sync
+     cases add to), Attendee = User2 (the S02 meeting cases). -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+
+    <Property name="OrganizerUserName" value="msascal_user01" />
+    <Property name="OrganizerUserPassword" value="Password01!" />
+    <Property name="AttendeeUserName" value="msascal_user02" />
+    <Property name="AttendeeUserPassword" value="Password01!" />
+  </Properties>
+</TestSite>

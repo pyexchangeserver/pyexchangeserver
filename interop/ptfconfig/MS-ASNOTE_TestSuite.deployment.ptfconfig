@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-ASNOTE suite deployment config for runs against our
+     server (see interop/ptfconfig/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host decisions).
+
+     NOTE the SINGULAR property names: unlike the other EAS suites' User1Name/
+     User1Password pattern, stock MS-ASNOTE names its one user UserName/
+     UserPassword — keep that spelling or the suite reads empty strings.
+
+     The user name is a BARE local part: the suite composes the mail address
+     as "{UserName}@{Domain}" (Domain lives in the common config), and that
+     recomposition must equal the primary address interop/boot_server.py
+     provisions via pyexchange-admin (msasnote_user01@pyexchange.test); keep
+     the two in sync. Basic auth still works because the server folds the
+     resulting "pyexchange.test\user" logon form back to
+     user@pyexchange.test. Password is CI-throwaway. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+
+    <Property name="UserName" value="msasnote_user01" />
+    <Property name="UserPassword" value="Password01!" />
+  </Properties>
+</TestSite>

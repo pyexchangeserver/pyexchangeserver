@@ -1,0 +1,25 @@
+[Unit]
+# At most 20 simultaneous TCP
+# connections to port 465 (SMTP submission, implicit TLS) per source address -- IPv4 per address,
+# IPv6 per /64, as the server's own SMTP limits key a client (smtp/limits.py). A connection over
+# the cap is refused with a TCP reset. Stopping this unit removes the two rules; disabling it
+# keeps them off after a reboot. Install (once, as root):
+#   install -m 0644 deployment/firewall/pyx-smtps-connlimit.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now pyx-smtps-connlimit.service
+Description=pyexchangeserver: at most 20 connections per source address to TCP 465
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C INPUT -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 32 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 32 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset'
+ExecStart=/bin/sh -c 'ip6tables -C INPUT -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 64 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset 2>/dev/null || ip6tables -I INPUT 1 -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 64 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset'
+ExecStop=/bin/sh -c 'while iptables -D INPUT -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 32 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset 2>/dev/null; do :; done'
+ExecStop=/bin/sh -c 'while ip6tables -D INPUT -p tcp --dport 465 --syn -m connlimit --connlimit-above 20 --connlimit-mask 64 -m comment --comment pyx-sec1-465 -j REJECT --reject-with tcp-reset 2>/dev/null; do :; done'
+
+[Install]
+WantedBy=multi-user.target

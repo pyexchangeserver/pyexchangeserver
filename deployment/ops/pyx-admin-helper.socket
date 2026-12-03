@@ -1,0 +1,16 @@
+[Unit]
+Description=pyx-admin-helper socket (the admin panel's root helper)
+
+[Socket]
+ListenStream=/run/pyx-admin-helper.sock
+# 0660: root and one group. The helper checks the caller's uid again (SO_PEERCRED), so the group is
+# only the first fence. Today the server runs as root; when it gets its own account,
+# set SocketGroup= to that account's group.
+SocketMode=0660
+SocketUser=root
+SocketGroup=root
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

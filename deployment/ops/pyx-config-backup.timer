@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly pyexchangeserver config/secrets bundle
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

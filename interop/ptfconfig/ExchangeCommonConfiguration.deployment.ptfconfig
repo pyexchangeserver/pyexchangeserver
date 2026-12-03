@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of Interop-TestSuites' common EAS deployment config, pointing the
+     suites at our co-located server on the CI runner. Copied over the stock
+     file when staging the run directory (see .github/workflows/interop-msascmd.yml).
+
+     Key decisions:
+     * SutComputerName carries host AND port: the client builds its URL as
+       "{TransportType}://{SutComputerName}/{ActiveSyncEndPoint}" with no
+       separate port property, so "localhost:8443" yields
+       https://localhost:8443/Microsoft-Server-ActiveSync.
+     * Domain is the mail domain of the provisioned users: the suite composes
+       every mail address as "{UserName}@{Domain}" (Common.GetMailAddress), so
+       Domain plus the bare user names in MS-ASCMD_TestSuite.deployment.ptfconfig
+       must recombine to the primary addresses interop/boot_server.py provisions
+       (msascmd_userNN@pyexchange.test) or suite-sent mail never matches a local
+       recipient. A non-empty Domain also makes .NET's Basic module send
+       "Domain\UserName" as the HTTP username; the server folds that down-level
+       form back to localpart@domain (eas/auth.py canonical_username).
+     * TLS trust is a non-issue: the suite's ActiveSyncClient installs an
+       accept-all ServerCertificateValidationCallback (TLS 1.2), so the
+       trustme-minted cert needs no store installation.
+-->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <!-- Mail domain of the provisioned users: see header. Feeds both the
+         suite's "user@domain" address composition and the "domain\user"
+         Basic-auth prefixing. -->
+    <Property name="Domain" value="pyexchange.test" />
+    <!-- host:port of our server on the runner's loopback. -->
+    <Property name="SutComputerName" value="localhost:8443" />
+    <!-- Closest Microsoft version to what we implement: Exchange 2016 is the
+         first SHOULDMAY profile that pairs with ActiveSync 16.1. Also selects
+         MS-ASCMD_ExchangeServer2016_SHOULDMAY.deployment.ptfconfig at run time. -->
+    <Property name="SutVersion" value="ExchangeServer2016"/>
+    <Property name="ActiveSyncEndPoint" value="Microsoft-Server-ActiveSync" />
+    <Property name="AutodiscoverEndPoint" value="autodiscover/autodiscover.xml" />
+    <!-- Basic-over-TLS is the only auth our server speaks; HTTPS is required. -->
+    <Property name="TransportType" value="HTTPS"/>
+    <Property name="Locale" value="1033" />
+    <!-- Our server advertises 16.0/16.1; target the newest. -->
+    <Property name="ActiveSyncProtocolVersion" value="16.1" />
+    <Property name="AcceptableResponseSchema" value="http://schemas.microsoft.com/exchange/autodiscover/mobilesync/responseschema/2006"/>
+    <Property name="DeviceID" value="TestSuite" />
+    <Property name="DeviceType" value="SP" />
+    <!-- Base64 query encoding ([MS-ASHTTP] 2.2.1.1.1.1) — what modern devices
+         send; our transport parses both forms. Flip to "PlainText" if the
+         base64 path misbehaves; the queries then read verbatim in server logs. -->
+    <Property name="HeaderEncodingType" value="Base64" />
+    <Property name="WaitTime" value="1000" />
+    <Property name="RetryCount" value="200" />
+  </Properties>
+</TestSite>

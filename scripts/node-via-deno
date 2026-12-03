@@ -1,0 +1,39 @@
+#!/bin/sh
+# A minimal `node` stand-in backed by deno's Node compatibility. Test tooling only: the server never
+# uses it. It exists so the web UI's JavaScript tests (tests/web/**/test_*_js.py, which run the
+# shipped scripts in web/static/js/ under stubbed browser objects) run on a box that has deno but no
+# Node.js. tests/web/jsrunner.py picks it only when there is no real `node` on PATH.
+#
+# Two forms, the two the tests use:
+#
+#     scripts/node-via-deno -e CODE [ARG...]    # node -e CODE ARG...: process.argv[1] is ARG1
+#     scripts/node-via-deno FILE [ARG...]       # node FILE ARG...  (a CommonJS file, no package.json)
+#
+# `-e` goes through `deno eval`, which has implicit access to every permission (it takes no permission
+# flags); the code is the test's own harness. FILE runs with read access only (`--allow-read`: the
+# harnesses read the script under test). Both forms refuse remote and npm imports, so this makes no
+# network access of its own.
+set -eu
+
+case "${1-}" in
+-e)
+    [ "$#" -ge 2 ] || {
+        echo "usage: node-via-deno -e CODE [ARG...]" >&2
+        exit 2
+    }
+    code="$2"
+    shift 2
+    # Under `node -e`, argv is [node, ARG1, ...]; deno eval has argv [deno, CODE, ARG1, ...]. Drop
+    # CODE so the harnesses can read their arguments from process.argv[1] as under node.
+    exec deno eval --quiet --no-remote --no-npm --ext=cjs "process.argv.splice(1,1); $code" "$@"
+    ;;
+"" | -*)
+    echo "usage: node-via-deno -e CODE [ARG...] | node-via-deno FILE [ARG...]" >&2
+    exit 2
+    ;;
+*)
+    file="$1"
+    shift
+    exec deno run --quiet --no-remote --no-npm --allow-read --unstable-detect-cjs "$file" "$@"
+    ;;
+esac

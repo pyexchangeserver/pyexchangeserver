@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-ASEMAIL suite deployment config for runs against our
+     server (transport/host decisions live in
+     interop/ptfconfig/ExchangeCommonConfiguration.deployment.ptfconfig).
+
+     User names are BARE local parts: the suite composes every mail address as
+     "{UserNName}@{Domain}" (Domain lives in the common config), and that
+     recomposition must equal the primary addresses interop/boot_server.py
+     provisions via pyexchange-admin (msasemail_userNN@pyexchange.test); keep
+     the two lists in sync. Basic auth works because the server folds the
+     resulting "pyexchange.test\user" logon form back to user@pyexchange.test.
+     Five users: User1 sender/organizer, User2 receiver/attendee, User3/User4
+     extra recipients, User5 the delegate mailbox for User4's delegate cases.
+
+     MS-ASEMAIL is BUILD-ONLY in interop-eas-mail-pim.yml today (its whole
+     surface — email2:ConversationId/Index required in every response, the
+     empty Categories container, Flag element + Flag/Categories writes on
+     Change, meeting-request Sync, UM voice attachments — is a known gap).
+     This config is staged-ready for when
+     that server work lands. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+
+    <Property name="User1Name" value="msasemail_user01" />
+    <Property name="User1Password" value="Password01!" />
+    <Property name="User2Name" value="msasemail_user02" />
+    <Property name="User2Password" value="Password01!" />
+    <Property name="User3Name" value="msasemail_user03" />
+    <Property name="User3Password" value="Password01!" />
+    <Property name="User4Name" value="msasemail_user04" />
+    <Property name="User4Password" value="Password01!" />
+    <Property name="User5Name" value="msasemail_user05" />
+    <Property name="User5Password" value="Password01!" />
+  </Properties>
+</TestSite>

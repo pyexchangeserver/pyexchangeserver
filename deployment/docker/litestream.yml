@@ -1,0 +1,37 @@
+# Litestream 0.5 for the container layout (compose.yaml, profile `backup`). The same retention as
+# deployment/ops/litestream.yml. NO secrets here: the S3 keys, the bucket and the endpoint come from the
+# environment (secrets/litestream.env); the SSE-C key is the file mounted at /run/secrets/ssec.key.
+logging:
+  level: info
+  type: text
+  stderr: false
+
+# Control socket, inside the volume: the `monitor` profile's container (the same uid 10001) asks it
+# whether replication is running and when it last synced.
+socket:
+  enabled: true
+  path: /data/.litestream.sock
+  permissions: 0600
+
+snapshot:
+  interval: 24h
+  retention: 768h
+
+dbs:
+  - path: /data/pyexchange.db
+    # meta-path is left at its default (a hidden directory beside the database), so Litestream's
+    # bookkeeping lives in the same single volume.
+    monitor-interval: 1s
+    checkpoint-interval: 1m
+    min-checkpoint-page-count: 1000
+    truncate-page-n: 121359
+    replica:
+      type: s3
+      bucket: ${PYX_BACKUP_BUCKET}
+      path: pyexchange/db
+      endpoint: ${PYX_BACKUP_ENDPOINT}
+      region: ${PYX_BACKUP_REGION}
+      force-path-style: true
+      sync-interval: 1s
+      sse-customer-algorithm: AES256
+      sse-customer-key-path: /run/secrets/ssec.key

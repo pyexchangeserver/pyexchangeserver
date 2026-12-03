@@ -1,0 +1,23 @@
+[Unit]
+Description=pyexchangeserver weekly restore drill (restore the latest backup to a scratch copy and check it)
+Documentation=https://github.com/pyexchangeserver/pyexchangeserver https://github.com/pyexchangeserver/pyexchangeserver/blob/main/docs/operations.md
+After=network-online.target litestream.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/usr/local/lib/pyx-ops
+ExecStart=/usr/local/lib/pyx-ops/venv/bin/python -m pyxops.drill
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600
+# The sandbox baseline litestream.service already runs under (PrivateTmp was already
+# here). The drill makes its scratch copies under /var/tmp, which PrivateTmp makes the unit's own
+# (same disk), and untars the config bundle there, never into /etc. ProtectSystem=full only makes
+# /usr, /boot and /etc read-only: /var/lib/pyx-monitor (its outcome) and /var/lib/pyexchange (the live
+# database is opened read-only; check-folders runs from the app directory) stay writable. It runs no setuid
+# helper, so NoNewPrivileges changes nothing for it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

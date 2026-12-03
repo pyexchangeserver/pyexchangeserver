@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-ASTASK suite-behaviour config. Two deltas from stock,
+     matching the MS-ASNOTE/MS-ASCNTC overrides in this dir:
+     1. TestLog defaultprofile Verbose (was MinimumLog): writes every
+        request/response and check to MS-ASTASK_DebugLog.txt, which
+        interop-eas-mail-pim.yml uploads as an artifact.
+     2. TestReport autoGenerate="false" (was true): PTF's post-run
+        ReportingTool.exe is pure failure surface on a headless runner.
+     The Adapters section is UNCHANGED from stock: MS-ASTASK declares only the
+     managed protocol adapter (no SUT-control adapter). -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties />
+  <Adapters>
+    <!-- Protocol Adapter -->
+    <Adapter xsi:type="managed" name="IMS_ASTASKAdapter" adaptertype="Microsoft.Protocols.TestSuites.MS_ASTASK.MS_ASTASKAdapter"/>
+  </Adapters>
+
+  <TestLog defaultprofile="Verbose">
+    <Sinks>
+      <File id="Debug" directory="." file="MS-ASTASK_DebugLog.txt" format="text" />
+      <File id="FileLog" directory="." file="MS-ASTASK_Log.xml" format="xml" />
+      <Sink id="Beacon" type="Microsoft.Protocols.TestTools.Logging.BeaconLogSink" />
+    </Sinks>
+    <Profiles>
+      <Profile name="Verbose" extends="Error">
+        <Rule kind="CheckSucceeded" sink="Debug" delete="false" />
+        <Rule kind="Comment" sink="Debug" delete="false" />
+        <Rule kind="Checkpoint" sink="Debug" delete="false" />
+        <Rule kind="Debug" sink="Debug" delete="false" />
+
+        <Rule kind="CheckSucceeded" sink="FileLog" delete="false" />
+        <Rule kind="CheckFailed" sink="FileLog" delete="false" />
+        <Rule kind="Comment" sink="FileLog" delete="false" />
+        <Rule kind="Checkpoint" sink="FileLog" delete="false" />
+        <Rule kind="Debug" sink="FileLog" delete="false" />
+        <Rule kind="EnterMethod" sink="FileLog" delete="false" />
+        <Rule kind="ExitMethod" sink="FileLog" delete="false" />
+        <Rule kind="TestPassed" sink="FileLog" delete="false" />
+        <Rule kind="TestFailed" sink="FileLog" delete="false" />
+        <Rule kind="TestUnknown" sink="FileLog" delete="false" />
+        <Rule kind="Settings" sink="FileLog" delete="false" />
+
+        <Rule kind="Checkpoint" sink="Beacon" delete="false" />
+        <Rule kind="EnterMethod" sink="Beacon" delete="false" />
+        <Rule kind="ExitMethod" sink="Beacon" delete="false" />
+      </Profile>
+      <Profile name="MinimumLog">
+        <Rule kind="CheckFailed" sink="FileLog" delete="false" />
+        <Rule kind="EnterMethod" sink="FileLog" delete="false" />
+        <Rule kind="ExitMethod" sink="FileLog" delete="false" />
+        <Rule kind="TestPassed" sink="FileLog" delete="false" />
+        <Rule kind="TestFailed" sink="FileLog" delete="false" />
+        <Rule kind="TestUnknown" sink="FileLog" delete="false" />
+        <Rule kind="Checkpoint" sink="FileLog" delete="false" />
+        <Rule kind="Comment" sink="FileLog" delete="false" />
+        <Rule kind="Settings" sink="FileLog" delete="false" />
+        <Rule kind="EnterMethod" sink="Beacon" delete="false" />
+        <Rule kind="ExitMethod" sink="Beacon" delete="false" />
+      </Profile>
+    </Profiles>
+  </TestLog>
+
+  <TestReport autoGenerate="false">
+    <RequirementFile location="MS-ASTASK_RequirementSpecification.xml" />
+    <LogFile sink="FileLog" />
+    <Report name="MS-ASTASK_TestResult.html" autoDisplay="false" />
+    <Prefix value="MS-ASTASK" />
+  </TestReport>
+</TestSite>

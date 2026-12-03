@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  targetNamespace="http://schemas.microsoft.com/exchange/services/2006/types"
+  elementFormDefault="qualified" version="Exchange2016" id="types">
+    <xs:import namespace="http://www.w3.org/XML/1998/namespace"/>
+    <xs:include schemaLocation="MS-OXWSCDATA-types.xsd"/>
+    <xs:simpleType name="MeetingAttendeeType">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="Organizer"/>
+        <xs:enumeration value="Required"/>
+        <xs:enumeration value="Optional"/>
+        <xs:enumeration value="Room"/>
+        <xs:enumeration value="Resource"/>
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:complexType name="CalendarEventDetails">
+      <xs:sequence>
+        <xs:element minOccurs="0" maxOccurs="1" name="ID" type="xs:string"/>
+        <xs:element minOccurs="0" maxOccurs="1" name="Subject" type="xs:string"/>
+        <xs:element minOccurs="0" maxOccurs="1" name="Location" type="xs:string"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="IsMeeting" type="xs:boolean"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="IsRecurring" type="xs:boolean"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="IsException" type="xs:boolean"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="IsReminderSet" type="xs:boolean"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="IsPrivate" type="xs:boolean"/>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:complexType name="CalendarEvent">
+      <xs:sequence>
+        <xs:element minOccurs="1" maxOccurs="1" name="StartTime" type="xs:dateTime"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="EndTime" type="xs:dateTime"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="BusyType" type="t:LegacyFreeBusyType"/>
+
+      <xs:element minOccurs="0" maxOccurs="1" name="CalendarEventDetails"
+type="t:CalendarEventDetails"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfCalendarEvent">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="CalendarEvent"
+type="t:CalendarEvent"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:simpleType name="FreeBusyViewType">
+    <xs:list>
+      <xs:simpleType>
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="None"/>
+          <xs:enumeration value="MergedOnly"/>
+          <xs:enumeration value="FreeBusy"/>
+          <xs:enumeration value="FreeBusyMerged"/>
+          <xs:enumeration value="Detailed"/>
+          <xs:enumeration value="DetailedMerged"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:list>
+  </xs:simpleType>
+  <xs:complexType name="FreeBusyViewOptionsType">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="TimeWindow" type="t:Duration"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MergedFreeBusyIntervalInMinutes"
+type="xs:int"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="RequestedView"
+type="t:FreeBusyViewType"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="FreeBusyViewOptions" type="t:FreeBusyViewOptionsType"/>
+  <xs:complexType name="WorkingPeriod">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="DayOfWeek" type="t:DaysOfWeekType"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="StartTimeInMinutes" type="xs:int"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="EndTimeInMinutes" type="xs:int"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfWorkingPeriod">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="WorkingPeriod"
+type="t:WorkingPeriod"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="SerializableTimeZoneTime">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="Bias" type="xs:int"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="Time" type="xs:string"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="DayOrder" type="xs:short"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="Month" type="xs:short"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="DayOfWeek" type="t:DayOfWeekType"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="Year" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="SerializableTimeZone">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="Bias" type="xs:int"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="StandardTime"
+type="t:SerializableTimeZoneTime"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="DaylightTime"
+type="t:SerializableTimeZoneTime"/>
+    </xs:sequence>
+ </xs:complexType>
+ <xs:element name="TimeZone" type="t:SerializableTimeZone"/>
+ <xs:complexType name="WorkingHours">
+    <xs:sequence>
+
+      <xs:element minOccurs="1" maxOccurs="1" name="TimeZone" type="t:SerializableTimeZone"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="WorkingPeriodArray"
+type="t:ArrayOfWorkingPeriod"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="FreeBusyView">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="FreeBusyViewType"
+type="t:FreeBusyViewType"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MergedFreeBusy" type="xs:string"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="CalendarEventArray"
+type="t:ArrayOfCalendarEvent"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="WorkingHours" type="t:WorkingHours"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="MailboxData">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="Email" type="t:EmailAddress"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="AttendeeType"
+type="t:MeetingAttendeeType"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="ExcludeConflicts" type="xs:boolean"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfMailboxData">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="MailboxData" nillable="true"
+type="t:MailboxData"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:simpleType name="SuggestionQuality">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="Excellent"/>
+      <xs:enumeration value="Good"/>
+      <xs:enumeration value="Fair"/>
+      <xs:enumeration value="Poor"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="SuggestionsViewOptionsType">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="1" name="GoodThreshold" type="xs:int"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MaximumResultsByDay" type="xs:int"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MaximumNonWorkHourResultsByDay"
+type="xs:int"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MeetingDurationInMinutes" type="xs:int"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="MinimumSuggestionQuality"
+type="t:SuggestionQuality"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="DetailedSuggestionsWindow"
+type="t:Duration"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="CurrentMeetingTime" type="xs:dateTime"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="GlobalObjectId" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="SuggestionsViewOptions" type="t:SuggestionsViewOptionsType"/>
+  <xs:complexType name="ArrayOfAttendeeConflictData">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element minOccurs="1" maxOccurs="1" name="UnknownAttendeeConflictData"
+nillable="true" type="t:UnknownAttendeeConflictData"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="IndividualAttendeeConflictData"
+nillable="true" type="t:IndividualAttendeeConflictData"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="TooBigGroupAttendeeConflictData"
+nillable="true" type="t:TooBigGroupAttendeeConflictData"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="GroupAttendeeConflictData"
+nillable="true" type="t:GroupAttendeeConflictData"/>
+    </xs:choice>
+  </xs:complexType>
+  <xs:complexType name="AttendeeConflictData" abstract="true"/>
+  <xs:complexType name="UnknownAttendeeConflictData">
+    <xs:complexContent mixed="false">
+      <xs:extension base="t:AttendeeConflictData"/>
+
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="TooBigGroupAttendeeConflictData">
+    <xs:complexContent mixed="false">
+      <xs:extension base="t:AttendeeConflictData"/>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="IndividualAttendeeConflictData">
+    <xs:complexContent mixed="false">
+      <xs:extension base="t:AttendeeConflictData">
+        <xs:sequence>
+          <xs:element minOccurs="1" maxOccurs="1" name="BusyType"
+type="t:LegacyFreeBusyType"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="GroupAttendeeConflictData">
+    <xs:complexContent mixed="false">
+      <xs:extension base="t:AttendeeConflictData">
+        <xs:sequence>
+          <xs:element minOccurs="1" maxOccurs="1" name="NumberOfMembers" type="xs:int"/>
+          <xs:element minOccurs="1" maxOccurs="1" name="NumberOfMembersAvailable"
+type="xs:int"/>
+          <xs:element minOccurs="1" maxOccurs="1" name="NumberOfMembersWithConflict"
+type="xs:int"/>
+          <xs:element minOccurs="1" maxOccurs="1" name="NumberOfMembersWithNoData"
+type="xs:int"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="Suggestion">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="MeetingTime" type="xs:dateTime"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="IsWorkTime" type="xs:boolean"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="SuggestionQuality"
+type="t:SuggestionQuality"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="AttendeeConflictDataArray"
+type="t:ArrayOfAttendeeConflictData"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfSuggestion">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="Suggestion" type="t:Suggestion"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="SuggestionDayResult">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="Date" type="xs:dateTime"/>
+      <xs:element minOccurs="1" maxOccurs="1" name="DayQuality" type="t:SuggestionQuality"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="SuggestionArray"
+type="t:ArrayOfSuggestion"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfSuggestionDayResult">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="SuggestionDayResult"
+type="t:SuggestionDayResult"/>
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

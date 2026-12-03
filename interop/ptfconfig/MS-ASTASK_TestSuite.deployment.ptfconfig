@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-ASTASK suite deployment config for runs against our
+     server (transport/host decisions live in
+     interop/ptfconfig/ExchangeCommonConfiguration.deployment.ptfconfig).
+
+     MS-ASTASK uses a SINGULAR UserName (all task cases run as one user); it is
+     a BARE local part (the suite composes "{Name}@{Domain}" with Domain from
+     the common config) and must equal the primary address interop/boot_server.py
+     provisions (msastask_user01@pyexchange.test). Basic auth works because the
+     server folds "pyexchange.test\user" back to user@pyexchange.test. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+
+    <Property name="UserName" value="msastask_user01" />
+    <Property name="Password" value="Password01!" />
+  </Properties>
+</TestSite>

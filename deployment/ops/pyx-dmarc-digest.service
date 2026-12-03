@@ -1,0 +1,29 @@
+[Unit]
+Description=pyexchangeserver weekly DMARC digest (summarise the aggregate reports, one ntfy message)
+Documentation=https://github.com/pyexchangeserver/pyexchangeserver https://github.com/pyexchangeserver/pyexchangeserver/blob/main/docs/operations.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/usr/local/lib/pyx-ops
+ExecStart=/usr/local/lib/pyx-ops/venv/bin/python -m pyxops.dmarc_digest
+Nice=10
+TimeoutStartSec=600
+# The sandbox baseline litestream.service already runs under. The job writes only
+# /var/lib/pyx-monitor (its outcome record). pyexchange-admin reads the live database under /var/lib/pyexchange,
+# which ProtectSystem=full leaves writable (it makes /usr, /boot and /etc read-only); it looks up
+# reverse names over the network. It runs no setuid helper, so NoNewPrivileges changes nothing.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+# This job parses hostile report attachments, and a flat flood of small XML elements costs about 35
+# times its size in memory (measured: 2.1 MB adds 68 MiB, 5.2 MB adds 177 MiB; about 1.8 GiB at the
+# 50 MB limit). A normal run (30 reports) peaks at 67 MiB. 512M is 7 times that and stops a flood
+# above about 13 MB of XML. No swap, so a runaway process dies at the cap instead of filling the
+# box's shared swap first. OOMPolicy=continue: only the big child (pyexchange-admin) is killed, and
+# the job itself then records "exit -9" and sends its own "DMARC digest FAILED" message; the
+# default (stop) would stop the whole unit and nobody would hear of it.
+MemoryMax=512M
+MemorySwapMax=0
+OOMPolicy=continue

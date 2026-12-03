@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSTASK suite deployment config for runs against our
+     server (see interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host/version decisions).
+
+     The MS-OXWSTASK adapter reads UserName / UserPassword — see
+     MS-OXWSTASKAdapter.Initialize. Bare local part: .NET sends
+     "pyexchange.test\msoxwstask_user01", folded to
+     msoxwstask_user01@pyexchange.test. Keep in sync with interop/boot_server.py
+     TEST_USERS. Password is CI-throwaway. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="UserName" value="msoxwstask_user01" />
+    <Property name="UserPassword" value="Password01!" />
+  </Properties>
+</TestSite>

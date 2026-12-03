@@ -1,0 +1,33 @@
+# The build context holds the code and nothing else: no state, no environment, no history.
+.git
+.gitignore
+.github
+.venv
+.uv-python
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.claude
+# a database, its journal and its backups are state, never part of an image
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+# secrets and wire captures (capture mode and local test certificates write them into the checkout)
+**/*.env
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+captures
+**/captures
+# not needed to run the server
+tests
+interop
+docs
+protocols
+scripts
+to_be_resumed_*.md

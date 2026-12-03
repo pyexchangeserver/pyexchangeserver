@@ -1,0 +1,249 @@
+/* Calendar placement classes: a day column is a 15-minute grid, so a server-rendered
+   event never needs a style="" attribute.
+
+   Container:  <div class="cal-grid">  -- 60 equal columns x 96 rows (96 x 15 min = 24 h).
+   .r-N        starts on row N (1..96).
+   .s-N        spans N rows (1..96).
+   .c-K-N      is column K of N side by side (N = 1..6; 60 divides by every N, so the slices are
+               exact): it starts at column (K-1) * 60/N + 1 and spans 60/N columns.
+   .cal-<colour>  Apple's seven calendar colours; sets --cal-colour (the event's accent) and
+               --cal-tint (its background), light and dark. */
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(60, minmax(0, 1fr));
+  grid-template-rows: repeat(96, var(--cal-row-height, 12px));
+}
+.r-1 { grid-row-start: 1; }
+.r-2 { grid-row-start: 2; }
+.r-3 { grid-row-start: 3; }
+.r-4 { grid-row-start: 4; }
+.r-5 { grid-row-start: 5; }
+.r-6 { grid-row-start: 6; }
+.r-7 { grid-row-start: 7; }
+.r-8 { grid-row-start: 8; }
+.r-9 { grid-row-start: 9; }
+.r-10 { grid-row-start: 10; }
+.r-11 { grid-row-start: 11; }
+.r-12 { grid-row-start: 12; }
+.r-13 { grid-row-start: 13; }
+.r-14 { grid-row-start: 14; }
+.r-15 { grid-row-start: 15; }
+.r-16 { grid-row-start: 16; }
+.r-17 { grid-row-start: 17; }
+.r-18 { grid-row-start: 18; }
+.r-19 { grid-row-start: 19; }
+.r-20 { grid-row-start: 20; }
+.r-21 { grid-row-start: 21; }
+.r-22 { grid-row-start: 22; }
+.r-23 { grid-row-start: 23; }
+.r-24 { grid-row-start: 24; }
+.r-25 { grid-row-start: 25; }
+.r-26 { grid-row-start: 26; }
+.r-27 { grid-row-start: 27; }
+.r-28 { grid-row-start: 28; }
+.r-29 { grid-row-start: 29; }
+.r-30 { grid-row-start: 30; }
+.r-31 { grid-row-start: 31; }
+.r-32 { grid-row-start: 32; }
+.r-33 { grid-row-start: 33; }
+.r-34 { grid-row-start: 34; }
+.r-35 { grid-row-start: 35; }
+.r-36 { grid-row-start: 36; }
+.r-37 { grid-row-start: 37; }
+.r-38 { grid-row-start: 38; }
+.r-39 { grid-row-start: 39; }
+.r-40 { grid-row-start: 40; }
+.r-41 { grid-row-start: 41; }
+.r-42 { grid-row-start: 42; }
+.r-43 { grid-row-start: 43; }
+.r-44 { grid-row-start: 44; }
+.r-45 { grid-row-start: 45; }
+.r-46 { grid-row-start: 46; }
+.r-47 { grid-row-start: 47; }
+.r-48 { grid-row-start: 48; }
+.r-49 { grid-row-start: 49; }
+.r-50 { grid-row-start: 50; }
+.r-51 { grid-row-start: 51; }
+.r-52 { grid-row-start: 52; }
+.r-53 { grid-row-start: 53; }
+.r-54 { grid-row-start: 54; }
+.r-55 { grid-row-start: 55; }
+.r-56 { grid-row-start: 56; }
+.r-57 { grid-row-start: 57; }
+.r-58 { grid-row-start: 58; }
+.r-59 { grid-row-start: 59; }
+.r-60 { grid-row-start: 60; }
+.r-61 { grid-row-start: 61; }
+.r-62 { grid-row-start: 62; }
+.r-63 { grid-row-start: 63; }
+.r-64 { grid-row-start: 64; }
+.r-65 { grid-row-start: 65; }
+.r-66 { grid-row-start: 66; }
+.r-67 { grid-row-start: 67; }
+.r-68 { grid-row-start: 68; }
+.r-69 { grid-row-start: 69; }
+.r-70 { grid-row-start: 70; }
+.r-71 { grid-row-start: 71; }
+.r-72 { grid-row-start: 72; }
+.r-73 { grid-row-start: 73; }
+.r-74 { grid-row-start: 74; }
+.r-75 { grid-row-start: 75; }
+.r-76 { grid-row-start: 76; }
+.r-77 { grid-row-start: 77; }
+.r-78 { grid-row-start: 78; }
+.r-79 { grid-row-start: 79; }
+.r-80 { grid-row-start: 80; }
+.r-81 { grid-row-start: 81; }
+.r-82 { grid-row-start: 82; }
+.r-83 { grid-row-start: 83; }
+.r-84 { grid-row-start: 84; }
+.r-85 { grid-row-start: 85; }
+.r-86 { grid-row-start: 86; }
+.r-87 { grid-row-start: 87; }
+.r-88 { grid-row-start: 88; }
+.r-89 { grid-row-start: 89; }
+.r-90 { grid-row-start: 90; }
+.r-91 { grid-row-start: 91; }
+.r-92 { grid-row-start: 92; }
+.r-93 { grid-row-start: 93; }
+.r-94 { grid-row-start: 94; }
+.r-95 { grid-row-start: 95; }
+.r-96 { grid-row-start: 96; }
+.s-1 { grid-row-end: span 1; }
+.s-2 { grid-row-end: span 2; }
+.s-3 { grid-row-end: span 3; }
+.s-4 { grid-row-end: span 4; }
+.s-5 { grid-row-end: span 5; }
+.s-6 { grid-row-end: span 6; }
+.s-7 { grid-row-end: span 7; }
+.s-8 { grid-row-end: span 8; }
+.s-9 { grid-row-end: span 9; }
+.s-10 { grid-row-end: span 10; }
+.s-11 { grid-row-end: span 11; }
+.s-12 { grid-row-end: span 12; }
+.s-13 { grid-row-end: span 13; }
+.s-14 { grid-row-end: span 14; }
+.s-15 { grid-row-end: span 15; }
+.s-16 { grid-row-end: span 16; }
+.s-17 { grid-row-end: span 17; }
+.s-18 { grid-row-end: span 18; }
+.s-19 { grid-row-end: span 19; }
+.s-20 { grid-row-end: span 20; }
+.s-21 { grid-row-end: span 21; }
+.s-22 { grid-row-end: span 22; }
+.s-23 { grid-row-end: span 23; }
+.s-24 { grid-row-end: span 24; }
+.s-25 { grid-row-end: span 25; }
+.s-26 { grid-row-end: span 26; }
+.s-27 { grid-row-end: span 27; }
+.s-28 { grid-row-end: span 28; }
+.s-29 { grid-row-end: span 29; }
+.s-30 { grid-row-end: span 30; }
+.s-31 { grid-row-end: span 31; }
+.s-32 { grid-row-end: span 32; }
+.s-33 { grid-row-end: span 33; }
+.s-34 { grid-row-end: span 34; }
+.s-35 { grid-row-end: span 35; }
+.s-36 { grid-row-end: span 36; }
+.s-37 { grid-row-end: span 37; }
+.s-38 { grid-row-end: span 38; }
+.s-39 { grid-row-end: span 39; }
+.s-40 { grid-row-end: span 40; }
+.s-41 { grid-row-end: span 41; }
+.s-42 { grid-row-end: span 42; }
+.s-43 { grid-row-end: span 43; }
+.s-44 { grid-row-end: span 44; }
+.s-45 { grid-row-end: span 45; }
+.s-46 { grid-row-end: span 46; }
+.s-47 { grid-row-end: span 47; }
+.s-48 { grid-row-end: span 48; }
+.s-49 { grid-row-end: span 49; }
+.s-50 { grid-row-end: span 50; }
+.s-51 { grid-row-end: span 51; }
+.s-52 { grid-row-end: span 52; }
+.s-53 { grid-row-end: span 53; }
+.s-54 { grid-row-end: span 54; }
+.s-55 { grid-row-end: span 55; }
+.s-56 { grid-row-end: span 56; }
+.s-57 { grid-row-end: span 57; }
+.s-58 { grid-row-end: span 58; }
+.s-59 { grid-row-end: span 59; }
+.s-60 { grid-row-end: span 60; }
+.s-61 { grid-row-end: span 61; }
+.s-62 { grid-row-end: span 62; }
+.s-63 { grid-row-end: span 63; }
+.s-64 { grid-row-end: span 64; }
+.s-65 { grid-row-end: span 65; }
+.s-66 { grid-row-end: span 66; }
+.s-67 { grid-row-end: span 67; }
+.s-68 { grid-row-end: span 68; }
+.s-69 { grid-row-end: span 69; }
+.s-70 { grid-row-end: span 70; }
+.s-71 { grid-row-end: span 71; }
+.s-72 { grid-row-end: span 72; }
+.s-73 { grid-row-end: span 73; }
+.s-74 { grid-row-end: span 74; }
+.s-75 { grid-row-end: span 75; }
+.s-76 { grid-row-end: span 76; }
+.s-77 { grid-row-end: span 77; }
+.s-78 { grid-row-end: span 78; }
+.s-79 { grid-row-end: span 79; }
+.s-80 { grid-row-end: span 80; }
+.s-81 { grid-row-end: span 81; }
+.s-82 { grid-row-end: span 82; }
+.s-83 { grid-row-end: span 83; }
+.s-84 { grid-row-end: span 84; }
+.s-85 { grid-row-end: span 85; }
+.s-86 { grid-row-end: span 86; }
+.s-87 { grid-row-end: span 87; }
+.s-88 { grid-row-end: span 88; }
+.s-89 { grid-row-end: span 89; }
+.s-90 { grid-row-end: span 90; }
+.s-91 { grid-row-end: span 91; }
+.s-92 { grid-row-end: span 92; }
+.s-93 { grid-row-end: span 93; }
+.s-94 { grid-row-end: span 94; }
+.s-95 { grid-row-end: span 95; }
+.s-96 { grid-row-end: span 96; }
+.c-1-1 { grid-column: 1 / span 60; }
+.c-1-2 { grid-column: 1 / span 30; }
+.c-2-2 { grid-column: 31 / span 30; }
+.c-1-3 { grid-column: 1 / span 20; }
+.c-2-3 { grid-column: 21 / span 20; }
+.c-3-3 { grid-column: 41 / span 20; }
+.c-1-4 { grid-column: 1 / span 15; }
+.c-2-4 { grid-column: 16 / span 15; }
+.c-3-4 { grid-column: 31 / span 15; }
+.c-4-4 { grid-column: 46 / span 15; }
+.c-1-5 { grid-column: 1 / span 12; }
+.c-2-5 { grid-column: 13 / span 12; }
+.c-3-5 { grid-column: 25 / span 12; }
+.c-4-5 { grid-column: 37 / span 12; }
+.c-5-5 { grid-column: 49 / span 12; }
+.c-1-6 { grid-column: 1 / span 10; }
+.c-2-6 { grid-column: 11 / span 10; }
+.c-3-6 { grid-column: 21 / span 10; }
+.c-4-6 { grid-column: 31 / span 10; }
+.c-5-6 { grid-column: 41 / span 10; }
+.c-6-6 { grid-column: 51 / span 10; }
+
+/* The seven calendar colours are the measured ones (tokens.css --cal-*). --cal-colour is the
+   calendar's colour, --cal-tint an event's background (20 % of it), --cal-ink its text. */
+.cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-red) 65%, black); }
+.cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-orange) 65%, black); }
+.cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-yellow) 65%, black); }
+.cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-green) 65%, black); }
+.cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-blue) 65%, black); }
+.cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-purple) 65%, black); }
+.cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-brown) 65%, black); }
+
+@media (prefers-color-scheme: dark) {
+  .cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-red) 60%, white); }
+  .cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-orange) 60%, white); }
+  .cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-yellow) 60%, white); }
+  .cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-green) 60%, white); }
+  .cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-blue) 60%, white); }
+  .cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-purple) 60%, white); }
+  .cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-brown) 60%, white); }
+}

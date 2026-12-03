@@ -1,0 +1,76 @@
+# Windows boot-and-serve smoke test.
+#
+# Development happens on Linux; this job proves the server still boots and serves on Windows, where
+# the Microsoft Interop suites (interop-*.yml) also run. In this order:
+#   1. scripts/windows_smoke.py boots the real server (TLS, a temporary SQLite database, a
+#      provisioned user) and probes EAS, Autodiscover, EWS and SMTP over loopback. It runs first, so
+#      that it never waits behind, or is cut off by, the tests.
+#   2. A protocol subset of pytest: EAS, EWS, SMTP, Autodiscover, the store and sync engine, the
+#      calendar / recurrence / time-zone code (it once caught a Windows-only tzdata gap), and the web
+#      tests that have failed on Windows before (encodings, temporary paths, line endings, a coarse
+#      clock). That is what differs between operating systems; the rest of the suite is pure Python
+#      that the Linux CI (ci.yml) runs in full. The web mail, calendar and contacts app suites (page
+#      rendering and parity tables over fixtures) are left to Linux, which keeps the job near 25
+#      minutes.
+
+name: Windows smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "migrations/**"
+      - "scripts/windows_smoke.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/windows-smoke.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "migrations/**"
+      - "scripts/windows_smoke.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/windows-smoke.yml"
+
+jobs:
+  smoke:
+    name: Boot and probe (Windows)
+    runs-on: windows-latest
+    # Backstop only: the boot probe plus the subset finishes well inside 30 minutes; a test that
+    # hangs must not run on to GitHub's 6-hour default.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies (locked)
+        run: uv sync --frozen
+
+      # First, and on its own: the gate's name. If the tests below fail, this result is already in.
+      - name: Boot-and-probe smoke test
+        run: uv run python scripts/windows_smoke.py
+
+      # if: always() so a failing probe does not hide the test result.
+      - name: Protocol tests (pytest subset)
+        if: always()
+        shell: bash
+        run: |
+          uv run pytest -q -p no:cacheprovider \
+            tests/eas/test_eas_*.py tests/eas/test_wbxml.py \
+            tests/ews/test_ews_*.py tests/rules/test_ews_inbox_rules.py \
+            tests/smtp/test_smtp_*.py tests/server/test_autodiscover.py \
+            tests/store/test_store*.py tests/store/test_sync_engine.py \
+            tests/timezones/test_calzone.py tests/timezones/test_windows_zones*.py tests/timezones/test_wintz.py \
+            tests/timezones/test_timezone_blob.py tests/timezones/test_dst_*.py \
+            tests/timezones/test_zone_roundtrip.py \
+            tests/calendaring/test_recurrence*.py \
+            tests/web --ignore=tests/web/mail --ignore=tests/web/calendar --ignore=tests/web/crn

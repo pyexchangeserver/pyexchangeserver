@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+xmlns:xs="http://www.w3.org/2001/XMLSchema"
+targetNamespace="http://schemas.microsoft.com/exchange/services/2006/messages"
+elementFormDefault="qualified" version="Exchange2016" id="messages">
+  <xs:include schemaLocation="MS-OXWSCDATA-messages.xsd"/>
+  <xs:import namespace="http://schemas.microsoft.com/exchange/services/2006/types"
+schemaLocation="MS-OXWAVLS-types.xsd"/>
+  <xs:complexType name="GetUserAvailabilityRequestType">
+    <xs:complexContent mixed="false">
+      <xs:extension base="m:BaseRequestType">
+        <xs:sequence>
+          <xs:element ref="t:TimeZone"/>
+          <xs:element name="MailboxDataArray" type="t:ArrayOfMailboxData"/>
+          <xs:element minOccurs="0" maxOccurs="1" ref="t:FreeBusyViewOptions"/>
+          <xs:element minOccurs="0" maxOccurs="1" ref="t:SuggestionsViewOptions"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="GetUserAvailabilityRequest" type="m:GetUserAvailabilityRequestType"/>
+  <xs:complexType name="FreeBusyResponseType">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="1" name="ResponseMessage"
+type="m:ResponseMessageType"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="FreeBusyView" type="t:FreeBusyView"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="ArrayOfFreeBusyResponse">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="unbounded" name="FreeBusyResponse"
+type="m:FreeBusyResponseType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="SuggestionsResponseType">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="1" name="ResponseMessage"
+type="m:ResponseMessageType"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="SuggestionDayResultArray"
+type="t:ArrayOfSuggestionDayResult"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="GetUserAvailabilityResponseType">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="1" name="FreeBusyResponseArray"
+type="m:ArrayOfFreeBusyResponse"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="SuggestionsResponse"
+type="m:SuggestionsResponseType"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="GetUserAvailabilityResponse" type="m:GetUserAvailabilityResponseType"/>
+</xs:schema>

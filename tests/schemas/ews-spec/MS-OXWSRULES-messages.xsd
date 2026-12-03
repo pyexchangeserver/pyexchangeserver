@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+xmlns:tns="http://schemas.microsoft.com/exchange/services/2006/messages"
+xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+xmlns:xs="http://www.w3.org/2001/XMLSchema"
+targetNamespace="http://schemas.microsoft.com/exchange/services/2006/messages"
+elementFormDefault="qualified" version="Exchange2016" id="messages">
+
+  <xs:import namespace="http://schemas.microsoft.com/exchange/services/2006/types"
+schemaLocation="MS-OXWSRULES-types.xsd"/>
+  <xs:include schemaLocation="MS-OXWSCDATA-messages.xsd"/>
+
+ <xs:element name="GetInboxRules" type="m:GetInboxRulesRequestType"/>
+
+ <xs:complexType name="GetInboxRulesRequestType">
+   <xs:complexContent>
+     <xs:extension base="m:BaseRequestType">
+       <xs:sequence>
+         <xs:element name="MailboxSmtpAddress" type="xs:string" minOccurs="0"/>
+       </xs:sequence>
+     </xs:extension>
+   </xs:complexContent>
+ </xs:complexType>
+
+ <xs:element name="GetInboxRulesResponse" type="m:GetInboxRulesResponseType"/>
+
+ <xs:complexType name="GetInboxRulesResponseType">
+   <xs:complexContent>
+     <xs:extension base="m:ResponseMessageType">
+       <xs:sequence>
+         <xs:element name="OutlookRuleBlobExists" type="xs:boolean" minOccurs="0"/>
+         <xs:element name="InboxRules" type="t:ArrayOfRulesType" minOccurs="0"/>
+       </xs:sequence>
+     </xs:extension>
+   </xs:complexContent>
+
+ </xs:complexType>
+
+ <xs:element name="UpdateInboxRules" type="m:UpdateInboxRulesRequestType"/>
+
+ <xs:complexType name="UpdateInboxRulesRequestType">
+   <xs:complexContent>
+     <xs:extension base="m:BaseRequestType">
+       <xs:sequence>
+         <xs:element name="MailboxSmtpAddress" type="xs:string" minOccurs="0"/>
+         <xs:element name="RemoveOutlookRuleBlob" type="xs:boolean" minOccurs="0"/>
+         <xs:element name="Operations" type="t:ArrayOfRuleOperationsType"/>
+       </xs:sequence>
+     </xs:extension>
+   </xs:complexContent>
+ </xs:complexType>
+
+ <xs:element name="UpdateInboxRulesResponse" type="m:UpdateInboxRulesResponseType"/>
+
+  <xs:complexType name="UpdateInboxRulesResponseType">
+    <xs:complexContent>
+      <xs:extension base="m:ResponseMessageType">
+        <xs:sequence>
+          <xs:element name="RuleOperationErrors" type="t:ArrayOfRuleOperationErrorsType"
+minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+</xs:schema>

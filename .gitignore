@@ -1,0 +1,33 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# macOS
+.DS_Store
+
+# Databases & caches
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Never commit local secrets, TLS keys, or capture output
+# (capture mode and local mkcert certificates write keys and wire captures in the checkout)
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+captures/
+# scripts/full_suite.sh results (logs, junit, coverage)
+.full-suite/

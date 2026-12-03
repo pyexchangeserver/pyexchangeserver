@@ -1,0 +1,145 @@
+[project]
+name = "pyexchangeserver"
+version = "0.1.0"
+description = "An Exchange-protocol mail server (ActiveSync 16.1, EWS, SMTP, webmail) for Apple's built-in apps"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "The pyexchangeserver authors" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: No Input/Output (Daemon)",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Email :: Mail Transport Agents",
+    "Topic :: Communications :: Email :: Post-Office",
+]
+
+dependencies = [
+    "aiohttp>=3.10",
+    # aiosmtpd is pinned exactly: smtp/datastage.py replaces its smtp_DATA
+    # with a copy of its structure that reaches into its private pieces (_reader, _writer,
+    # _handle_hooks, _decode_data, _set_post_data_state, _call_handler_hook, _DataState). Move the
+    # pin on purpose: read the new version's smtp_DATA against that file, then change it here, in
+    # uv.lock and in tests/sending/test_data_stage.py together.
+    "aiosmtpd==1.4.6",
+    # aiosmtplib and dkimpy are pinned exactly: the relay's chunked DATA
+    # writer and streamed DKIM signature reach into their internals (smtp/outstream.py and
+    # smtp/outbound.py copy aiosmtplib's sendmail / execute_data_command and dkimpy's DKIM.sign).
+    # Move a pin on purpose: read the new version against those two files, then change it here, in
+    # uv.lock and in tests/sending/test_relay_stream.py together. dkimpy is also used through the
+    # first half of its DomainSigner.verify_sig_process (smtp/instream.py takes the body
+    # hash of an inbound DKIM or ARC signature over pieces); read that file against the new
+    # version too, and move the source hashes in tests/sending/test_inbound_one_copy.py with the pin.
+    # The redirect's ARC seal (smtp/arcseal.py) runs ARC.sign over the header part and
+    # takes the body hash in pieces: read that file, and the source hashes in
+    # tests/sending/test_lean_forwards.py, against the new version as well.
+    "aiosmtplib==5.1.2",
+    "alembic>=1.18.5",
+    "argon2-cffi>=23.1",
+    "authres>=1.2.0",
+    # imported by the DKIM key maker, the ACME client and the setup certificate; it used to arrive only
+    # through the dev group, so `uv sync --no-dev` (install-server.sh, the Docker image) lacked it
+    "cryptography>=45",
+    "defusedxml>=0.7.1",
+    "dkimpy[ARC]==1.1.8",
+    "dnspython>=2.8.0",
+    "htpy>=26.5.1",
+    "nh3>=0.3.7",
+    "publicsuffixlist>=1.0",
+    "pyspf>=2.0.14",
+    "segno>=1.6.6",
+    "sqlalchemy>=2.0.51",
+    "tzdata>=2026.3",
+]
+
+[project.urls]
+Homepage = "https://github.com/pyexchangeserver/pyexchangeserver"
+Documentation = "https://github.com/pyexchangeserver/pyexchangeserver/tree/main/docs"
+Issues = "https://github.com/pyexchangeserver/pyexchangeserver/issues"
+Changelog = "https://github.com/pyexchangeserver/pyexchangeserver/blob/main/CHANGELOG.md"
+
+[project.scripts]
+pyexchange = "pyexchangeserver.__main__:main"
+pyexchange-admin = "pyexchangeserver.admin.cli:main"
+pyexchange-capture = "pyexchangeserver.capture:main"
+
+[build-system]
+# Pinned exactly. uv.lock does not cover the build backend, and the deploy tooling builds
+# the project as root whenever this file changes, so a floating "hatchling" would run whatever PyPI
+# serves on deploy day. Bump it on purpose, with a `uv build` to prove it still builds.
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyexchangeserver"]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.15.0",
+    "exchangelib>=5.6.0",
+    "hypothesis>=6.100",
+    "lxml>=5.0",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=5.0",
+    "ruff>=0.15.20",
+    "trustme>=1.2.1",
+    "ty>=0.0.57",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "tests/support", "tests/device", "deployment/ops"]
+# Alembic autogenerates verbose migration files; don't hold them to the lint style.
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+# Curated, not exhaustive: pyflakes, pycodestyle, isort, pyupgrade, bugbear,
+# comprehensions, simplify, naming. Expand as the codebase grows.
+select = ["E", "F", "I", "UP", "B", "C4", "SIM", "N", "W"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pyexchangeserver", "pyxops"]
+
+[tool.ty.environment]
+python-version = "3.12"
+# scripts/ holds standalone CI helpers (e.g. windows_smoke) that interop/ imports
+# via sys.path; add it so ty can resolve those imports without a type: ignore.
+# Under pytest, tests/ (the root conftest), tests/support (the shared helpers) and tests/device (the
+# replay and scenarios packages) are on sys.path (the pytest `pythonpath` below), so tests import
+# those modules by bare name; mirror that for ty.
+extra-paths = ["scripts", "tests", "tests/support", "tests/device", "deployment/ops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The shared helpers (tests/support) and the device layer's packages (tests/device: replay, scenarios)
+# are imported by bare name from every directory; docs/testing.md describes the layout.
+pythonpath = ["tests/support", "tests/device"]
+asyncio_mode = "auto"
+addopts = "--strict-markers"
+# Keep the temp dirs of failing tests only: a full run used to leave gigabytes in /tmp/pytest-of-*.
+tmp_path_retention_policy = "failed"
+markers = [
+    "rehearsal: the first-run end to end (tests/rehearsal): real subprocesses, about a minute; set PYX_REHEARSAL=1",
+    "ops_integration: talks to the real backup bucket under _ops1-test/ (set PYX_OPS_INTEGRATION=1; needs boto3 + the litestream binary)",
+]
+
+[tool.coverage.run]
+# Line coverage, measured with COVERAGE_CORE=sysmon (sys.monitoring: ~1 % slower on the whole suite).
+# Branch coverage needs Python 3.14 for sys.monitoring; on 3.12 it falls back to the C tracer, ~40 %
+# slower, too dear for the whole-suite run (docs/testing.md).
+branch = false
+source = ["src/pyexchangeserver"]
+# Not product code: tests/harness/test_probe.py runs a snippet under this file name, which
+# does not exist, to fake a call site inside the package; the report would fail on its missing source.
+omit = ["*/pyexchangeserver/zz_probe/*"]
+
+[tool.coverage.report]
+omit = ["*/pyexchangeserver/zz_probe/*"]  # the same snippet, for data measured before the line above
+show_missing = true
+skip_covered = true

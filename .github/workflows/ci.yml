@@ -1,0 +1,127 @@
+name: CI
+
+# Every push to main and every pull request: lint and types, then the whole test suite in eight
+# shards balanced by the recorded per-file times (scripts/test_shards.py, tests/durations.json),
+# then the line coverage of the shards together. The Windows workflows (windows-smoke.yml and the
+# interop-*.yml Microsoft protocol suites) run beside this one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The jobs run in the image the server ships on (the runtime stage of the Dockerfile: its CPython
+# and its SQLite), not on the runner's own Python: what the tests pass on is what runs in
+# production. tests/ops/test_ci_image.py keeps the image and the uv version here equal to the
+# Dockerfile's. The image is Debian: git is installed before checkout (eight tests run it) and told
+# in its system config, which a test's own HOME does not hide, to trust the checkout (the job runs
+# as root, the checkout belongs to the runner's user); Debian's python3 is installed as
+# /usr/bin/python3 (a host's system Python, which the systemd installer install.sh checks for and
+# its tests run); systemd is installed for systemd-analyze, which the
+# unit-file tests verify the units with; and uv is told to use the image's Python (CPython 3.12 in
+# /usr/local) and never to download one.
+env:
+  UV_PYTHON: /usr/local/bin/python
+  UV_PYTHON_DOWNLOADS: never
+  UV_LINK_MODE: copy
+
+jobs:
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    container: python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+    steps:
+      - name: Git, the host's Python and systemd-analyze (the image has none of them)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 systemd
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check
+      - run: uv run ty check
+
+  tests:
+    name: Tests (shard ${{ matrix.shard }} of 8)
+    runs-on: ubuntu-latest
+    container: python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      PYX_REHEARSAL: "1"
+      COVERAGE_CORE: sysmon
+      COVERAGE_FILE: .coverage.${{ matrix.shard }}
+    steps:
+      - name: Git, the host's Python and systemd-analyze (the image has none of them)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 systemd
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: The files of this shard
+        run: uv run python scripts/test_shards.py split --shard ${{ matrix.shard }} --of 8 > shard.txt
+      - name: Run them
+        run: |
+          uv run pytest -q -rfEX -p no:cacheprovider --cov --cov-report= \
+            --junitxml=junit-${{ matrix.shard }}.xml $(cat shard.txt)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}
+          path: |
+            .coverage.${{ matrix.shard }}
+            junit-${{ matrix.shard }}.xml
+          include-hidden-files: true
+          retention-days: 14
+
+  coverage:
+    name: Coverage
+    needs: tests
+    runs-on: ubuntu-latest
+    container: python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+    steps:
+      - name: Git, the host's Python and systemd-analyze (the image has none of them)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 systemd
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+      - name: Combine and report
+        run: |
+          uv run coverage combine .coverage.*
+          uv run coverage report --skip-covered --sort=cover > coverage.txt
+          {
+            echo "### Line coverage"
+            echo
+            echo "\`$(grep -E '^TOTAL' coverage.txt)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.txt

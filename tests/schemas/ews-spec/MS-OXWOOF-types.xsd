@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+  xmlns:tns="http://schemas.microsoft.com/exchange/services/2006/types"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  targetNamespace="http://schemas.microsoft.com/exchange/services/2006/types"
+  elementFormDefault="qualified" version="Exchange2016" id="types">
+    <xs:import namespace="http://www.w3.org/XML/1998/namespace"/>
+  <xs:include schemaLocation="MS-OXWSCDATA-types.xsd" />
+    <xs:element name="Mailbox" type="t:EmailAddress"/>
+    <xs:simpleType name="OofState">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="Disabled"/>
+        <xs:enumeration value="Enabled"/>
+        <xs:enumeration value="Scheduled"/>
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="ExternalAudience">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="None"/>
+        <xs:enumeration value="Known"/>
+        <xs:enumeration value="All"/>
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:complexType name="ArrayOfEventIDType">
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="EventToDeleteID" type="xs:string" />
+      </xs:choice>
+    </xs:complexType>
+    <xs:complexType name="UserOofSettings">
+      <xs:sequence>
+        <xs:element minOccurs="1" maxOccurs="1" name="OofState" type="t:OofState"/>
+        <xs:element minOccurs="1" maxOccurs="1" name="ExternalAudience"
+  type="t:ExternalAudience"/>
+        <xs:element minOccurs="0" maxOccurs="1" name="Duration" type="t:Duration"/>
+        <xs:element minOccurs="0" maxOccurs="1" name="InternalReply" type="t:ReplyBody"/>
+        <xs:element minOccurs="0" maxOccurs="1" name="ExternalReply" type="t:ReplyBody"/>
+
+       <xs:element minOccurs="0" maxOccurs="1" name="DeclineMeetingReply" type="t:ReplyBody"
+/>
+      <xs:element minOccurs="0" maxOccurs="1" name="DeclineEventsForScheduledOOF"
+type="xs:boolean" />
+      <xs:element minOccurs="0" maxOccurs="1" name="DeclineAllEventsForScheduledOOF"
+type="xs:boolean" />
+     <xs:element minOccurs="0" maxOccurs="1" name="CreateOOFEvent" type="xs:boolean" />
+     <xs:element minOccurs="0" maxOccurs="1" name="OOFEventSubject" type="xs:string" />
+     <xs:element minOccurs="0" maxOccurs="1" name="AutoDeclineFutureRequestsWhenOOF"
+type="xs:boolean" />
+     <xs:element minOccurs="0" maxOccurs="1" name="EventsToDeleteIDs"
+type="t:ArrayOfEventIDType" />
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="OofSettings" type="t:UserOofSettings"/>
+  <xs:element name="UserOofSettings" type="t:UserOofSettings"/>
+</xs:schema>

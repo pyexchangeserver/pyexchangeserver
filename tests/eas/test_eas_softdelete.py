@@ -1,0 +1,522 @@
+"""SoftDelete window-exit + widened-window re-Add backfill boundary engine.
+
+The store delta engine stays watermark-pure: an item aging OUT of the FilterType
+window gets no change_number bump, and an untouched item a widen re-admits has a
+change_number below the client's watermark — so neither rides the delta. The
+per-SyncState window cursor (``window_start``/``prev_window_start`` in
+cached_options) closes both directions inside ``eas/commands/sync.py``.
+
+The clock is frozen through ``sync._now`` so the day-floored cutoff, the boundary
+cursors, and the daily-roll advance are all deterministic.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from pyexchangeserver.delivery import deliver
+from pyexchangeserver.eas.client import EasClient
+from pyexchangeserver.eas.commands import sync as sync_module
+from pyexchangeserver.eas.commands.base import filter_cutoff
+from pyexchangeserver.eas.transport import build_eas_app
+from pyexchangeserver.eas.wbxml import Element
+from pyexchangeserver.store import (
+    Folder,
+    Item,
+    Mailbox,
+    SpecialFolder,
+    SyncState,
+    create_db_engine,
+    create_session_factory,
+    create_user,
+    init_schema,
+    session_scope,
+    touch_item,
+)
+
+Fixture = tuple[sessionmaker[Session], TestClient]
+
+#: A fixed reference instant the boundary tests date every item relative to, so
+#: cutoffs and paging are deterministic regardless of when the suite runs.
+NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+
+
+class _Clock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+    holder = _Clock(NOW)
+    monkeypatch.setattr(sync_module, "_now", lambda: holder.now)
+    yield holder
+
+
+@pytest_asyncio.fixture
+async def eas(tmp_path: Path) -> AsyncIterator[Fixture]:
+    engine = create_db_engine(f"sqlite+pysqlite:///{tmp_path / 'eas.db'}")
+    init_schema(engine)
+    factory = create_session_factory(engine)
+    with session_scope(factory) as session:
+        create_user(session, "alice@example.com", "pw")
+    client = TestClient(TestServer(build_eas_app(factory)))
+    await client.start_server()
+    try:
+        yield factory, client
+    finally:
+        await client.close()
+
+
+def _client(client: TestClient) -> EasClient:
+    return EasClient(client, username="alice@example.com", password="pw")
+
+
+def _text(element: Element, tag: str) -> str:
+    node = element.find(tag)
+    assert node is not None and node.text is not None, f"missing <{tag}>"
+    return node.text
+
+
+def _inbox_fid(factory: sessionmaker[Session]) -> str:
+    with session_scope(factory) as session:
+        fid = session.scalar(
+            select(Folder.fid).where(Folder.special_role == SpecialFolder.INBOX.value)
+        )
+        assert fid is not None
+        return str(fid)
+
+
+def _deliver(factory: sessionmaker[Session], subject: str, *, days_old: float | None) -> str:
+    """Deliver a message dated ``days_old`` before the frozen NOW (None = NULL date).
+    Returns the item's ServerId (its mid as a string)."""
+    msg = EmailMessage()
+    msg["From"] = "bob@example.net"
+    msg["To"] = "alice@example.com"
+    msg["Subject"] = subject
+    msg.set_content("body")
+    with session_scope(factory) as session:
+        mailbox = session.scalar(select(Mailbox))
+        assert mailbox is not None
+        deliver(session, mailbox, msg.as_bytes())
+        item = session.scalar(select(Item).where(Item.subject == subject))
+        assert item is not None
+        item.date_received = None if days_old is None else NOW - timedelta(days=days_old)
+        return str(item.mid)
+
+
+def _touch(factory: sessionmaker[Session], subject: str) -> None:
+    """Bump an item's change_number (a cross-protocol edit while it is hidden)."""
+    with session_scope(factory) as session:
+        item = session.scalar(select(Item).where(Item.subject == subject))
+        assert item is not None
+        touch_item(session, item)
+
+
+def _cached_options(factory: sessionmaker[Session], collection_id: str) -> dict[str, object]:
+    with session_scope(factory) as session:
+        state = session.scalar(select(SyncState).where(SyncState.collection_key == collection_id))
+        if state is None or state.cached_options is None:
+            return {}
+        loaded = json.loads(state.cached_options)
+        assert isinstance(loaded, dict)
+        return loaded
+
+
+def _commands(collection: Element | None) -> Element | None:
+    return collection.find("Commands") if collection is not None else None
+
+
+def _soft_deleted(collection: Element | None) -> set[str]:
+    commands = _commands(collection)
+    if commands is None:
+        return set()
+    return {_text(cmd, "ServerId") for cmd in commands.children if cmd.tag == "SoftDelete"}
+
+
+def _added_ids(collection: Element | None) -> list[str]:
+    """ServerIds of Add commands, in wire order (backfill is newest-first)."""
+    commands = _commands(collection)
+    if commands is None:
+        return []
+    return [_text(cmd, "ServerId") for cmd in commands.children if cmd.tag == "Add"]
+
+
+def _changed_ids(collection: Element | None) -> set[str]:
+    commands = _commands(collection)
+    if commands is None:
+        return set()
+    return {_text(cmd, "ServerId") for cmd in commands.children if cmd.tag == "Change"}
+
+
+def _has_more(collection: Element | None) -> bool:
+    return collection is not None and collection.find("MoreAvailable") is not None
+
+
+def _add_has_application_data(collection: Element | None, server_id: str) -> bool:
+    """True when the Add for ``server_id`` carries a full ApplicationData payload
+    (a real Add, not a bare Change the client would ignore)."""
+    commands = _commands(collection)
+    assert commands is not None
+    for cmd in commands.children:
+        if cmd.tag == "Add" and _text(cmd, "ServerId") == server_id:
+            return cmd.find("ApplicationData") is not None
+    return False
+
+
+async def _prime_and_load(
+    eas_client: EasClient, fid: str, *, filter_type: int | None = None
+) -> str:
+    """Prime the collection then run the from-scratch content sync; return the
+    resulting SyncKey (window_start is initialized at this watermark-0 sync)."""
+    key = _text(await eas_client.sync(fid, "0"), "SyncKey")
+    loaded = await eas_client.sync(fid, key, filter_type=filter_type, body_type=1)
+    return _text(loaded, "SyncKey")
+
+
+async def _sync_get_changes_zero(
+    eas_client: EasClient, fid: str, key: str, *, filter_type: int
+) -> Element | None:
+    """A command-free Sync carrying an explicit GetChanges=0 (the client helper
+    only ever emits GetChanges=1 or omits it) plus an Options FilterType."""
+    request = Element("AirSync", "Sync")
+    collection = request.add(Element("AirSync", "Collections")).add(
+        Element("AirSync", "Collection")
+    )
+    collection.add(Element("AirSync", "SyncKey", text=key))
+    collection.add(Element("AirSync", "CollectionId", text=fid))
+    collection.add(Element("AirSync", "GetChanges", text="0"))
+    options = collection.add(Element("AirSync", "Options"))
+    options.add(Element("AirSync", "FilterType", text=str(filter_type)))
+    options.add(Element("AirSyncBase", "BodyPreference")).add(
+        Element("AirSyncBase", "Type", text="1")
+    )
+    response = await eas_client.send("Sync", request)
+    if response is None:
+        return None
+    collections_out = response.find("Collections")
+    return collections_out.find("Collection") if collections_out is not None else None
+
+
+# --------------------------------------------------------------------------- #
+# cursor codec
+# --------------------------------------------------------------------------- #
+
+
+def test_cursor_round_trips_day_floored_and_subsecond() -> None:
+    midnight = datetime(2026, 6, 8, 0, 0, 0, tzinfo=UTC)
+    assert sync_module._format_cursor(midnight) == "20260608T000000Z"
+    assert sync_module._parse_cursor("20260608T000000Z") == midnight
+    # A paged item timestamp keeps its microseconds so backfill never rounds a
+    # straggler out of range.
+    precise = datetime(2026, 6, 8, 12, 34, 56, 789000, tzinfo=UTC)
+    assert sync_module._parse_cursor(sync_module._format_cursor(precise)) == precise
+    # Garbage and non-strings degrade to "absent" (the safe re-emit direction).
+    assert sync_module._parse_cursor("not-a-cursor") is None
+    assert sync_module._parse_cursor(None) is None
+    assert sync_module._parse_cursor(42) is None
+
+
+# --------------------------------------------------------------------------- #
+# exit direction — SoftDelete on shrink / roll
+# --------------------------------------------------------------------------- #
+
+
+async def test_shrink_pages_softdeletes_exactly_the_out_of_window_set(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """0 -> 3: applying FilterType 3 to an unbounded client SoftDeletes every
+    out-of-window item, paged over multiple WindowSize windows with the cursor
+    advancing between them, and then goes quiet."""
+    factory, client = eas
+    recent = _deliver(factory, "recent", days_old=1)
+    old10 = _deliver(factory, "old10", days_old=10)
+    old20 = _deliver(factory, "old20", days_old=20)
+    old30 = _deliver(factory, "old30", days_old=30)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    # Unbounded from-scratch sync (FilterType 0): the client holds all four.
+    key = await _prime_and_load(eas_client, fid)
+    assert _cached_options(factory, fid).get("window_start") is None
+
+    # Shrink to FilterType 3 with a WindowSize of 2: the three olds age out.
+    page1 = await eas_client.sync(fid, key, filter_type=3, body_type=1, window_size=2)
+    # oldest-first: old30, old20 fill the first window.
+    assert _soft_deleted(page1) == {old30, old20}
+    assert _has_more(page1)
+    # An engine-produced ack always carries a Commands child.
+    assert _commands(page1) is not None
+    key2 = _text(page1, "SyncKey")
+
+    page2 = await eas_client.sync(fid, key2, filter_type=3, body_type=1, window_size=2)
+    assert old10 in _soft_deleted(page2)
+    assert not _has_more(page2)
+    key3 = _text(page2, "SyncKey")
+
+    # Union covers exactly the out-of-window set; the recent item is never aged.
+    assert _soft_deleted(page1) | _soft_deleted(page2) == {old10, old20, old30}
+    assert recent not in (_soft_deleted(page1) | _soft_deleted(page2))
+    # Cursor settled at the cutoff; the next poll is quiet.
+    settled = _cached_options(factory, fid)
+    assert settled.get("window_start") == "20260608T000000Z"
+    assert await eas_client.sync_poll(fid, key3, filter_type=3, body_type=1) is None
+
+
+async def test_daily_roll_softdeletes_crossers_once_then_quiet(eas: Fixture, clock: _Clock) -> None:
+    """A day's advance SoftDeletes yesterday's boundary crossers exactly once,
+    then the collection goes quiet."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    # Received on 2026-06-08 (7 days before NOW): in-window today, out tomorrow.
+    crosser = _deliver(factory, "crosser", days_old=7)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    assert _cached_options(factory, fid).get("window_start") == "20260608T000000Z"
+
+    # Roll the clock forward one day: the cutoff advances to 2026-06-09.
+    clock.now = NOW + timedelta(days=1)
+    rolled = await eas_client.sync(fid, key, filter_type=3, body_type=1)
+    assert _soft_deleted(rolled) == {crosser}
+    assert _cached_options(factory, fid).get("window_start") == "20260609T000000Z"
+    key2 = _text(rolled, "SyncKey")
+
+    # Same day again: boundary == cutoff, nothing to age -> quiet.
+    assert await eas_client.sync_poll(fid, key2, filter_type=3, body_type=1) is None
+
+
+async def test_changed_out_of_window_item_softdeleted_not_changed(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """An in-window item edited and then aged out by a shrink reaches the client
+    as a SoftDelete, never a Change (the delta filter hides the Change, the exit
+    set emits the drop)."""
+    factory, client = eas
+    _deliver(factory, "fresh", days_old=0.5)
+    target = _deliver(factory, "target", days_old=4)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+
+    # Edit target (change_number bumps) and shrink so it falls out of the window.
+    _touch(factory, "target")
+    shrunk = await eas_client.sync(fid, key, filter_type=1, body_type=1)
+    assert target in _soft_deleted(shrunk)
+    assert target not in _changed_ids(shrunk)
+
+
+# --------------------------------------------------------------------------- #
+# backfill direction — re-Add on widen / filter-off
+# --------------------------------------------------------------------------- #
+
+
+async def test_widen_readds_newest_first_and_clears_cursors(eas: Fixture, clock: _Clock) -> None:
+    """3 -> 0: turning the filter off re-Adds the older mail newest-first and
+    clears both window cursors once drained."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=2)
+    mid = _deliver(factory, "mid", days_old=10)
+    old = _deliver(factory, "old", days_old=20)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    # From-scratch at FilterType 3: the client holds only "recent".
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    assert _cached_options(factory, fid).get("window_start") == "20260608T000000Z"
+
+    widened = await eas_client.sync(fid, key, filter_type=0, body_type=1)
+    # Newest-first: mid (10 days) precedes old (20 days).
+    assert _added_ids(widened) == [mid, old]
+    cleared = _cached_options(factory, fid)
+    assert "window_start" not in cleared
+    assert "prev_window_start" not in cleared
+    # Fully drained + filter off -> the next poll is quiet.
+    key2 = _text(widened, "SyncKey")
+    assert await eas_client.sync_poll(fid, key2, filter_type=0, body_type=1) is None
+
+
+async def test_dedup_upgrade_changed_while_hidden_emits_single_add(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """Widen + an item edited while hidden -> a single full Add (the delta Change
+    is upgraded), never a bare Change and never a duplicate backfill copy."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=2)
+    hidden = _deliver(factory, "hidden", days_old=10)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+
+    # Edit the hidden (out-of-window) item, then widen so it re-enters.
+    _touch(factory, "hidden")
+    widened = await eas_client.sync(fid, key, filter_type=5, body_type=1)
+    assert _added_ids(widened).count(hidden) == 1  # exactly once, as an Add
+    assert hidden not in _changed_ids(widened)
+    assert _add_has_application_data(widened, hidden)  # a full Add, not a stub
+
+
+# --------------------------------------------------------------------------- #
+# replay + stale-key safety
+# --------------------------------------------------------------------------- #
+
+
+async def test_replay_previous_synckey_reemits_identical_synthetics(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """Replaying the previous SyncKey recomputes against prev_window_start and
+    re-emits the identical SoftDelete set (a lost ack is safe to retransmit)."""
+    factory, client = eas
+    _deliver(factory, "fresh", days_old=0.5)
+    a = _deliver(factory, "a", days_old=2)
+    b = _deliver(factory, "b", days_old=4)
+    c = _deliver(factory, "c", days_old=6)
+    _deliver(factory, "old", days_old=20)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    # Settle bounded at FilterType 3 (window_start = 2026-06-08).
+    key1 = await _prime_and_load(eas_client, fid, filter_type=3)
+
+    # Shrink to FilterType 1: a/b/c cross out. key1 becomes prev_sync_key.
+    shrunk = await eas_client.sync(fid, key1, filter_type=1, body_type=1)
+    assert _soft_deleted(shrunk) == {a, b, c}
+
+    # Replay key1 (== prev_sync_key): identical set re-emitted (prev_window_start
+    # resolves the boundary to the settled 2026-06-08 cutoff).
+    replay = await eas_client.sync(fid, key1, filter_type=1, body_type=1)
+    assert _soft_deleted(replay) == {a, b, c}
+
+
+async def test_stale_wellformed_key_reemits_full_exit_set(eas: Fixture, clock: _Clock) -> None:
+    """A well-formed key matching NEITHER minted generation is treated as
+    boundary-absent: the FULL out-of-window set is re-SoftDeleted (never skipped),
+    the safe fallback for a backup-restored device."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    old1 = _deliver(factory, "old1", days_old=10)
+    old2 = _deliver(factory, "old2", days_old=20)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+
+    # Forge a same-epoch, same-watermark key with a foreign nonce.
+    epoch, watermark, _nonce = key.split(".")
+    stale = f"{epoch}.{watermark}.deadbeef"
+    result = await eas_client.sync(fid, stale, filter_type=3, body_type=1)
+    assert _soft_deleted(result) == {old1, old2}
+
+
+# --------------------------------------------------------------------------- #
+# quiet-poll interaction
+# --------------------------------------------------------------------------- #
+
+
+async def test_midstream_filter_all_in_window_quiet_writes_cursor(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """Caching a filter mid-stream on an all-in-window folder stays quiet (no
+    Commands-less Collection ack) yet still records the boundary; a later shrink
+    that does have work produces an ack carrying a Commands child."""
+    factory, client = eas
+    _deliver(factory, "fresh", days_old=0.5)
+    midweek = _deliver(factory, "midweek", days_old=4)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    # Unbounded from-scratch (FilterType 0): both items are held.
+    key = await _prime_and_load(eas_client, fid)
+
+    # Apply FilterType 3 mid-stream — both items are in-window, so nothing ages.
+    quiet = await eas_client.sync_poll(fid, key, filter_type=3, body_type=1)
+    assert quiet is None  # quiet: no Commands-less Collection block emitted
+    assert _cached_options(factory, fid).get("window_start") == "20260608T000000Z"
+
+    # A shrink that DOES have work: the ack carries a Commands child (SoftDelete).
+    acked = await eas_client.sync(fid, key, filter_type=1, body_type=1)
+    assert _soft_deleted(acked) == {midweek}
+    assert _commands(acked) is not None
+
+
+async def test_pending_aging_acks_but_no_filter_stays_quiet(eas: Fixture, clock: _Clock) -> None:
+    """A command-free poll with pending aging returns a full ack; the same poll
+    with no filter engaged returns the empty response."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    old = _deliver(factory, "old", days_old=20)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+
+    # No filter: a command-free poll with no changes is the empty response.
+    key = await _prime_and_load(eas_client, fid)
+    assert await eas_client.sync_poll(fid, key) is None
+
+    # Engage FilterType 3: the pending aging turns the next command-free poll
+    # into a full ack (SoftDelete of the out-of-window item).
+    acked = await eas_client.sync(fid, key, filter_type=3, body_type=1)
+    assert _soft_deleted(acked) == {old}
+
+
+# --------------------------------------------------------------------------- #
+# watermark-0 + GetChanges=0 skips
+# --------------------------------------------------------------------------- #
+
+
+async def test_watermark_zero_emits_no_softdeletes_and_initializes_cursor(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """The from-scratch (watermark-0) sync emits no SoftDeletes and initializes
+    the window cursor to the cutoff."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    _deliver(factory, "old", days_old=40)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+
+    key = _text(await eas_client.sync(fid, "0"), "SyncKey")
+    loaded = await eas_client.sync(fid, key, filter_type=3, body_type=1)
+    # In-window content only; never a SoftDelete at watermark 0.
+    assert _soft_deleted(loaded) == set()
+    assert _cached_options(factory, fid).get("window_start") == "20260608T000000Z"
+
+
+async def test_watermark_zero_quiet_from_scratch_still_initializes_cursor(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """A from-scratch sync whose in-window set is empty still initializes the
+    cursor while going quiet (all mail is out of the 1-day window)."""
+    factory, client = eas
+    _deliver(factory, "old", days_old=40)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+
+    key = _text(await eas_client.sync(fid, "0"), "SyncKey")
+    result = await eas_client.sync_poll(fid, key, filter_type=1, body_type=1)
+    assert result is None  # everything out of window -> quiet, no content
+    cutoff = filter_cutoff(1, NOW)
+    assert cutoff is not None
+    assert _cached_options(factory, fid).get("window_start") == cutoff.strftime("%Y%m%dT%H%M%SZ")
+
+
+async def test_get_changes_zero_suppresses_synthetics(eas: Fixture, clock: _Clock) -> None:
+    """GetChanges=0 suppresses the boundary synthetics: the client asked for none
+    of the server's changes, so no SoftDelete is emitted and the cursor is left
+    where it was."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    _deliver(factory, "old", days_old=20)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid)
+    before = _cached_options(factory, fid)
+
+    # Shrink to FilterType 3 but with GetChanges=0: no synthetics, cursor unmoved.
+    result = await _sync_get_changes_zero(eas_client, fid, key, filter_type=3)
+    assert _soft_deleted(result) == set()
+    assert _cached_options(factory, fid).get("window_start") == before.get("window_start")

@@ -1,0 +1,10 @@
+# Line endings. The repository holds LF everywhere (no tracked text file has a CR), and several
+# tests pin bytes: src/pyexchangeserver/web/static/VENDOR.md lists the sha256 of each vendored file, the TNEF/MIME
+# fixtures and the shell/systemd files are compared or executed as stored. A Windows checkout
+# (core.autocrlf=true on GitHub's runners) turned LF into CRLF and changed those bytes, so the
+# working tree is LF on every platform. `text=auto` keeps binary files (pdf, images) untouched.
+* text=auto eol=lf
+
+# The Microsoft interop suites run on Windows and have always seen the platform's own endings;
+# this file must not change what they get, so interop/ keeps the git default (core.autocrlf).
+interop/** !eol

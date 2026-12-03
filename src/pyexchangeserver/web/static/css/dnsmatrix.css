@@ -1,0 +1,40 @@
+/* The DNS matrix (web/core/components/dnsmatrix.py): one card per record. */
+
+.dns-summary { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.dns-waiting { color: var(--text-secondary); }
+.dns-provider {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--bg-selected);
+}
+.dns-records { display: flex; flex-direction: column; gap: var(--space-3); }
+.dns-record {
+  padding: var(--space-4);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+}
+.dns-record-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; }
+.dns-record h3 { font-size: var(--text-large); }
+.dns-why { color: var(--text-secondary); margin: var(--space-1) 0 var(--space-3); }
+.dns-verdict { font-size: var(--text-small); font-weight: 600; padding: 2px var(--space-2); border-radius: var(--radius-s); background: var(--bg-selected); }
+.dns-ok { color: #1a7f37; }
+.dns-propagating, .dns-warning { color: #9a6700; }
+.dns-wrong, .dns-missing, .dns-error { color: var(--danger); }
+.dns-unknown, .dns-info { color: var(--text-secondary); }
+.dns-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+.dns-field { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.dns-label { width: 3.5em; color: var(--text-secondary); font-size: var(--text-small); }
+.dns-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dns-mono { font-family: var(--font-mono); font-size: var(--text-small); }
+.dns-diagnoses, .dns-cells { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.dns-cells { font-size: var(--text-small); color: var(--text-secondary); }
+.dns-cell-value { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.dns-actions { margin-top: var(--space-4); }
+.button-small { padding: 2px var(--space-3); font-size: var(--text-small); }
+.dns-next { margin-top: var(--space-2); }
+
+/* A long value or diagnosis never widens the page (the first-run wizard on a phone scrolled sideways). */
+.dns-records > *, .dns-record { min-width: 0; }
+.dns-record, .dns-diagnoses li, .dns-cells li, .dns-provider, .dns-next, .dns-why { overflow-wrap: anywhere; }

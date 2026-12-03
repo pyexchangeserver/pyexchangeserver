@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSMSG suite deployment config. MS-OXWSMSG runs a
+     conservative 4-case first pass in interop-ews.yml (S01_TC05 Get/Delete
+     unsuccessful, S03_TC01 CopyMessage, S03_TC02 Copy unsuccessful, S04_TC02
+     Move unsuccessful — own-mailbox message CRUD + error paths, MSG_TESTS in
+     the workflow). The remaining cases stay out
+     (SendItem + cross-mailbox FindItem + the managed MS_OXWSMSGSUTControlAdapter,
+     plus the S01_TC01 MessageType-field round-trip we do not store).
+
+     The MS-OXWSMSG adapter reads Sender / SenderPassword (see
+     MS-OXWSMSGAdapter.Initialize) — the enabled cases connect only as Sender
+     (msoxwsmsg_user01); the message is composed To=Recipient1 but delivered to
+     the Sender's own Drafts, so Recipient1/Recipient2 need not exist for these
+     cases. Every case's TestInitialize still reads Recipient1/Recipient2/RoomName
+     as config strings, so they stay declared. Bare local parts: .NET sends
+     "pyexchange.test\msoxwsmsg_user01", folded to msoxwsmsg_user01@pyexchange.test.
+     Keep in sync with interop/boot_server.py TEST_USERS. RoomName maps to a plain
+     mailbox here (no resource-mailbox support); cases that need a real room
+     resource (S01_TC01 Bcc) stay blocked regardless. Password is CI-throwaway. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="Sender" value="msoxwsmsg_user01" />
+    <Property name="SenderPassword" value="Password01!" />
+    <Property name="Recipient1" value="msoxwsmsg_user02" />
+    <Property name="Recipient1Password" value="Password01!" />
+    <Property name="Recipient2" value="msoxwsmsg_user03" />
+    <Property name="Recipient2Password" value="Password01!" />
+    <Property name="RoomName" value="msoxwsmsg_room01" />
+    <Property name="Subject" value="TestMessage" />
+    <Property name="Reference" value="reference" />
+  </Properties>
+</TestSite>

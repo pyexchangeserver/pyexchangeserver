@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"
+xmlns:tns="http://schemas.microsoft.com/exchange/services/2006/messages"
+xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"
+xmlns:xs="http://www.w3.org/2001/XMLSchema"
+targetNamespace="http://schemas.microsoft.com/exchange/services/2006/messages"
+elementFormDefault="qualified" version="Exchange2016" id="messages">
+  <xs:include schemaLocation="MS-OXWSCDATA-messages.xsd"/>
+  <xs:import namespace="http://schemas.microsoft.com/exchange/services/2006/types"
+schemaLocation="MS-OXWOOF-types.xsd"/>
+  <xs:complexType name="GetUserOofSettingsRequest">
+    <xs:complexContent mixed="false">
+      <xs:extension base="m:BaseRequestType">
+        <xs:sequence>
+          <xs:element minOccurs="1" maxOccurs="1" ref="t:Mailbox"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="GetUserOofSettingsRequest" type="tns:GetUserOofSettingsRequest"/>
+  <xs:complexType name="GetUserOofSettingsResponse">
+    <xs:sequence>
+      <xs:element minOccurs="1" maxOccurs="1" name="ResponseMessage"
+type="m:ResponseMessageType"/>
+      <xs:element minOccurs="0" maxOccurs="1" ref="t:OofSettings"/>
+      <xs:element minOccurs="0" maxOccurs="1" name="AllowExternalOof"
+type="t:ExternalAudience"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="GetUserOofSettingsResponse" type="tns:GetUserOofSettingsResponse"/>
+  <xs:complexType name="SetUserOofSettingsRequest">
+    <xs:complexContent mixed="false">
+      <xs:extension base="m:BaseRequestType">
+        <xs:sequence>
+
+          <xs:element minOccurs="1" maxOccurs="1" ref="t:Mailbox"/>
+          <xs:element minOccurs="1" maxOccurs="1" ref="t:UserOofSettings"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="SetUserOofSettingsRequest" type="tns:SetUserOofSettingsRequest"/>
+  <xs:complexType name="SetUserOofSettingsResponse">
+    <xs:sequence>
+      <xs:element minOccurs="0" maxOccurs="1" name="ResponseMessage"
+type="m:ResponseMessageType"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="SetUserOofSettingsResponse" type="tns:SetUserOofSettingsResponse"/>
+</xs:schema>

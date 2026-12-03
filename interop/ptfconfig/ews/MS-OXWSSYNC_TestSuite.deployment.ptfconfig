@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSSYNC suite deployment config, staged into the SYNC
+     run dir (SYNC_RUN_DIR) so its ServiceUrl/SutVersion/user overrides win.
+
+     The suite is 100% EWS-protocol-driven — the "adapter: 7" SUT-control methods
+     (CleanupMailBox / IsItemExisting / FindAndDeleteItem / FindAndUpdateFolderName
+     / FindAndDeleteSubFolder / FindAndAcceptMeetingMessage / IsCalendarItemCanceled)
+     are managed C# over the same ExchangeServiceBinding SOAP proxy as the protocol
+     adapters, so they hit OUR server, not PowerShell/Exchange remoting. Every
+     case's TestSuiteBase.TestCleanup calls SUTControl.CleanupMailBox, which
+     enumerates inbox/sentitems/calendar/contacts/tasks/deleteditems AND
+     `searchfolders`. The store-level Search Folders root ("Finder") now resolves
+     that distinguished name to an empty folder, so FindFolder/FindItem return
+     Success (empty view) instead of the ErrorFolderNotFound that null-threw the C#
+     folders.Length dereference — cleanup runs, and with it the enabled happy paths:
+     S01_TC01-TC04 (folder create/rename/delete sync) and S02_TC05-TC08
+     (task/contact/post/calendar item sync).
+
+     User1 is the syncing mailbox (own-mailbox round trips); User2 exists only for
+     the meeting cases (S02_TC02-04, out — cross-user meeting request/accept/cancel
+     delivery we do not do). Bare local parts: .NET sends
+     "pyexchange.test\msoxwssync_user01", folded to msoxwssync_user01@pyexchange.test.
+     Keep in sync with interop/boot_server.py TEST_USERS. Password is CI-throwaway. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="User1Name" value="msoxwssync_user01" />
+    <Property name="User1Password" value="Password01!" />
+    <Property name="User2Name" value="msoxwssync_user02" />
+    <Property name="User2Password" value="Password01!" />
+    <Property name="MaxChanges" value="100" />
+    <Property name="MailboxCulture" value="en-US" />
+  </Properties>
+</TestSite>

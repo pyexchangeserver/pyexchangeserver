@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSFOLD suite deployment config for runs against our
+     server (see interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host/version decisions). Copied LAST when staging the run
+     directory, so it fully replaces the stock file of the same name.
+
+     The FOLD protocol adapter AND its bundled MS-OXWSCORE / MS-OXWSSRCH adapters
+     all read User1Name / User1Password as the acting identity (see
+     MS_OXWSFOLDAdapter.Initialize); TestSuiteBase reads User2Name / User2Password
+     for the folder-permission cases (only referenced, not authenticated, by the
+     enabled first-pass cases). Bare local part: .NET sends
+     "pyexchange.test\msoxwsfold_user01", folded to
+     msoxwsfold_user01@pyexchange.test. Keep in sync with interop/boot_server.py
+     TEST_USERS. Password is CI-throwaway. ManagedFolderName1/2 are kept at their
+     stock values (only the managed-folder cases read them; none are enabled). -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="User1Name" value="msoxwsfold_user01" />
+    <Property name="User1Password" value="Password01!" />
+    <Property name="User2Name" value="msoxwsfold_user02" />
+    <Property name="User2Password" value="Password01!" />
+    <Property name="ManagedFolderName1" value="MSOXWSFOLD_ManagedFolder1" />
+    <Property name="ManagedFolderName2" value="MSOXWSFOLD_ManagedFolder2" />
+    <Property name="MailboxCulture" value="en-US" />
+  </Properties>
+</TestSite>

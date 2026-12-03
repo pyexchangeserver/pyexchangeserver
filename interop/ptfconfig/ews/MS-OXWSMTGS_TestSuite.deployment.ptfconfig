@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSMTGS suite deployment config, staged into the MTGS
+     run dir (MTGS_RUN_DIR) LAST so it fully replaces the stock file of the same
+     name (see interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host/version decisions). Because it REPLACES the stock
+     deployment ptfconfig, it must carry the full property set TestSuiteBase.
+     TestInitialize reads (every GetConfigurationPropertyValue there throws if its
+     property is absent) — hence the client-section knobs below are kept verbatim
+     from the stock file; only the SUT-section user/room names change.
+
+     MS-OXWSMTGS runs a conservative 3-case first pass in interop-ews.yml (the
+     MTGS_TESTS gate): S03_TC01 CopySingleCalendar, S04_TC01 MoveSingleCalendar,
+     S05_TC01 GetMultipleCalendarItems — the personal-appointment (no-attendee,
+     SendToNone) cases that ride only the CORE-proven Create/Copy/Move/Get/Delete
+     calendar paths + FindItem + the calendar UID round-trip. NO server change.
+     The meeting-delivery / room-resource (auto-accept) / recurrence / permission
+     / reminder / rich-field cases stay out.
+
+     The MTGS adapter authenticates as OrganizerName / OrganizerPassword (see
+     MS_OXWSMTGSAdapter.Initialize); TestSuiteBase.SwitchMTGSUser/SwitchSRCHUser
+     re-auth the same ExchangeServiceBinding to the Attendee/Delegate for the
+     cross-user cases (none enabled in this pass). Bare local parts:
+     Common.InitializeServiceBinding builds NetworkCredential(name, password,
+     Domain), so .NET sends "pyexchange.test\msoxwsmtgs_user01" as the HTTP Basic
+     username, which the server folds back to msoxwsmtgs_user01@pyexchange.test —
+     the primary address interop/boot_server.py provisions. The enabled 3 cases
+     act only as Organizer; Attendee/Delegate are provisioned so the follow-up
+     meeting cases are infra-ready. RoomName maps to a plain name here (no
+     resource-mailbox / auto-accept support) — cases that need a real room resource
+     stay blocked regardless, so MSOXWSMTGS_Room01 is NOT provisioned. Passwords
+     are CI-throwaway. Keep the local parts in sync with interop/boot_server.py
+     TEST_USERS. WaitTime/RetryCount come from the common config. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+
+    <!-- SUT section: the provisioned MTGS mailboxes. -->
+    <Property name="OrganizerName" value="msoxwsmtgs_user01" />
+    <Property name="OrganizerPassword" value="Password01!" />
+    <Property name="AttendeeName" value="msoxwsmtgs_user02" />
+    <Property name="AttendeePassword" value="Password01!" />
+    <Property name="RoomName" value="msoxwsmtgs_room01" />
+    <Property name="DelegateName" value="msoxwsmtgs_user03" />
+    <Property name="DelegatePassword" value="Password01!" />
+
+    <!-- Test suite client section: not associated with SUT settings; stock
+         values retained so TestInitialize resolves every property. -->
+    <Property name="Location" value="meeting room 1" />
+    <Property name="MeetingSubject" value="Meeting subject" />
+    <Property name="MeetingWorkspaceUrl" value="Meeting Workspace Url" />
+    <Property name="NetShowUrl" value="https://join.microsoft.com/meet/xxx/55V9YMGC" />
+    <Property name="PatternInterval" value="1" />
+    <Property name="NumberOfOccurrences" value="4" />
+    <Property name="InstanceIndex" value="2" />
+    <Property name="TimeInterval" value="1" />
+    <Property name="SubjectUpdate" value="subject update" />
+    <Property name="LocationUpdate" value="meeting room 2" />
+  </Properties>
+</TestSite>

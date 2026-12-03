@@ -1,0 +1,32 @@
+/* Two-step sign-in: the setup page, the recovery codes and the small link under the code form. */
+
+.signin-back { align-self: center; color: var(--text-secondary); }
+
+.two-step-qr {
+  display: inline-block;
+  padding: var(--space-3);
+  border-radius: var(--radius-m);
+  background: #fff;
+  line-height: 0;
+}
+.two-step-qr svg { width: 200px; height: 200px; }
+.two-step-secret {
+  font-family: var(--font-mono);
+  font-size: var(--text-large);
+  word-spacing: 0.4em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.two-step-form { display: flex; flex-direction: column; gap: var(--space-3); max-width: 360px; margin: var(--space-4) 0; }
+.recovery-codes {
+  columns: 2;
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  list-style: none;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-m);
+  background: var(--bg-sidebar);
+  font-family: var(--font-mono);
+  font-size: var(--text-large);
+}
+.recovery-codes li { padding: var(--space-1) 0; user-select: all; }

@@ -1,0 +1,111 @@
+/* Notes: styles of the Notes pages only (loaded by no other page).
+   Shared look lives in tokens.css and shell.css.
+   Measured on iCloud.com. The accent (--accent) is
+   Notes' gold: folder icons, toolbar icons, "New Folder". */
+
+/* ---- panes: the list pane scrolls inside --------------------------------------------------- */
+
+body.app-notes .pane-list { display: flex; flex-direction: column; overflow: hidden; }
+body.app-notes .pane-detail { display: flex; flex-direction: column; overflow: hidden; }
+.notes-list-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.notes-live { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.notes-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--space-2) 0 var(--space-5); }
+.note-list { list-style: none; margin: 0; padding: 0; }
+
+/* ---- the folders sidebar -------------------------------------------------------------------- */
+
+.notes-sidebar .sidebar-list { list-style: none; margin: 0; padding: 0; }
+.sidebar-row { display: flex; align-items: center; }
+.sidebar-row .sidebar-item { flex: 1; min-width: 0; margin-right: 0; }
+.row-menu { opacity: 0; margin-right: var(--space-2); }
+.sidebar-row:hover .row-menu, .row-menu[open], .row-menu:focus-within { opacity: 1; }
+.row-menu .menu-list { left: auto; right: 0; }
+.new-folder {
+  display: flex; align-items: center; gap: var(--space-2); margin: var(--space-4) var(--space-3);
+  padding: 0; border: 0; background: transparent; color: var(--accent);
+  font-size: var(--text-row); font-weight: 600; cursor: pointer;
+}
+.new-folder .icon { width: 20px; height: 20px; }
+
+/* ---- the note list: title, date + snippet, folder; the open note is a grey fill ------------ */
+
+.note-row { padding: var(--space-2) var(--space-3); min-height: 83px; }
+.note-row[aria-current="true"] { background: var(--bg-selected); color: inherit; }
+.note-title {
+  font-size: var(--text-large); font-weight: 600; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.note-line { display: flex; gap: var(--space-2); font-size: var(--text-row); color: var(--text-secondary); white-space: nowrap; }
+.note-date { flex: none; color: var(--text); opacity: 0.78; }
+.note-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.note-folder {
+  display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-row);
+  color: var(--text-tertiary);
+}
+.note-folder .icon { color: var(--accent); }
+
+/* ---- the editor ------------------------------------------------------------------------------ */
+
+.note-live { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.note-form, .no-note { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0; }
+.note-toolbar {
+  display: flex; align-items: center; justify-content: space-between; height: 48px; flex: none;
+  padding: 0 var(--space-3); border-bottom: 1px solid var(--separator); color: var(--accent);
+}
+.tool-group { display: flex; align-items: center; gap: var(--space-2); }
+.compose-form { margin: 0; }
+.tool-button, .tool-menu > .menu-button {
+  display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0;
+  border-radius: var(--radius-s); background: transparent; color: var(--accent); cursor: pointer;
+}
+.tool-button:hover, .tool-menu > .menu-button:hover { background: var(--bg-hover); }
+.tool-button[disabled] { opacity: 0.35; cursor: default; }
+.tool-button[disabled]:hover { background: transparent; }
+.tool-button .icon, .tool-menu .menu-button .icon { width: 20px; height: 20px; }
+.note-toolbar .tool-menu > .menu-button .icon { color: var(--accent); }
+.tool-menu .menu-list { left: 50%; transform: translateX(-50%); }
+
+.format-row { display: flex; gap: var(--space-1); padding: var(--space-1); list-style: none; }
+.format-button {
+  flex: 1; min-height: 34px; border: 0; border-radius: var(--radius-s); background: var(--bg-track);
+  font-size: var(--text-large); color: var(--text); cursor: pointer;
+}
+.format-button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.format-bold { font-weight: 700; }
+.format-italic { font-style: italic; }
+.format-underline { text-decoration: underline; }
+.format-strikethrough { text-decoration: line-through; }
+.menu-item[data-block="h1"] span { font-size: 22px; font-weight: 700; }
+.menu-item[data-block="h2"] span { font-size: 19px; font-weight: 700; }
+.menu-item[data-block="h3"] span { font-size: 17px; font-weight: 600; }
+.menu-item[data-block="pre"] span { font-family: var(--font-mono); font-size: 14px; }
+.menu-item[data-block][aria-current="true"]::after,
+.menu-item[data-list][aria-current="true"]::after,
+.menu-item[data-move-fid][aria-current="page"]::after { content: "\2713"; margin-left: auto; color: var(--accent); }
+.menu-item[data-block] { padding-left: var(--space-3); }
+
+.note-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-6) var(--space-6); }
+.note-stamp { text-align: center; font-size: var(--text-small); color: var(--text-tertiary); margin-bottom: var(--space-4); }
+.note-editor {
+  min-height: 60%; max-width: 720px; margin: 0 auto; outline: none;
+  font-size: var(--text-large); line-height: 1.5; overflow-wrap: anywhere;
+}
+/* the first line is the title, whatever style it has (the Mac and iCloud do the same) */
+.note-editor > :first-child { font-family: var(--font-display); font-size: 28px; font-weight: 600; line-height: 1.25; }
+.note-editor > * { margin: 0 0 var(--space-2); }
+.note-editor h1 { font-family: var(--font-display); font-size: 28px; font-weight: 600; }
+.note-editor h2 { font-size: 22px; font-weight: 600; }
+.note-editor h3 { font-size: 19px; font-weight: 600; }
+.note-editor pre { font-family: var(--font-mono); font-size: 15px; white-space: pre-wrap; }
+.note-editor ul, .note-editor ol { padding-left: 1.6em; }
+.note-editor ul.dashed { list-style: none; }
+.note-editor ul.dashed > li::before { content: "\2013"; display: inline-block; width: 1.2em; margin-left: -1.2em; }
+.note-editor a { color: var(--accent-blue); text-decoration: underline; }
+.note-editor code { font-family: var(--font-mono); }
+.note-status { flex: none; height: 24px; padding: 0 var(--space-4); font-size: var(--text-small); color: var(--text-tertiary); text-align: right; }
+.note-nojs { color: var(--text-secondary); }
+.prompt-card .edit-input {
+  width: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--separator);
+  border-radius: var(--radius-s); background: var(--bg-raised); font-size: var(--text-row);
+}
+.form-error { color: var(--danger); font-size: var(--text-size); }

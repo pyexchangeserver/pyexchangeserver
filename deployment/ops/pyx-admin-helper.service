@@ -1,0 +1,44 @@
+[Unit]
+Description=pyx-admin-helper (root helper of the admin panel: safe restart, rspamd, monitor, backups, journal)
+Requires=pyx-admin-helper.socket
+After=pyx-admin-helper.socket
+
+[Service]
+Type=simple
+User=root
+# Started by the socket (fd 3); it exits after two idle minutes and the socket starts it again.
+ExecStart=/usr/bin/python3 /usr/local/lib/pyx-ops/pyx_admin_helper.py --idle-timeout 120
+# This root process runs nothing from a tree the (sandboxed) server can write. Its binaries
+# are absolute paths (systemctl, docker, journalctl, bash), the PATH below holds system directories
+# only (never the checkout's .venv/bin), rspamd's script is the copy install.sh made under
+# /usr/local/lib/pyx-ops/rspamd, and `settings-revert` is done inside the helper with the standard
+# library on the database named in /etc/pyexchangeserver/pyexchange.env (read by the helper itself;
+# no EnvironmentFile, so nothing in that file can set the helper's own PYX_HELPER_* switches).
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/var/lib/pyx-admin-helper
+# Hardened as far as its verbs allow. It must stay root: it runs systemctl and docker and writes
+# root-only files. What it writes: its own state, the backup/alert/rspamd settings under
+# /etc/pyexchangeserver, rspamd's config, unit symlinks (systemctl enable/disable), and, for
+# settings-revert, the server's database (the state directory is listed for that file only: the
+# helper executes nothing there). Nothing else.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pyx-admin-helper /etc/pyexchangeserver /etc/rspamd-docker /etc/systemd/system /var/lib/pyexchange
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+# A restart of the server must never be cut short by a stop of this unit mid-way: stop only after it.
+TimeoutStopSec=330
+MemoryMax=256M

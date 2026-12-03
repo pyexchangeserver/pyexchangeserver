@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Override of the MS-OXWSCONT suite deployment config for runs against our
+     server (see interop/ptfconfig/ews/ExchangeCommonConfiguration.deployment.ptfconfig
+     for the transport/host/version decisions).
+
+     The MS-OXWSCONT adapter reads ContactUserName / ContactUserPassword (NOT
+     UserName) — see MS-OXWSCONTAdapter.Initialize. Bare local part: .NET sends
+     "pyexchange.test\msoxwscont_user01", folded to
+     msoxwscont_user01@pyexchange.test. Keep in sync with interop/boot_server.py
+     TEST_USERS. Password is CI-throwaway. -->
+<TestSite xmlns="http://schemas.microsoft.com/windows/ProtocolsTest/2007/07/TestConfig"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Properties>
+    <Property name="CommonConfigurationFileName" value="ExchangeCommonConfiguration.deployment.ptfconfig" />
+    <Property name="ContactUserName" value="msoxwscont_user01" />
+    <Property name="ContactUserPassword" value="Password01!" />
+  </Properties>
+</TestSite>

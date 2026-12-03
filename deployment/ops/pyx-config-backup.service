@@ -1,0 +1,22 @@
+[Unit]
+Description=pyexchangeserver nightly config/secrets bundle to the encrypted bucket
+Documentation=https://github.com/pyexchangeserver/pyexchangeserver https://github.com/pyexchangeserver/pyexchangeserver/blob/main/docs/operations.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/usr/local/lib/pyx-ops
+ExecStart=/usr/local/lib/pyx-ops/venv/bin/python -m pyxops.config_backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=600
+# The sandbox baseline litestream.service already runs under. The job only READS /etc
+# (the bundle's sources, which ProtectSystem=full keeps readable while it makes /usr, /boot and /etc
+# read-only). It builds the bundle and receives the Redis dump (docker cp) in temporary directories,
+# which are now the unit's private /tmp, and records its outcome in /var/lib/pyx-monitor. It runs
+# no setuid helper, so NoNewPrivileges changes nothing for it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
