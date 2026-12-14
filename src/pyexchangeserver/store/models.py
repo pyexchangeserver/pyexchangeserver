@@ -1167,6 +1167,20 @@ class WebPref(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
 
+class TrustedForwarder(Base):
+    """An external address a user forwards their own mail from (``smtp.forwarders``): mail whose
+    envelope sender is this address and whose provider vouched for its DMARC pass goes to this
+    user's Inbox instead of Junk. ``address`` is :func:`~pyexchangeserver.mailaddr.fold_address`."""
+
+    __tablename__ = "trusted_forwarder"
+    __table_args__ = (UniqueConstraint("user_id", "address", name="uq_trusted_forwarder"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), index=True)
+    address: Mapped[str] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
+
+
 class WebTotp(Base):
     """A user's two-step sign-in (TOTP) for the web UI; EAS and EWS never use it.
 

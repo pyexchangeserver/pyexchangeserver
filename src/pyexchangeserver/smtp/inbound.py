@@ -67,7 +67,7 @@ from ..content.mime import parse_header_block, straighten_headers_off_the_loop
 from ..content.reading import MessageReading
 from ..delivery import prepare_delivery, store_delivery
 from ..eas.notify import Key, NotificationBus
-from ..mailaddr import canonical_address
+from ..mailaddr import canonical_address, domain_a_label, split_address
 from ..rspamd import RspamdClient, SpamVerdict, forward_confirmed_rdns, stamp_spam_headers
 from ..slotsteps import Steps, need_slot, run_blocking, run_steps
 from ..store import (
@@ -79,6 +79,7 @@ from ..store import (
     user_by_address,
 )
 from ..store.blobstore import Mime
+from ..store.forwarders import list_forwarders
 from ..store.service import folder_by_role
 from .auth import (
     Handoff,
@@ -91,6 +92,7 @@ from .auth import (
 from .diagnostics import SessionExceptionLogging
 from .diskguard import DiskGuard
 from .duplicates import Fingerprint, already_delivered
+from .forwarders import envelope_matches, provider_of, provider_table, provider_vouches
 from .greylist import DEFAULT_MIN_WAIT, Greylister
 from .helo import FORGED_HELO_REPLY, HeloGuard, local_address
 from .instream import PieceDKIM, dkim_view
@@ -1960,8 +1962,25 @@ def _deadline_bound_dnsfunc(fn: _DkimDnsFunc, deadline: float) -> _DkimDnsFunc:
     return wrapped
 
 
+@dataclass(frozen=True, slots=True)
+class InboundVerdict:
+    """What :func:`authenticate_inbound_verdict` decided: the ``disposition``, and what a trusted
+    forwarder (:mod:`~pyexchangeserver.smtp.forwarders`) needs to move a message out of Junk.
+
+    ``dmarc_failed_from`` is the From domain when the message is in Junk for ONE reason: DMARC said
+    ``fail`` for a single readable From domain and the ARC override did not clear it (None for
+    any other reason: a temperror or permerror, a structural fault, several domains, a spent time
+    budget, an exception, or a disposition that is not Junk). ``spf_result`` and ``spf_domain`` are
+    the SPF check's, whose domain is the envelope sender's when there is one."""
+
+    disposition: SpecialFolder
+    dmarc_failed_from: str | None = None
+    spf_result: str = "none"
+    spf_domain: str = ""
+
+
 @overload
-def authenticate_inbound(
+def authenticate_inbound_verdict(
     content: bytes,
     *,
     peer_ip: str | None,
@@ -1976,11 +1995,11 @@ def authenticate_inbound(
     now: datetime | None = None,
     received: bytes | SplitMessage | None = None,
     reading: MessageReading | None = None,
-) -> tuple[bytes, SpecialFolder]: ...
+) -> tuple[bytes, InboundVerdict]: ...
 
 
 @overload
-def authenticate_inbound(
+def authenticate_inbound_verdict(
     content: SplitMessage,
     *,
     peer_ip: str | None,
@@ -1995,10 +2014,10 @@ def authenticate_inbound(
     now: datetime | None = None,
     received: bytes | SplitMessage | None = None,
     reading: MessageReading | None = None,
-) -> tuple[SplitMessage, SpecialFolder]: ...
+) -> tuple[SplitMessage, InboundVerdict]: ...
 
 
-def authenticate_inbound(
+def authenticate_inbound_verdict(
     content: bytes | SplitMessage,
     *,
     peer_ip: str | None,
@@ -2013,9 +2032,10 @@ def authenticate_inbound(
     now: datetime | None = None,
     received: bytes | SplitMessage | None = None,
     reading: MessageReading | None = None,
-) -> tuple[bytes | SplitMessage, SpecialFolder]:
-    """SPF → DKIM → DMARC → ARC orchestrator (owner-locked order); the single
-    entrypoint that is wired into ``_deliver``.
+) -> tuple[bytes | SplitMessage, InboundVerdict]:
+    """SPF → DKIM → DMARC → ARC orchestrator (owner-locked order): the body of
+    :func:`authenticate_inbound`, which answers with the disposition alone; ``_deliver`` calls this
+    one for the detail a trusted forwarder needs (:class:`InboundVerdict`).
 
     Runs :func:`check_spf`, :func:`check_dkim`, then :func:`_author_domains` +
     :func:`evaluate_dmarc`, then :func:`check_arc`; stamps all four
@@ -2126,6 +2146,10 @@ def authenticate_inbound(
     from_fault: str | None = None
     # Whether the readers name more than one domain of it (a sealer's pass is no verdict on those).
     from_several = False
+    # The one From domain DMARC failed, set only where the verdict is a clean ``fail``; see
+    # :class:`InboundVerdict`. Never set on an exception path or once the budget is spent.
+    failed_domain: str | None = None
+    spf_result, spf_domain = "none", ""
 
     try:
         spf_result, spf_domain, spf_method = check_spf(
@@ -2201,6 +2225,8 @@ def authenticate_inbound(
                 dkim_pass_domains=dkim_pass_domains,
                 dkim_temperror_domains=dkim_temperror_domains,
             )
+            if _dmarc_result == "fail" and from_fault is None and len(author.domains) == 1:
+                failed_domain = from_domain
             if from_fault is not None:
                 # (the reason, and who sent it: never a byte of the header)
                 log.info(
@@ -2212,6 +2238,7 @@ def authenticate_inbound(
 
         if time.monotonic() >= deadline:
             arc_method = "arc=temperror"
+            failed_domain = None
         else:
             cv_result, seal_domain, original_dmarc_pass, arc_method = check_arc(
                 signed, dnsfunc=bounded_arc_dnsfunc
@@ -2229,18 +2256,132 @@ def authenticate_inbound(
             # domain that is no domain name, too many domains, a Sender and no From domain -- or
             # a verdict on one domain of several)
 
-        return (stamped([spf_method, dkim_method, dmarc_method, arc_method]), disposition)
+        verdict = InboundVerdict(
+            disposition,
+            failed_domain if disposition == SpecialFolder.JUNK else None,
+            spf_result,
+            spf_domain,
+        )
+        return (stamped([spf_method, dkim_method, dmarc_method, arc_method]), verdict)
     except Exception:  # noqa: BLE001 - a stamping/auth bug must never drop mail
         # (`disposition` is what has been decided so far: JUNK if `evaluate_dmarc` never answered,
         # its answer -- and ARC's raise of it -- if it did. An error changes none of it.)
         try:
-            return (stamped(["dmarc=temperror"]), disposition)
+            return (stamped(["dmarc=temperror"]), InboundVerdict(disposition))
         except Exception:  # noqa: BLE001 - stamping itself must not block delivery
             # (an edit that fails leaves the message as it was)
             return (
                 content if isinstance(content, SplitMessage) else message.compose(),
-                disposition,
+                InboundVerdict(disposition),
             )
+
+
+@overload
+def authenticate_inbound(
+    content: bytes,
+    *,
+    peer_ip: str | None,
+    helo: str | None,
+    mail_from: str | None,
+    authserv_id: str,
+    spf_resolver: _SpfResolver | None = None,
+    dkim_dnsfunc: _DkimDnsFunc | None = None,
+    dmarc_resolver: _DmarcResolver | None = None,
+    arc_dnsfunc: _ArcDnsFunc | None = None,
+    arc_trusted_sealers: frozenset[str] = frozenset(),
+    now: datetime | None = None,
+    received: bytes | SplitMessage | None = None,
+    reading: MessageReading | None = None,
+) -> tuple[bytes, SpecialFolder]: ...
+
+
+@overload
+def authenticate_inbound(
+    content: SplitMessage,
+    *,
+    peer_ip: str | None,
+    helo: str | None,
+    mail_from: str | None,
+    authserv_id: str,
+    spf_resolver: _SpfResolver | None = None,
+    dkim_dnsfunc: _DkimDnsFunc | None = None,
+    dmarc_resolver: _DmarcResolver | None = None,
+    arc_dnsfunc: _ArcDnsFunc | None = None,
+    arc_trusted_sealers: frozenset[str] = frozenset(),
+    now: datetime | None = None,
+    received: bytes | SplitMessage | None = None,
+    reading: MessageReading | None = None,
+) -> tuple[SplitMessage, SpecialFolder]: ...
+
+
+def authenticate_inbound(
+    content: bytes | SplitMessage,
+    *,
+    peer_ip: str | None,
+    helo: str | None,
+    mail_from: str | None,
+    authserv_id: str,
+    spf_resolver: _SpfResolver | None = None,
+    dkim_dnsfunc: _DkimDnsFunc | None = None,
+    dmarc_resolver: _DmarcResolver | None = None,
+    arc_dnsfunc: _ArcDnsFunc | None = None,
+    arc_trusted_sealers: frozenset[str] = frozenset(),
+    now: datetime | None = None,
+    received: bytes | SplitMessage | None = None,
+    reading: MessageReading | None = None,
+) -> tuple[bytes | SplitMessage, SpecialFolder]:
+    """``(stamped_content, disposition)``: :func:`authenticate_inbound_verdict` (its docstring says
+    what is checked and how it fails) without the detail of the verdict."""
+    stamped_content, verdict = authenticate_inbound_verdict(
+        content,
+        peer_ip=peer_ip,
+        helo=helo,
+        mail_from=mail_from,
+        authserv_id=authserv_id,
+        spf_resolver=spf_resolver,
+        dkim_dnsfunc=dkim_dnsfunc,
+        dmarc_resolver=dmarc_resolver,
+        arc_dnsfunc=arc_dnsfunc,
+        arc_trusted_sealers=arc_trusted_sealers,
+        now=now,
+        received=received,
+        reading=reading,
+    )
+    return stamped_content, verdict.disposition
+
+
+def forwarder_evidence(
+    config: Config, head: bytes, verdict: InboundVerdict, mail_from: str | None
+) -> tuple[str, str] | None:
+    """``(envelope domain, From domain)`` when the message could leave Junk for a user who lists
+    its envelope sender (:mod:`~pyexchangeserver.smtp.forwarders`), else None. Decided once per
+    message, from the bytes and the verdict, before any database work: the verdict is Junk for a
+    DMARC ``fail`` of one From domain and nothing else, SPF passed for the envelope sender's own
+    domain, and that domain's provider vouches for the DMARC pass (``head`` is the header block,
+    with our own stamp on it, which is never the provider's)."""
+    from_domain = verdict.dmarc_failed_from
+    if from_domain is None or verdict.disposition != SpecialFolder.JUNK or not mail_from:
+        return None
+    if verdict.spf_result != "pass":
+        return None
+    envelope_domain = split_address(mail_from)[1]
+    try:
+        envelope_domain = domain_a_label(envelope_domain)
+    except ValueError:
+        return None
+    if not envelope_domain or verdict.spf_domain.lower().rstrip(".") != envelope_domain:
+        return None
+    provider = provider_of(envelope_domain, provider_table(config.forwarder_providers))
+    if provider is None or not provider_vouches(
+        head, provider, from_domain, organizational_domain(from_domain)
+    ):
+        return None
+    return envelope_domain, from_domain
+
+
+def envelope_listed(session: Session, user_id: int, mail_from: str | None) -> bool:
+    """Whether the user lists the address ``mail_from`` is, or is a ``+tag`` of."""
+    return any(envelope_matches(mail_from, a) for a in list_forwarders(session, user_id))
 
 
 #: The envelope attribute that carries the open probes a session's RCPTs named (address -> probe
@@ -2584,7 +2725,7 @@ class InboundHandler(SessionExceptionLogging):
         if self._config is not None and self._config.inbound_auth_enabled and local_recipients:
             # Once per message (not per recipient) — DNS stays inside this
             # existing to_thread frame, off the event loop.
-            _, disposition = authenticate_inbound(
+            _, verdict = authenticate_inbound_verdict(
                 message,
                 peer_ip=peer_ip,
                 helo=helo,
@@ -2595,8 +2736,11 @@ class InboundHandler(SessionExceptionLogging):
                 # (the sender the server stores and shows: the From DMARC judges must be its)
                 reading=reading,
             )
+            disposition = verdict.disposition
+            rescue = forwarder_evidence(self._config, message.head, verdict, mail_from)
         else:
             disposition = SpecialFolder.INBOX
+            rescue = None
         if as_received is not None:
             as_received.release()  # (nothing reads the message as it came after the signatures)
             as_received = None
@@ -2617,7 +2761,10 @@ class InboundHandler(SessionExceptionLogging):
         # the original DMARC pass says nothing about the content. rspamd `reject` never gets
         # here (`handle_DATA` refused the message). No verdict (filter off, or failed open)
         # leaves the disposition and the bytes untouched.
-        if spam is not None and spam.junk:
+        # (kept apart from the DMARC disposition, which a trusted forwarder may clear per
+        # recipient below, and rspamd's Junk never)
+        spam_junk = spam is not None and spam.junk
+        if spam_junk:
             disposition = SpecialFolder.JUNK
         if local_recipients:
             if spam is not None:
@@ -2693,16 +2840,32 @@ class InboundHandler(SessionExceptionLogging):
                 # deliveries (OOF auto-reply, delegate copies) into the same notify
                 # batch, so a waiting Ping/IDLE on those recipients fires at :68-70.
                 assert prepared is not None  # made above whenever there is a local recipient
+                folder_role = disposition
+                # Junk for DMARC alone, and this user lists the account it was forwarded from (the
+                # list is read only when the message has the evidence for it)
+                if (
+                    rescue is not None
+                    and not spam_junk
+                    and envelope_listed(session, user.id, mail_from)
+                ):
+                    folder_role = SpecialFolder.INBOX
+                    log.info(
+                        "trusted forwarder: mailbox=%s envelope-domain=%s from-domain=%s "
+                        "filed in the Inbox, not Junk",
+                        mailbox.id,
+                        rescue[0],
+                        rescue[1],
+                    )
                 store_delivery(
                     session,
                     mailbox,
                     prepared,
                     wake=keys,
-                    folder_role=disposition,
+                    folder_role=folder_role,
                     config=self._config,
                     external=True,  # the MX path: nothing authenticated the sender
                 )
-                wake_folder = folder_by_role(session, mailbox.id, disposition)
+                wake_folder = folder_by_role(session, mailbox.id, folder_role)
                 if wake_folder is not None:
                     keys.append((mailbox.id, wake_folder.fid))
             srs_delivered: set[str] = set()

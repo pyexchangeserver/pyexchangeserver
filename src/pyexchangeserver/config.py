@@ -23,6 +23,7 @@ from .content.headerguard import (
     DEFAULT_MAX_MIME_PARTS,
     HeaderLimits,
 )
+from .mailaddr import domain_a_label
 
 ENV_PREFIX = "PYEXCHANGE_"
 
@@ -257,6 +258,38 @@ def _parse_mailboxes(value: str) -> tuple[frozenset[str], tuple[str, ...]]:
     return frozenset(found), tuple(ignored)
 
 
+def _parse_forwarder_providers(
+    value: str,
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """``(pairs, ignored)`` for ``PYEXCHANGE_FORWARDER_PROVIDERS``: comma-separated
+    ``domain=authserv-id``. The domain is kept as its lower-case A-label, a domain given twice
+    keeps its last pair. An entry that is not that (no ``=``, an empty side, a domain that is no
+    domain, an authserv-id with white space or a ``;``) is dropped and named in ``ignored`` for a
+    startup warning: dropping one can only make the trusted set smaller."""
+    found: dict[str, str] = {}
+    ignored: list[str] = []
+    for part in value.split(","):
+        entry = part.strip()
+        if not entry:
+            continue
+        domain, eq, authserv_id = (piece.strip() for piece in entry.partition("="))
+        try:
+            domain = domain_a_label(domain)
+        except ValueError:
+            domain = ""
+        if (
+            not eq
+            or not domain
+            or "@" in domain
+            or not authserv_id
+            or any(c.isspace() or c in ';"()' for c in authserv_id)
+        ):
+            ignored.append(entry)
+            continue
+        found[domain] = authserv_id
+    return tuple(found.items()), tuple(ignored)
+
+
 def _parse_networks(value: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(networks, ignored)`` for a comma-separated list of IPs and/or CIDRs.
 
@@ -423,6 +456,11 @@ class Config:
     # override can structurally never fire — ARC verification still runs and
     # stamps `arc=` (when `inbound_auth_enabled`), but purely informationally.
     arc_trusted_sealers: frozenset[str] = frozenset()
+    # Trusted forwarders (`smtp.forwarders`): the (envelope domain, authserv-id) pairs of
+    # `PYEXCHANGE_FORWARDER_PROVIDERS`, added to the built-in Outlook.com and Gmail ones;
+    # `forwarder_providers_ignored` names the entries that were not usable, so startup can warn.
+    forwarder_providers: tuple[tuple[str, str], ...] = ()
+    forwarder_providers_ignored: tuple[str, ...] = ()
 
     # SRS (Sender Rewriting Scheme): rewrites the envelope sender
     # on a redirect-rule forward so the forwarded copy's bounce path leads
@@ -708,6 +746,9 @@ class Config:
         )
         raw_level = _env("LOG_LEVEL", d.log_level)
         log_level, level_ok = _parse_log_level(raw_level)
+        forwarder_providers, forwarder_providers_ignored = _parse_forwarder_providers(
+            _env("FORWARDER_PROVIDERS", "")
+        )
         bad: list[str] = []
         lim_on, ok = _parse_bool(_env("AUTH_LIMIT", ""), d.auth_limit_enabled)
         if not ok and _env("AUTH_LIMIT", ""):
@@ -883,6 +924,8 @@ class Config:
             arc_trusted_sealers=frozenset(
                 d.strip().lower() for d in _env("ARC_TRUSTED_SEALERS", "").split(",") if d.strip()
             ),
+            forwarder_providers=forwarder_providers,
+            forwarder_providers_ignored=forwarder_providers_ignored,
             srs_secret=_env("SRS_SECRET", "") or None,
             srs_domain=_env("SRS_DOMAIN", "") or None,
             rspamd_url=rspamd_url,

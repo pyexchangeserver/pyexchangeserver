@@ -59,6 +59,7 @@ from ..store.models import (
     NotificationSubscription,
     OofReplyLog,
     SyncHeld,
+    TrustedForwarder,
     WebPref,
     WebTotp,
 )
@@ -735,7 +736,7 @@ def _remove_rest(
     result.web_sessions = _count(
         session.execute(delete(WebSession).where(WebSession.user_id == uid))
     )
-    for model in (WebPending, WebPref, WebTotp, OofSettings, OofReplyLog):
+    for model in (WebPending, WebPref, WebTotp, OofSettings, OofReplyLog, TrustedForwarder):
         session.execute(delete(model).where(model.user_id == uid))
     result.aliases = _count(session.execute(delete(UserAddress).where(UserAddress.user_id == uid)))
     session.execute(delete(User).where(User.id == uid))

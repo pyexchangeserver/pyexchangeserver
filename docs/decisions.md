@@ -3,6 +3,46 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-8: trusted forwarders are a per-user list, and the provider must vouch for the DMARC pass
+
+Mail a user forwards here from an Outlook.com or Gmail account has its body rebuilt, so the original
+sender's DKIM fails, and for a sender with `p=reject` DMARC fails and the message goes to Junk. The ARC
+override cannot help (Outlook.com adds no seal of its own). The decision: each user lists, under
+Settings -> Forwarded mail, the accounts they forward their own mail from, and a message goes to that
+user's Inbox instead of Junk only when all of these hold, decided per recipient: it is in Junk for DMARC
+alone (`fail` for one readable From domain, still Junk after the ARC override; never a temperror,
+permerror, structural From fault, several From domains, spent time budget or an error); SPF passed for the
+envelope sender; the envelope sender is an address on that recipient's list (same domain; the local part
+equal, or equal followed by `+` and anything, which covers Gmail's `+caf_=` and Outlook.com's `+SRS=`); and
+the envelope domain's provider (`mx.microsoft.com`, `mx.google.com`, or an operator pair from
+`PYEXCHANGE_FORWARDER_PROVIDERS`) wrote `Authentication-Results` fields that all say `dmarc=pass` for the
+From domain this server judged. rspamd's Junk verdict still wins.
+
+*Why per user and not server-wide.* A server-wide "trust Outlook.com" would let anyone with an Outlook.com
+address, or any sender whose mail Outlook.com relays, past DMARC for every user. A list the user keeps only
+changes where that user's own copy is filed, and only for mail that really came through their own account
+(SPF for its envelope sender passed, and the local part is theirs).
+
+*Why EVERY provider field must pass.* A sender can put a forged `Authentication-Results: mx.microsoft.com;
+dmarc=pass` on a message, but cannot remove the field the provider adds on arrival. If one field is not a
+pass, the forgery sits beside a real fail; accepting "at least one pass" would accept it. A provider field
+with no dmarc result, or with several of which one is not pass, fails the test as well. Only the exact
+field name counts (not `ARC-Authentication-Results`, not `Authentication-Results-Original`), comments are
+removed before the results are read, and `header.from` must be the domain DMARC judged here or its
+organizational domain (Gmail writes the latter: From `lists.example.ac.uk` is `header.from=example.ac.uk`).
+
+*What the trust rests on.* SPF for the envelope sender proves the message left the provider's own servers,
+and the provider lets an account send only as itself: the consumer Outlook.com domains' SPF
+(`spf2.outlook.com`) covers only Outlook.com's consumer servers, not Microsoft 365 tenants, and Gmail sends
+only as the account or its verified addresses. An operator who adds a provider with
+`PYEXCHANGE_FORWARDER_PROVIDERS` should know the same holds for it.
+
+*Why no proof of ownership.* The list affects only the mailbox of the user who keeps it, so nobody else
+gains anything from a wrong entry; a user who lists an address they do not control only weakens their own
+Junk filtering. At most 20 addresses per user; a domain with no provider is refused, because the test above
+needs a provider's word. Reverse: remove the `smtp.forwarders` evidence in `InboundHandler._deliver`; the
+table `trusted_forwarder` can stay or be dropped (migration `d7a3c9e1f5b8`).
+
 ## PD-7: a read-state change is reported as t:ReadFlagChange only when the client provably holds the item
 
 SyncFolderItems reports a change that moved only the read flag as `t:ReadFlagChange`, as Exchange does;

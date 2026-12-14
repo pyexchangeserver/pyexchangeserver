@@ -61,8 +61,10 @@ _LIST_INDEX_REV = "f7b2d9e4a6c1"
 _CALENDAR_READ_REV = "a9c3e7f1b5d2"
 #: ``item.content_change_number`` (one nullable column), chained off it.
 _CONTENT_CN_REV = "b4d8f2a6c0e3"
-#: ``item.read_toggle_change_number`` (one nullable column), the current head, chained off it.
+#: ``item.read_toggle_change_number`` (one nullable column), chained off it.
 _READ_TOGGLE_REV = "c6e9a2f4d8b1"
+#: ``trusted_forwarder`` (a new table), the current head, chained off it.
+_TRUSTED_FORWARDER_REV = "d7a3c9e1f5b8"
 #: The admin role, the elevation windows and the four admin tables, chained off the send key
 #: (``tests/adminops/test_schema.py`` has its round trip).
 _ADMIN_REV = "c8a14e5d7f20"
@@ -95,13 +97,14 @@ def test_downgrade_base_is_reversible(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_migration_head_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recorded head chains: read_toggle_change_number -> content_change_number ->
-    calendar_read -> list_index -> rules -> admin -> send_key -> blob_store -> compose_spec ->
-    held_key -> web_pending_pw_fp -> web_tables -> drop_imap -> sync_held ->
-    subscription_activity -> recipient_status -> inbox_rule -> pre-inbox_rule."""
+    """The recorded head chains: trusted_forwarder -> read_toggle_change_number ->
+    content_change_number -> calendar_read -> list_index -> rules -> admin -> send_key ->
+    blob_store -> compose_spec -> held_key -> web_pending_pw_fp -> web_tables -> drop_imap ->
+    sync_held -> subscription_activity -> recipient_status -> inbox_rule -> pre-inbox_rule."""
     cfg = _alembic_config(tmp_path / "head.db", monkeypatch)
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == _READ_TOGGLE_REV
+    assert script.get_current_head() == _TRUSTED_FORWARDER_REV
+    assert script.get_revision(_TRUSTED_FORWARDER_REV).down_revision == _READ_TOGGLE_REV
     assert script.get_revision(_READ_TOGGLE_REV).down_revision == _CONTENT_CN_REV
     assert script.get_revision(_CONTENT_CN_REV).down_revision == _CALENDAR_READ_REV
     assert script.get_revision(_CALENDAR_READ_REV).down_revision == _LIST_INDEX_REV

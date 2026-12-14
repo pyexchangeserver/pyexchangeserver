@@ -155,6 +155,12 @@ ENV_DOCS: dict[str, str] = {
         "that saw a DMARC pass can override a DMARC failure back to the Inbox. Empty: ARC is "
         "verified and recorded but never overrides."
     ),
+    "FORWARDER_PROVIDERS": (
+        "Comma-separated `domain=authserv-id` pairs added to the built-in providers (Outlook.com "
+        "and Gmail) of the trusted-forwarders setting in webmail, for example a Google Workspace "
+        "domain: `example.com=mx.google.com`. A user can list an address of these domains as an "
+        "account they forward from. Empty: only the built-in providers."
+    ),
     "SRS_SECRET": (
         "Secret for Sender Rewriting, used when a rule forwards mail. Unset: SRS is off. Secret."
     ),

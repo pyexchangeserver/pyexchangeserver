@@ -74,6 +74,7 @@ can also set it.
 | `PYEXCHANGE_DKIM_KEY_PATH` | empty | Path of the primary DKIM private key (PEM). | no |
 | `PYEXCHANGE_DKIM_SELECTOR` | empty | Selector of the primary DKIM key. | no |
 | `PYEXCHANGE_DMARC_REPORT_ADDRESS` | empty | Mailbox that receives the DMARC aggregate reports (the `rua=` address). Unset: the one local user named `dmarc-reports@...`. | yes |
+| `PYEXCHANGE_FORWARDER_PROVIDERS` | empty | Comma-separated `domain=authserv-id` pairs added to the built-in providers (Outlook.com and Gmail) of the trusted-forwarders setting in webmail, for example a Google Workspace domain: `example.com=mx.google.com`. A user can list an address of these domains as an account they forward from. Empty: only the built-in providers. | no |
 | `PYEXCHANGE_GREYLIST` | on | Answer `451 4.7.1` at the end of DATA when rspamd asks for a deferral. Does nothing without rspamd. | yes |
 | `PYEXCHANGE_GREYLIST_MIN_WAIT` | 300.0 | Seconds after the first deferral from which the same message is accepted whatever rspamd says. | yes |
 | `PYEXCHANGE_HELO_FORGERY_REJECT` | on | Refuse (`550 5.7.1`, at MAIL FROM) an unauthenticated client that greets with this server"s own name, one of its mail domains or its address. | yes |

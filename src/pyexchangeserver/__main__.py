@@ -148,6 +148,11 @@ def _configure_logging(config: Config) -> None:
             "once and not the primary DKIM_DOMAIN): %s",
             ", ".join(config.dkim_keys_invalid),
         )
+    if config.forwarder_providers_ignored:
+        logging.getLogger("pyexchangeserver").warning(
+            "PYEXCHANGE_FORWARDER_PROVIDERS entries ignored (need domain=authserv-id): %s",
+            ", ".join(config.forwarder_providers_ignored),
+        )
     if config.tls_reload_invalid:
         logging.getLogger("pyexchangeserver").warning(
             "invalid PYEXCHANGE_TLS_RELOAD_INTERVAL; using the default (%g s)",

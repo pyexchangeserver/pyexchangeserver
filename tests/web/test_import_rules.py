@@ -59,6 +59,11 @@ ALLOWED = (
     "freebusy",
     "contactfields",
     "smtp.submission",
+    # the trusted-forwarder rules as pure functions over plain values (the provider table and the
+    # per-user limit the Settings > Forwarded mail page checks an address against); it imports
+    # only ``content`` and ``mailaddr``, no I/O. ``mailaddr`` spells addresses and domains.
+    "smtp.forwarders",
+    "mailaddr",
     "httpguard",
     "authlimit",
     "security",

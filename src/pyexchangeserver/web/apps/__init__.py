@@ -18,13 +18,17 @@ from .launcher import routes as launcher_routes
 from .mail.routes import routes as mail_routes
 from .notes.routes import routes as notes_routes
 from .reminders.routes import routes as reminders_routes
+from .settings.forwarding import ForwardingSettings
 from .settings.routes import SettingsRoutes
 
 RouteBuilder = Callable[[AppContext], list[web.RouteDef]]
 
 
 def _settings_routes(context: AppContext) -> list[web.RouteDef]:
-    return SettingsRoutes(context.dbwork).routes()
+    return [
+        *SettingsRoutes(context.dbwork).routes(),
+        *ForwardingSettings(context.dbwork, context.config).routes(),
+    ]
 
 
 #: Every route builder of the web UI, by name, in registration order. Each lane edits only its own

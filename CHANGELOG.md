@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* Trusted forwarders: under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they
+  forward their own mail from. Mail from such an account that is in Junk only because the original sender's
+  DMARC failed in forwarding goes to that user's Inbox instead, when SPF for the envelope sender passed and
+  the provider's own `Authentication-Results` say `dmarc=pass`. rspamd's Junk verdict still applies. New
+  setting `PYEXCHANGE_FORWARDER_PROVIDERS` adds domains (a Google Workspace domain, say); new table
+  `trusted_forwarder` (migration `d7a3c9e1f5b8`). See `docs/decisions.md` (PD-8).
 * Send later: the web mail compose panel can schedule a message for a time up to a year ahead (a *Scheduled*
   view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
   honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent

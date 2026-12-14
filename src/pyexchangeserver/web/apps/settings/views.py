@@ -8,6 +8,7 @@ from htpy import Element, a, button, div, form, h1, h2, input, li, p, span, ul
 
 from ...core.security import CSRF_FIELD
 from ...core.twostep import TwoStepStatus
+from .forwarding_views import forwarding_section
 from .model import Browser
 
 
@@ -92,5 +93,6 @@ def settings_content(
         h1["Settings"],
         password_section(),
         two_step_section(two_step) if two_step is not None else None,
+        forwarding_section(),
         browsers_section(browsers, csrf_token),
     ]

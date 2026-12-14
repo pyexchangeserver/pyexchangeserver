@@ -655,6 +655,8 @@ lost phone. A script sets a password with `set-password <address> --password-std
 request (`proto=WEB`: method, route pattern, status, user, address, duration; never ids, queries, subjects, bodies or
 addresses of mail).
 
+**Forwarded mail.** Under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they forward their own mail from; mail from them that failed DMARC only through forwarding goes to the Inbox, not Junk (`PYEXCHANGE_FORWARDER_PROVIDERS` adds domains; the reasoning is PD-8 in `docs/decisions.md`). Each such copy logs `trusted forwarder:` at INFO with the mailbox id and the two domains.
+
 ## 9. Mail front-door hardening
 
 Layers in front of the mailboxes, on the inbound port 25 and, where it makes sense, the submission ports. None needs a
