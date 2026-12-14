@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from pyexchangeserver import taskstate
 from pyexchangeserver.ews.client import EwsClient
 from pyexchangeserver.ews.soap import NS_M, NS_T
 from pyexchangeserver.ews.transport import build_ews_app
@@ -177,3 +178,44 @@ async def test_a_task_that_does_not_repeat_is_simply_deleted(ews: Fixture) -> No
     ) == "Success"
     assert await _task_dates(ews_client, item_id) is None
     assert _tasks_in_folder(factory) == 0
+
+
+def _task_rows(factory: sessionmaker[Session]) -> list[dict[str, str | None]]:
+    """What is stored for every task in the folder, oldest first."""
+    with session_scope(factory) as session:
+        rows = session.scalars(
+            select(Item)
+            .join(Folder, Folder.id == Item.folder_id)
+            .where(Folder.special_role == SpecialFolder.TASKS.value)
+            .order_by(Item.id)
+        )
+        return [
+            {
+                "body": item.body,
+                "complete": bag.get(taskstate.COMPLETE_KEY),
+                "completed": bag.get(taskstate.DATE_COMPLETED_KEY),
+                "due": bag.get("eas:Tasks:DueDate"),
+            }
+            for item in rows
+            for bag in [{p.prop_key: p.value_text for p in item.properties}]
+        ]
+
+
+async def _item_ids(ews_client: EwsClient) -> list[str]:
+    (message,) = await ews_client.find_item("tasks")
+    return [node.get("Id") or "" for node in message.iter(_t("ItemId"))]
+
+
+async def test_deleting_a_finished_occurrence_deletes_just_that_task(ews: Fixture) -> None:
+    """The copy filed on completion keeps the recurrence, but it is no part of the series: a
+    SpecifiedOccurrenceOnly delete of it must not reopen it beside the repeating task."""
+    factory, client = ews
+    ews_client = EwsClient(client, username="alice@example.com", password="pw")
+    item_id = await _create(ews_client, 5)
+    await ews_client.update_item(item_id, {"task:IsComplete": "true"})
+    (finished,) = [other for other in await _item_ids(ews_client) if other != item_id]
+
+    message = await _delete(ews_client, finished, "SpecifiedOccurrenceOnly")
+    assert message.get("ResponseClass") == "Success"
+    assert await _item_ids(ews_client) == [item_id]
+    assert [row["complete"] for row in _task_rows(factory)] == ["0"]

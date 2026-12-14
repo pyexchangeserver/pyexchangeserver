@@ -266,9 +266,10 @@ def skip_occurrence(session: Session, item: Item, *, today: date | None = None) 
     [MS-OXWSTASK] AffectedTaskOccurrences ``SpecifiedOccurrenceOnly``. The skipped occurrence is
     not completed, so no finished copy is filed (unlike :func:`advance_on_completion`); the task
     is open again on the next occurrence's dates, counted from ``today`` (default: today in UTC)
-    for a regenerating one. False when the task does not repeat, or the series has no next
-    occurrence: there is nothing to move on to, and the caller deletes the task, as deleting the
-    last occurrence does.
+    for a regenerating one. False when the task does not repeat, when it is a finished occurrence
+    (a copy :func:`advance_on_completion` filed, which keeps the recurrence but is no part of the
+    series any more), or when the series has no next occurrence: there is nothing to move on to,
+    and the caller deletes the task, as deleting the last occurrence does.
     """
     props = _bag(item)
     raw = props.get(RECURRENCE_KEY)
@@ -279,6 +280,8 @@ def skip_occurrence(session: Session, item: Item, *, today: date | None = None) 
     except (ValueError, TypeError):
         return False
     extras = extras_of(props.get(RECURRENCE_EXT_KEY))
+    if props.get(COMPLETE_KEY) == "1" and extras.dead_occur:
+        return False  # a finished occurrence is a task of its own: deleting it is a plain delete
     following = _next_occurrence(rec, extras, props, today if today is not None else _today())
     if following is None:
         return False
