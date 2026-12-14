@@ -149,6 +149,10 @@ def _options(kind: str) -> Element:
     on today's date (a real device's "last week" window would empty the mailbox as time passes)."""
     options = Element("AirSync", "Options")
     options.add(Element("AirSync", "FilterType", text="0"))
+    if kind == "Email":
+        # The real iPhone states Conflict 0 (the client wins) in its email Options only; Calendar,
+        # Contacts, Tasks and Notes carry none (captured).
+        options.add(Element("AirSync", "Conflict", text="0"))
     preference = options.add(Element("AirSyncBase", "BodyPreference"))
     preference.add(Element("AirSyncBase", "Type", text="2" if kind == "Email" else "1"))
     if kind == "Email":

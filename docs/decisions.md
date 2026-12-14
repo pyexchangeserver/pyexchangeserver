@@ -3,6 +3,33 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-17: Sync `Conflict`: only an explicit 1 makes the server win (a deviation from the spec's default)
+
+[MS-ASCMD] 2.2.3.34 says `Conflict` 0 means the client wins and 1 or an absent element means the server
+wins. The handler never read it, so the client always won. Now a Change to an item whose change number is past
+the SyncKey the client presented is, when the collection was told `Conflict` 1, not applied: item-scope Status 7
+in `Responses`, and the server's version rides the same response (the delta is computed from the same key).
+Delete and Fetch are not judged.
+
+**Deviation.** A collection that was never given a `Conflict` stays CLIENT WINS, as before, where the spec says
+the server wins. Reason: in the real iPhone recording `Conflict` 0 appears only in the Options of the email
+collections; Calendar, Contacts, Tasks and Notes never carry one, including the Calendar Sync that carries a
+Change. With the spec default every iPhone edit of an item the server or the Mac had touched since its key
+(an organizer's meeting whose attendee tracking changed, an item edited on the Mac) would be answered Status 7
+and the edit the user just made silently dropped; those are everyday flows (the device scenarios that pin
+them failed exactly so). The last `Conflict` a collection was given is remembered in its cached options
+(`conflict`), since an Options block is not repeated on every request.
+
+"The server changed it" must not count the device's own changes: a Sync with GetChanges=0 or a paged one keeps
+the key below what its Commands changed, and a replayed request presents the key from before them. The
+collection keeps, in the same cached options (`own_changes`, no schema change), the change number each of the
+device's recent Changes left on its item, only while a key the device may present is below that number, and at
+most 500; the server's echo of a Change counts as the device's. Only an item the key already covers (it joined
+the folder at or before the key) can conflict. Any other change past the key counts, whoever made it; there is
+no field-level merge.
+
+To reverse (spec default): in `_conflict_guard` (`eas/commands/sync.py`) make a collection never told count as 1.
+
 ## PD-16: a delta page ends before a group of equal change numbers that would straddle its limit
 
 A move into the folder an item is already in (a new id, so its old id must stop resolving) stamps the old id's

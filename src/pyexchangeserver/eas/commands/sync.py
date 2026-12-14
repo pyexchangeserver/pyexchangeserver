@@ -27,7 +27,7 @@ import json
 import logging
 from collections.abc import Collection, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Select, delete, select
@@ -671,6 +671,87 @@ class _FetchBudget:
         return self._budget.admit(self._served_bytes(fetch))
 
 
+#: How many of the device's own recent Changes the collection remembers (see _ConflictGuard).
+_OWN_CHANGES_KEPT = 500
+
+
+@dataclass(slots=True)
+class _ConflictGuard:
+    """What a Change needs to be judged against the server's copy ([MS-ASCMD] 2.2.3.34 Conflict).
+
+    ``Conflict`` 1 = the server wins: a Change to an item the server changed after the SyncKey the
+    client presented is not applied and answers item-scope Status 7, and the server's version
+    reaches the client in the Commands of the same response (the delta is computed from the same
+    key). 0, and a collection never told, = the client wins (a deliberate deviation from the
+    spec's default, see PD-17 in docs/decisions.md). The collection remembers the last Conflict it
+    was given (an Options block is not repeated on every request).
+
+    "The server changed it" must not count the device's own changes, which a key can still be
+    below: a Sync with GetChanges=0 or a paged one holds the watermark under what its commands
+    changed, and a replayed request presents the key from before them. ``own`` is therefore the
+    change number each of the device's recent Changes left on its item (mid -> number); an item
+    whose number is still that one has not been touched since. Kept in the collection's cached
+    options, only while a key the device may present is below the number."""
+
+    server_wins: bool
+    watermark: int  # the presented key's
+    own: dict[str, int]
+    changed: dict[str, int] = field(default_factory=dict)  # this request's applied Changes
+
+    def server_changed(self, item: Item) -> bool:
+        # An item that joined the folder after the key is one the device cannot hold a version
+        # of (a test that Changes what it never synced, a Change replayed past its own Add): there
+        # is nothing of the device's to conflict with.
+        if (
+            not self.server_wins
+            or item.change_number <= self.watermark
+            or item.added_to_folder_cn > self.watermark
+        ):
+            return False
+        mid = str(item.mid)
+        return self.changed.get(mid, self.own.get(mid)) != item.change_number
+
+    def note_applied(self, item: Item) -> None:
+        self.changed[str(item.mid)] = item.change_number
+
+
+def _conflict_guard(
+    collection: Element, options: dict[str, object], watermark: int
+) -> _ConflictGuard:
+    """The guard for this request; a Conflict it carries is remembered in ``options``."""
+    given = next(
+        (
+            c.text
+            for o in collection.children
+            if o.tag == "Options"
+            if (c := o.find("Conflict")) is not None
+        ),
+        None,
+    )
+    if given is not None:
+        options["conflict"] = 0 if given == "0" else 1
+    remembered = options.get("conflict")
+    raw = options.get("own_changes")
+    own = (
+        {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int)}
+        if isinstance(raw, dict)
+        else {}
+    )
+    return _ConflictGuard(remembered == 1, watermark, own)
+
+
+def _remember_own_changes(options: dict[str, object], guard: _ConflictGuard, lowest: int) -> None:
+    """Keep, in ``options``, the device's changes a key it may still present is below.
+    ``lowest`` is the lowest watermark of the keys it may present."""
+    kept = {m: c for m, c in {**guard.own, **guard.changed}.items() if c > lowest}
+    if len(kept) > _OWN_CHANGES_KEPT:
+        kept = dict(sorted(kept.items(), key=lambda kv: kv[1])[-_OWN_CHANGES_KEPT:])
+    if kept:
+        options["own_changes"] = kept
+    else:
+        options.pop("own_changes", None)
+
+
 def _apply_client_commands(
     ctx: EasContext,
     collection: Element,
@@ -680,6 +761,7 @@ def _apply_client_commands(
     prefs: list[BodyPreference],
     body_parts: Sequence[BodyPartPreference] = (),
     fetch_budget: _FetchBudget | None = None,
+    conflict: _ConflictGuard | None = None,
 ) -> tuple[Element | None, bool, set[int]]:
     """Apply client Add/Change/Delete/Fetch; return (Responses element or None,
     applied?, dedupe-hit mids). The mids are the ServerIds re-served from the
@@ -750,6 +832,14 @@ def _apply_client_commands(
             continue
         if cmd.tag == "Change":
             app = cmd.find("ApplicationData")
+            if conflict is not None and conflict.server_changed(item):
+                # The server's copy changed since the client's key and the server wins: the
+                # client's Change is not applied; its version comes down in this response.
+                change_resp = responses.add(Element(AIRSYNC, "Change"))
+                change_resp.add(Element(AIRSYNC, "ServerId", text=str(item.mid)))
+                _echo_instance_id(change_resp, cmd)
+                change_resp.add(Element(AIRSYNC, "Status", text="7"))
+                continue
             if app is not None and data_class is not None:
                 added_attachments: list[AddedAttachment] = []
                 try:
@@ -799,6 +889,8 @@ def _apply_client_commands(
                     change_resp.add(Element(AIRSYNC, "ServerId", text=str(item.mid)))
                     change_resp.add(Element(AIRSYNC, "Status", text="1"))
                     change_resp.add(serialize_attachment_acks(added_attachments))
+                if conflict is not None:
+                    conflict.note_applied(item)
                 applied = True
         elif cmd.tag == "Delete":
             # 16.x occurrence delete: airsyncbase:InstanceId under Delete names
@@ -1619,6 +1711,9 @@ def _serialize_collection(
     # What the device holds (see ..held): settled by the key it presented, or seeded from what the
     # watermark logic has always assumed for a collection that predates the record.
     options = load_options(state)
+    guard = _conflict_guard(collection, options, parsed.watermark)
+    if options.get("conflict") != load_options(state).get("conflict"):
+        store_options(state, options)  # (a quiet answer below does not write it otherwise)
     # The device re-presents the key BEFORE the current one: it never got the response that minted
     # the current key. The response minted now has this key as its base, so it stays "previous".
     replay = state.prev_sync_key is not None and presented == state.prev_sync_key
@@ -1766,7 +1861,7 @@ def _serialize_collection(
 
     supported = json.loads(state.supported_tags) if state.supported_tags is not None else None
     responses, applied, dedupe_mids = _apply_client_commands(
-        ctx, collection, folder, data_class, supported, prefs, body_parts, fetch_budget
+        ctx, collection, folder, data_class, supported, prefs, body_parts, fetch_budget, guard
     )
     echoes = take_echoes(ctx.session)
     if dedupe_mids:
@@ -1878,6 +1973,13 @@ def _serialize_collection(
             and echoed.change_number <= new_watermark
         ):
             restamp(ctx.session, echoed, new=is_new)
+            guard.note_applied(echoed)  # (the server's answer to the device's own Change)
+    _remember_own_changes(
+        options,
+        guard,
+        state.prev_watermark if state.prev_watermark is not None else state.watermark,
+    )
+    store_options(state, options)
     if synth is not None:
         # Rotate the window cursors in lockstep with the SyncKey, now that a
         # Collection ack is actually produced.
