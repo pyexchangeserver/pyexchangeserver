@@ -1184,6 +1184,7 @@ def _apply_item_change(ctx: EwsContext, change: Element) -> Steps[str]:
         code = exc.code if isinstance(exc, _CodedFieldError) else "ErrorInvalidPropertySet"
         return response_message("UpdateItem", "Error", code, "<m:Items/>")
     if item.message_class == "IPM.Appointment":
+        fieldmaps.settle_calendar_reminder(properties, stored)
         # The times an all-day event stores are dates, whatever instants the client wrote them as
         # (and before the window below is judged, so it compares dates with dates).
         _all_day_properties(

@@ -3,6 +3,25 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-13: a calendar item's reminder keeps its minutes while it is off
+
+EWS has two fields, `ReminderIsSet` and `ReminderMinutesBeforeStart`; the store has one value, the minutes
+(`eas:Calendar:Reminder`), whose presence is "set" and which is the only thing EAS serves. Both fields wrote
+that one key, so the later directive of a request won: `ReminderIsSet=false` with 30 minutes came back armed
+at 30 (minutes last) or with the minutes gone (flag last).
+
+Decided: the two writes are staged apart and folded together once per request
+(`fieldmaps.settle_calendar_reminder`, used by CreateItem and UpdateItem), so their order does not matter.
+`ReminderIsSet=false` always wins; the minutes of an item whose reminder is off live in an EWS-only row
+(`ews:calendar:ReminderMinutes`) and are what `ReminderMinutesBeforeStart` reads while it is off, as on
+Exchange; a later `ReminderIsSet=true` arms the reminder with them (else 15). A write that states minutes and no
+`ReminderIsSet` arms the reminder, as it always did (a client that only names a lead time means it on; we do
+not know what every client sends to add an alert, and a silently dropped alert is worse); only a stated
+`ReminderIsSet=false` keeps it off. A DeleteItemField of either clears the reminder and the kept minutes. EAS never
+sees the extra row: an item whose reminder is off has no `Reminder`. Tasks and the other item types keep
+their own, separate keys (`ReminderSet`, `ReminderTime`) and are unchanged. A reminder an EAS Change turns
+off leaves any kept minutes as they were. To reverse: map both fields back onto the one key.
+
 ## PD-12: a finished task occurrence names the task it was filed from
 
 Completing one occurrence of a repeating task files a finished copy (`DeadOccur`) and moves the task on.

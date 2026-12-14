@@ -400,7 +400,8 @@ def entry_edits(
         tag = _ENTRY_TAG_BY_KEY.get(key)
         if tag is not None:
             edits[tag] = value or ""
-        elif key != fieldmaps.LOCATION_KEY:  # the structured twin of the scalar Location
+        elif key not in (fieldmaps.LOCATION_KEY, fieldmaps.CALENDAR_REMINDER_KEPT_KEY):
+            # (the structured twin of the scalar Location; the minutes a reminder keeps while off)
             logger.warning(
                 "EWS UpdateItem on one occurrence left out a series-level property (key=%s)",
                 sanitize(key, 80),

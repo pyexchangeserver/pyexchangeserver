@@ -99,6 +99,7 @@ _CALENDAR = "eas:Calendar"
 #: convention as :data:`DLIST_MEMBERS_KEY`.
 _EWS_CONTACT = "ews:contact"
 _EWS_TASK = "ews:task"
+_EWS_CALENDAR = "ews:calendar"
 
 #: Stored keys the calendar and meeting-message serializers read outside the
 #: scalar tables.
@@ -644,7 +645,12 @@ TASK_FIELDS: tuple[FieldMap, ...] = (
 #: scalar properties.
 CALENDAR_FIELDS: tuple[FieldMap, ...] = (
     FieldMap("ReminderIsSet", (f"{_CALENDAR}:Reminder",), transform=reminder_is_set, default=""),
-    FieldMap("ReminderMinutesBeforeStart", (f"{_CALENDAR}:Reminder",), transform=reminder_minutes),
+    # The minutes an item keeps while its reminder is off come second, so they show only then.
+    FieldMap(
+        "ReminderMinutesBeforeStart",
+        (f"{_CALENDAR}:Reminder", f"{_EWS_CALENDAR}:ReminderMinutes"),
+        transform=reminder_minutes,
+    ),
     FieldMap("UID", (CALENDAR_UID,)),
     FieldMap("Start", (CALENDAR_START_TIME,), transform=ews_datetime),
     FieldMap("End", (CALENDAR_END_TIME,), transform=ews_datetime),
@@ -1115,14 +1121,63 @@ def eas_reminder_minutes(value: str) -> str:
     return text
 
 
-def eas_reminder_flag(value: str) -> str | None:
-    """Calendar ReminderIsSet: false clears the stored Reminder; true arms it.
+#: The stored Calendar reminder: the minutes before the start while it is ON, absent while it is
+#: off. EAS serves exactly this (a device with no ``Reminder`` has no alert).
+CALENDAR_REMINDER_KEY = f"{_CALENDAR}:Reminder"
+#: The minutes the reminder keeps while it is off ([MS-OXWSCORE] ReminderMinutesBeforeStart is
+#: independent of ReminderIsSet): EWS-only, so turning it on again arms it with them.
+CALENDAR_REMINDER_KEPT_KEY = f"{_EWS_CALENDAR}:ReminderMinutes"
+#: What the two reminder writes are staged under until :func:`settle_calendar_reminder` folds
+#: them onto the stored keys. Never stored: a write that stages one must settle it.
+_REMINDER_IS_SET_STAGE = f"{_EWS_CALENDAR}:_ReminderIsSet"
+_REMINDER_MINUTES_STAGE = f"{_EWS_CALENDAR}:_ReminderMinutes"
+CALENDAR_REMINDER_STAGE_KEYS = (_REMINDER_IS_SET_STAGE, _REMINDER_MINUTES_STAGE)
 
-    The stored model keeps only the minutes value, so "true" writes the
-    Exchange default (15); a ReminderMinutesBeforeStart in the same change
-    overwrites it (the ItemType sequence puts IsSet before the minutes).
+#: The reminder an item gets when it is armed with no minutes stated or kept (Exchange's default).
+DEFAULT_REMINDER_MINUTES = "15"
+
+
+def eas_reminder_flag(value: str) -> str:
+    """Calendar ReminderIsSet staged as ``"1"`` / ``"0"`` (see :func:`settle_calendar_reminder`)."""
+    return "1" if value.strip() in ("true", "1") else "0"
+
+
+def settle_calendar_reminder(
+    changes: dict[str, str | None], stored: Mapping[str, str | None] | None = None
+) -> None:
+    """Fold a write's staged ReminderIsSet / ReminderMinutesBeforeStart onto the stored keys.
+
+    The two are separate EWS fields over one stored value, so their order in a request must not
+    matter: ``ReminderIsSet=false`` with ``ReminderMinutesBeforeStart=30`` is an item with no
+    alert that remembers 30 ([MS-OXWSCORE]: the minutes are kept while the reminder is off).
+    ``stored`` is the item's bag before the write (None for a new item). Afterwards ``changes``
+    holds the real keys: the minutes under :data:`CALENDAR_REMINDER_KEY` while it is on (what EAS
+    serves), under :data:`CALENDAR_REMINDER_KEPT_KEY` while it is off. A staged None (a
+    DeleteItemField of either) clears both.
     """
-    return "15" if value.strip() in ("true", "1") else None
+    staged = [key for key in CALENDAR_REMINDER_STAGE_KEYS if key in changes]
+    if not staged:
+        return
+    values = {key: changes.pop(key) for key in staged}
+    if any(value is None for value in values.values()):
+        # A DeleteItemField of either: no reminder, and nothing kept.
+        changes[CALENDAR_REMINDER_KEY] = None
+        changes[CALENDAR_REMINDER_KEPT_KEY] = None
+        return
+    held = stored or {}
+    armed = held.get(CALENDAR_REMINDER_KEY) or None
+    flag = values.get(_REMINDER_IS_SET_STAGE)
+    stated = values.get(_REMINDER_MINUTES_STAGE)
+    # No ReminderIsSet in the write: minutes alone arm the reminder (what a client that only
+    # names a lead time means); a stated flag decides, whatever the order of the two.
+    on = (stated is not None or armed is not None) if flag is None else flag == "1"
+    minutes = stated or armed or held.get(CALENDAR_REMINDER_KEPT_KEY)
+    if on:
+        changes[CALENDAR_REMINDER_KEY] = minutes or DEFAULT_REMINDER_MINUTES
+        changes[CALENDAR_REMINDER_KEPT_KEY] = None
+    else:
+        changes[CALENDAR_REMINDER_KEY] = None
+        changes[CALENDAR_REMINDER_KEPT_KEY] = minutes or None
 
 
 def _categories_write(key: str) -> WriteMap:
@@ -1202,9 +1257,9 @@ TASK_WRITE_URIS: dict[str, WriteMap] = {
 #: so UpdateItem handles it apart (via :func:`recurrence_from_ews`); the
 #: server-owned UID is create-only (:func:`parse_pim_item`), never updatable.
 CALENDAR_WRITE_URIS: dict[str, WriteMap] = {
-    "item:ReminderIsSet": WriteMap((f"{_CALENDAR}:Reminder",), transform=eas_reminder_flag),
+    "item:ReminderIsSet": WriteMap((_REMINDER_IS_SET_STAGE,), transform=eas_reminder_flag),
     "item:ReminderMinutesBeforeStart": WriteMap(
-        (f"{_CALENDAR}:Reminder",), transform=eas_reminder_minutes
+        (_REMINDER_MINUTES_STAGE,), transform=eas_reminder_minutes
     ),
     "calendar:Start": WriteMap((CALENDAR_START_TIME,), transform=eas_compact_datetime),
     "calendar:End": WriteMap((f"{_CALENDAR}:EndTime",), transform=eas_compact_datetime),
@@ -1801,6 +1856,10 @@ def parse_pim_item(
             values[LOCATION_KEY] = structured
     if zones is not None and zones.store is not None:
         values[CALENDAR_TIMEZONE] = zones.store.blob
+    if message_class == "IPM.Appointment":
+        settled: dict[str, str | None] = dict(values)
+        settle_calendar_reminder(settled)
+        values = {key: value for key, value in settled.items() if value is not None}
     if contact_display_name is not None and not any(
         f"{_CONTACTS}:{tag}" in values for tag in ("FirstName", "LastName", "CompanyName")
     ):
