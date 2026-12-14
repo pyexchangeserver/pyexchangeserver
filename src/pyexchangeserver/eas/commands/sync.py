@@ -1821,6 +1821,7 @@ def _serialize_collection(
         "prev_window_start" if replay and "prev_window_start" in options else "window_start"
     )
     synth: _Synthetics | None = None
+    owed_more = False  # the delta page is full and the window movement still owes items
     if (is_email or pim is not None) and not get_changes_false:
         if parsed.watermark == 0:
             # From-scratch / re-prime / epoch-roll resync: the filtered delta
@@ -1832,20 +1833,26 @@ def _serialize_collection(
             store_options(state, options)
         elif not delta.more_available:
             budget = window - len(delta.item_changes)
-            if budget > 0:
-                boundary = _resolve_boundary(state, options, presented)
-                if boundary != cutoff:
-                    synth = _compute_synthetics(
-                        ctx.session,
-                        folder,
-                        cutoff,
-                        boundary,
-                        budget,
-                        delta.item_changes,
-                        pim,
-                        state,
-                        held_set,
-                    )
+            boundary = _resolve_boundary(state, options, presented)
+            if boundary != cutoff:
+                # A page the delta alone fills has no room for what the window movement owes:
+                # that is then worked out for one item (nothing is sent, the cursors stay) so
+                # that the response can say MoreAvailable.
+                plan = _compute_synthetics(
+                    ctx.session,
+                    folder,
+                    cutoff,
+                    boundary,
+                    max(budget, 1),
+                    delta.item_changes,
+                    pim,
+                    state,
+                    held_set,
+                )
+                if budget > 0:
+                    synth = plan
+                else:
+                    owed_more = bool(plan.soft_deletes or plan.backfill)
     if synth is not None and synth.upgrades:
         # Changed-while-hidden re-entry: a delta Change for an item the widen
         # re-admits must reach the client as a full Add (it cannot hold an item
@@ -1865,6 +1872,7 @@ def _serialize_collection(
         and not delta.item_changes
         and not delta.more_available
         and not synth_emits
+        and not owed_more
     ):
         if synth is not None:
             # Caught up: the cursor moved but no rows needed aging. Record the new
@@ -2017,7 +2025,7 @@ def _serialize_collection(
         )
         if commands_el.children:
             result.add(commands_el)
-    if delta.more_available or (synth is not None and synth.more):
+    if delta.more_available or owed_more or (synth is not None and synth.more):
         result.add(Element(AIRSYNC, "MoreAvailable"))
     return result
 

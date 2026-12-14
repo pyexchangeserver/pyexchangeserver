@@ -628,3 +628,39 @@ async def test_replay_after_disabling_a_filter_resends_the_adds(
     assert replay is not None
     assert sorted(_added_ids(replay)) == sorted(_added_ids(first))
     assert await eas_client.sync_poll(fid, _text(replay, "SyncKey"), filter_type=0) is None
+
+
+async def test_a_page_full_of_delta_changes_still_says_backfill_is_owed(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """3 -> 0 with a page that the new mail alone fills: the older mail the widen owes is not in
+    it, so the response says MoreAvailable, and the poll after it brings the older mail."""
+    factory, client = eas
+    old = _deliver(factory, "old", days_old=20)
+    _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    fresh = {_deliver(factory, "new1", days_old=0.1), _deliver(factory, "new2", days_old=0.1)}
+    page = await eas_client.sync(fid, key, filter_type=0, body_type=1, window_size=2)
+    assert set(_added_ids(page)) == fresh
+    assert _has_more(page)
+    rest = await eas_client.sync(fid, _text(page, "SyncKey"), filter_type=0, body_type=1)
+    assert _added_ids(rest) == [old]
+    assert not _has_more(rest)
+
+
+async def test_a_page_full_of_delta_changes_with_nothing_owed_has_no_more(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """The same full page without a window movement behind it: no MoreAvailable."""
+    factory, client = eas
+    _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    _deliver(factory, "new1", days_old=0.1)
+    _deliver(factory, "new2", days_old=0.1)
+    page = await eas_client.sync(fid, key, filter_type=3, body_type=1, window_size=2)
+    assert len(_added_ids(page)) == 2
+    assert not _has_more(page)
