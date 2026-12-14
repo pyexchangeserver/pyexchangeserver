@@ -1141,6 +1141,10 @@ def _apply_client_add(
 _CURSOR_FMT = "%Y%m%dT%H%M%SZ"
 _CURSOR_FMT_US = "%Y%m%dT%H%M%S.%fZ"
 
+#: The ``prev_window_start`` of a previous key that had no window cursor (the filter was off).
+#: Not a cursor, so :func:`_parse_cursor` reads it as none -- which is what it says.
+NO_BOUNDARY = "none"
+
 
 def _format_cursor(moment: datetime) -> str:
     moment = moment.astimezone(UTC)
@@ -1174,17 +1178,19 @@ def _resolve_boundary(
 
     Three-way rule (replay-safe AND stale-key-safe): the current key resolves to
     ``window_start``; the previous key to ``prev_window_start`` (falling back to
-    ``window_start`` when that twin is absent); a key matching NEITHER minted
-    generation is treated as boundary-ABSENT — Sync never validates the presented
-    key against the minted watermark, so a backup-restored device replaying an
+    ``window_start`` only for a record that predates the twin: a key that had no window has
+    ``NO_BOUNDARY``, since an absent twin could not say "none" apart from "not recorded"); a key
+    matching NEITHER minted generation is treated as boundary-ABSENT — Sync never validates the
+    presented key against the minted watermark, so a backup-restored device replaying an
     old generation must recompute the FULL exit set rather than trust a
     near-current cursor. Boundary-absent re-emits are client-side no-ops.
     """
     if presented == state.sync_key:
         return _parse_cursor(options.get("window_start"))
     if state.prev_sync_key is not None and presented == state.prev_sync_key:
-        cursor = _parse_cursor(options.get("prev_window_start"))
-        return cursor if cursor is not None else _parse_cursor(options.get("window_start"))
+        if "prev_window_start" in options:  # (NO_BOUNDARY reads as None: the key had no window)
+            return _parse_cursor(options["prev_window_start"])
+        return _parse_cursor(options.get("window_start"))
     return None
 
 
@@ -1461,21 +1467,24 @@ def _apply_quiet_cursor(options: dict[str, object], synth: _Synthetics) -> None:
 
 
 def _apply_ack_cursor(
-    options: dict[str, object], synth: _Synthetics, old_window_start: object
+    options: dict[str, object], synth: _Synthetics | None, old_window_start: object
 ) -> None:
     """Ack-path cursor rotation, in lockstep with ``advance_sync_state`` (which
     sets prev_sync_key := sync_key, or keeps it when the request replays it): window_start := the
-    boundary reached, and prev_window_start := ``old_window_start``, the twin of the key that is
-    the previous one after this ack."""
-    if synth.clear:
+    boundary reached (unchanged when no boundary was worked out: ``synth`` None), and
+    prev_window_start := ``old_window_start``, the twin of the key that is the previous one after
+    this ack. The twin outlives a drained backfill (``clear``): the response may be lost, and the
+    device then presents the previous key again and must be sent the same Adds."""
+    if synth is not None and synth.clear:
         options.pop("window_start", None)
-        options.pop("prev_window_start", None)
-        return
+    elif synth is not None:
+        _set_cursor(options, "window_start", synth.reached)
     if isinstance(old_window_start, str):
         options["prev_window_start"] = old_window_start
+    elif "window_start" in options:
+        options["prev_window_start"] = NO_BOUNDARY  # (the key presented had none)
     else:
         options.pop("prev_window_start", None)
-    _set_cursor(options, "window_start", synth.reached)
 
 
 def _serialize_item_changes(
@@ -1985,9 +1994,9 @@ def _serialize_collection(
         state.prev_watermark if state.prev_watermark is not None else state.watermark,
     )
     store_options(state, options)
-    if synth is not None:
-        # Rotate the window cursors in lockstep with the SyncKey, now that a
-        # Collection ack is actually produced.
+    # Rotate the window cursors in lockstep with the SyncKey, now that a Collection ack is
+    # actually produced (also when no boundary was worked out: the twin follows the key).
+    if (is_email or pim is not None) and parsed.watermark != 0:
         _apply_ack_cursor(options, synth, old_window_start)
         store_options(state, options)
 

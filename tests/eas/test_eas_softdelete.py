@@ -321,8 +321,9 @@ async def test_changed_out_of_window_item_softdeleted_not_changed(
 
 
 async def test_widen_readds_newest_first_and_clears_cursors(eas: Fixture, clock: _Clock) -> None:
-    """3 -> 0: turning the filter off re-Adds the older mail newest-first and
-    clears both window cursors once drained."""
+    """3 -> 0: turning the filter off re-Adds the older mail newest-first and clears the window
+    cursor once drained. The previous key's twin stays until the next ack (the response may be
+    lost and replayed), and goes with it."""
     factory, client = eas
     _deliver(factory, "recent", days_old=2)
     mid = _deliver(factory, "mid", days_old=10)
@@ -338,10 +339,15 @@ async def test_widen_readds_newest_first_and_clears_cursors(eas: Fixture, clock:
     assert _added_ids(widened) == [mid, old]
     cleared = _cached_options(factory, fid)
     assert "window_start" not in cleared
-    assert "prev_window_start" not in cleared
+    assert cleared.get("prev_window_start") == "20260608T000000Z"
     # Fully drained + filter off -> the next poll is quiet.
     key2 = _text(widened, "SyncKey")
     assert await eas_client.sync_poll(fid, key2, filter_type=0, body_type=1) is None
+    # The next ack (a new message) rotates the twin away: the key it follows had no window.
+    _deliver(factory, "newer", days_old=0.5)
+    acked = await eas_client.sync(fid, key2, filter_type=0, body_type=1)
+    assert "prev_window_start" not in _cached_options(factory, fid)
+    assert len(_added_ids(acked)) == 1
 
 
 async def test_dedup_upgrade_changed_while_hidden_emits_single_add(
@@ -581,3 +587,44 @@ async def test_shrink_pages_through_a_run_of_equal_dates_without_skipping_any(
     )
     assert sorted(gone) == sorted(old)
     assert pages == 2
+
+
+async def test_replay_after_enabling_a_filter_resends_the_softdeletes(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """0 -> 3 and the response is lost: the device presents its old key again and is sent the same
+    SoftDeletes (the cursor that said "nothing was out of the window" must outlive the ack)."""
+    factory, client = eas
+    _deliver(factory, "old10", days_old=10)
+    _deliver(factory, "old20", days_old=20)
+    _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid)
+    first = await eas_client.sync(fid, key, filter_type=3, body_type=1)
+    assert len(_soft_deleted(first)) == 2
+    replay = await eas_client.sync_poll(fid, key, filter_type=3, body_type=1)
+    assert replay is not None
+    assert _soft_deleted(replay) == _soft_deleted(first)
+    # The replay's own response acknowledged, the window is settled and quiet.
+    assert await eas_client.sync_poll(fid, _text(replay, "SyncKey"), filter_type=3) is None
+
+
+async def test_replay_after_disabling_a_filter_resends_the_adds(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """3 -> 0 and the response is lost: the same Adds again. The ack that drains the backfill
+    deletes the cursor, and the one of the key before it with it."""
+    factory, client = eas
+    _deliver(factory, "old10", days_old=10)
+    _deliver(factory, "old20", days_old=20)
+    _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    first = await eas_client.sync(fid, key, filter_type=0, body_type=1)
+    assert len(_added_ids(first)) == 2
+    replay = await eas_client.sync_poll(fid, key, filter_type=0, body_type=1)
+    assert replay is not None
+    assert sorted(_added_ids(replay)) == sorted(_added_ids(first))
+    assert await eas_client.sync_poll(fid, _text(replay, "SyncKey"), filter_type=0) is None
