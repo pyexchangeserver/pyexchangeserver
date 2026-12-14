@@ -342,7 +342,7 @@ new Debian or Ubuntu machine. Its public address will differ: update DNS as in
 
 ```
 # 1. install the code and tooling as in install-systemd.md, but stop before the wizard is used
-git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver && git checkout v0.1.0
+git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver && git checkout v0.1.1
 sudo deployment/install-server.sh --no-start
 
 # 2. the two secrets you hold, so the bucket can be read

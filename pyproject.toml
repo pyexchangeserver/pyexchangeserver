@@ -1,6 +1,6 @@
 [project]
 name = "pyexchangeserver"
-version = "0.1.0"
+version = "0.1.1"
 description = "An Exchange-protocol mail server (ActiveSync 16.1, EWS, SMTP, webmail) for Apple's built-in apps"
 readme = "README.md"
 requires-python = ">=3.12"

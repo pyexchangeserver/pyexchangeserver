@@ -30,7 +30,7 @@ The recommended way is the published container image on **rootless Docker** with
 
 ```bash
 git clone https://github.com/pyexchangeserver/pyexchangeserver && cd pyexchangeserver
-echo "PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.0" > .env
+echo "PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.1" > .env
 docker compose pull && docker compose up -d
 docker compose logs pyexchange          # the setup URL and a one-hour token
 ```

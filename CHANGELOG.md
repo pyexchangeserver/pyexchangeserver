@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1]
+
 * Webmail: the first open after a quiet period is no longer slow. On a small host the server's memory sits in swap
   after hours idle and the first `/mail` took 1.4 s to 5 s against 0.1 s warm (measured: about 1.4 s median on a
   1 vCPU, 350 MiB simulation with an 8,500-message Inbox, 0.27 s with this change). A small task in the web
@@ -38,11 +40,6 @@ All notable changes to this project are recorded here. The format follows
   many recipients` after the first) reaches all of them in one attempt: the relay sends the message again on the
   same connection to the recipients that got the 452 (RFC 5321 section 4.5.3.1.10), while each round delivers
   to somebody. Before, they arrived one per queue retry, an hour or more later. See `docs/architecture.md`.
-* Send later: the web mail compose panel can schedule a message for a time up to a year ahead (a *Scheduled*
-  view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
-  honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent
-  (account, sender address, domain, limits). See `docs/send-later.md`.
-
 ## [0.1.0]
 
 The first public release.
@@ -62,3 +59,7 @@ The first public release.
   accounts and aliases may have non-ASCII addresses (domains are stored as A-labels), messages with raw UTF-8
   headers are stored, shown and DKIM-signed as received, and the relay sends `SMTPUTF8` where the next hop
   offers it or fails the recipients with a `5.6.7` bounce where it does not.
+* Send later: the web mail compose panel can schedule a message for a time up to a year ahead (a *Scheduled*
+  view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
+  honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent
+  (account, sender address, domain, limits). See `docs/send-later.md`.

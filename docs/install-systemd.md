@@ -42,7 +42,7 @@ on port 25 works.
 ```
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
-git checkout v0.1.0                      # a release tag
+git checkout v0.1.1                      # a release tag
 sudo deployment/install-server.sh --dry-run     # prints every step, changes nothing
 sudo deployment/install-server.sh
 ```
