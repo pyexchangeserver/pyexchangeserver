@@ -238,3 +238,32 @@ async def test_two_repeating_tasks_with_the_same_subject_and_dates_each_file_the
         await ews_client.update_item(item_id, {"task:IsComplete": "true"})
     finished = [row for row in _task_rows(factory) if row["complete"] == "1"]
     assert sorted(str(row["body"]) for row in finished) == ["Blue pill", "Red pill"]
+
+
+async def test_a_stated_complete_date_wins_over_a_status_of_the_same_change(
+    ews: Fixture,
+) -> None:
+    """CompleteDate then Status=Completed in one ItemChange keeps the date the client gave
+    (and a task that regenerates counts from it), and so does the other order."""
+    factory, client = ews
+    ews_client = EwsClient(client, username="alice@example.com", password="pw")
+    regenerating = (
+        "<t:Subject>Pills</t:Subject><t:StartDate>2026-07-13T00:00:00Z</t:StartDate>"
+        "<t:DueDate>2026-07-13T00:00:00Z</t:DueDate><t:Recurrence><t:DailyRegeneration>"
+        "<t:Interval>3</t:Interval></t:DailyRegeneration><t:NoEndRecurrence>"
+        "<t:StartDate>2026-07-13Z</t:StartDate></t:NoEndRecurrence></t:Recurrence>"
+    )
+    for fields in (
+        {"task:CompleteDate": "2026-07-10T00:00:00Z", "task:Status": "Completed"},
+        {"task:Status": "Completed", "task:CompleteDate": "2026-07-10T00:00:00Z"},
+    ):
+        (created,) = await ews_client.create_pim_item("Task", regenerating)
+        node = created.find(f".//{_t('ItemId')}")
+        assert node is not None
+        await ews_client.update_item(node.get("Id") or "", fields)
+    rows = _task_rows(factory)
+    finished = [row for row in rows if row["complete"] == "1"]
+    assert [str(row["completed"])[:10] for row in finished] == ["2026-07-10", "2026-07-10"]
+    # Three days after the 10th, not after the day the server ran.
+    reopened = [row for row in rows if row["complete"] == "0"]
+    assert [str(row["due"])[:10] for row in reopened] == ["2026-07-13", "2026-07-13"]

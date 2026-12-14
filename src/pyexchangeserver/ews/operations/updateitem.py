@@ -993,6 +993,7 @@ def _changes_for(
     properties: dict[str, str | None] = {}
     attendees: _AttendeeLists = {}
     recipients: _RecipientEdits = {}
+    completed_on: str | None = None  # a CompleteDate this change states, whatever its place
     for directive in updates:
         local = local_name(directive.tag)
         try:
@@ -1047,6 +1048,18 @@ def _changes_for(
             raise
         columns.update(directive_columns)
         properties.update(directive_properties)
+        if (
+            local == "SetItemField"
+            and _field_uri_of(directive) == "task:CompleteDate"
+            and directive_properties.get(fieldmaps.TASK_DATE_COMPLETED_KEY)
+        ):
+            completed_on = directive_properties[fieldmaps.TASK_DATE_COMPLETED_KEY]
+    if completed_on is not None and properties.get(fieldmaps.TASK_COMPLETE_KEY) == "1":
+        # Each completion directive folds its own state, so a Status=Completed after a
+        # CompleteDate stamped the server's clock over the date the client gave. The date the
+        # client states is the day it was done, whatever the directives' order (a task that
+        # regenerates counts its next occurrence from it).
+        properties[fieldmaps.TASK_DATE_COMPLETED_KEY] = completed_on
     return columns, properties, attendees, recipients
 
 
