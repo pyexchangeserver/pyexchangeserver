@@ -12,6 +12,7 @@ The clock is frozen through ``sync._now`` (as in ``test_eas_softdelete``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -910,6 +911,30 @@ async def test_ping_does_not_loop_on_an_out_of_window_change(eas: Fixture, clock
     assert _text(synced, "SyncKey") != key
     quiet = await eas_client.sync_poll(fid, _text(synced, "SyncKey"), filter_type=4)
     assert quiet is None
+
+
+@pytest.mark.parametrize("which", ["calendar", "tasks"])
+async def test_ping_does_not_wake_on_a_folder_holding_nothing_in_the_window(
+    eas: Fixture, clock: _Clock, which: str
+) -> None:
+    """A Calendar of appointments that have ended, or Tasks of completed reminders only: the Sync
+    sends nothing and keeps the key at watermark 0, so Ping must count what that Sync would send
+    (nothing), not every row past watermark 0, or it answers Status 2 for ever."""
+    factory, client = eas
+    if which == "calendar":
+        _appt(factory, "expired", datetime(2026, 1, 1, 9, tzinfo=UTC))
+        role, folder_class, filter_type = SpecialFolder.CALENDAR, "Calendar", 4
+    else:
+        _task(factory, "done", complete=True)
+        role, folder_class, filter_type = SpecialFolder.TASKS, "Tasks", 8
+    fid = _fid(factory, role)
+    eas_client = _client(client)
+    key, _ = await _load(eas_client, fid, filter_type=filter_type)
+    await eas_client.folder_sync("0")
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(eas_client.ping((fid, folder_class), heartbeat=60), timeout=3)
+        assert await eas_client.sync_poll(fid, key, filter_type=filter_type) is None
 
 
 # --------------------------------------------------------------------------- #

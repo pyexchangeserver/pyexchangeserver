@@ -82,6 +82,7 @@ from .dataclasses.datatypes import parse_int
 from .notify import NotificationBus, Subscription
 from .query import EasQuery
 from .synckey import is_priming
+from .syncwindow import pim_window
 from .wbxml import Element, decode, encode
 
 PING = "Ping"
@@ -334,21 +335,23 @@ def _changed_folders(session: Session, user: User, device_id: int, fids: list[in
             continue
         # Ping must apply the collection's cached FilterType window to its LIVE
         # count: an unfiltered Ping wakes forever on an out-of-window
-        # change (e.g. a cross-protocol flag toggle on old mail) whose filtered
-        # Sync goes quiet without advancing the watermark — a permanent
-        # Ping/Sync busy loop. Ping has no request Options, so the cached value
-        # is authoritative; only email carries a window (the class fence).
-        cutoff = (
-            filter_cutoff(cached_filter_type(state), datetime.now(UTC))
-            if folder.folder_class == "IPF.Note"
-            else None
-        )
+        # change (e.g. a cross-protocol flag toggle on old mail, a Calendar that holds only
+        # appointments that have ended, a Tasks folder of completed reminders) whose filtered
+        # Sync goes quiet without advancing the watermark -- a permanent Ping/Sync busy loop.
+        # Ping has no request Options, so the cached value is authoritative. Email's window is a
+        # date floor in SQL; Calendar's and Tasks' is a membership test (the same ``pim_window``
+        # the Sync and GetItemEstimate count by).
+        now = datetime.now(UTC)
+        filter_type = cached_filter_type(state)
+        cutoff = filter_cutoff(filter_type, now) if folder.folder_class == "IPF.Note" else None
+        pim = pim_window(folder.folder_class, filter_type, now)
         pending = count_folder_changes(
             session,
             folder,
             state.watermark,
             min_date_received=cutoff,
             class_fence=class_fence(folder.folder_class),
+            window_member=pim.member if pim is not None and pim.cutoff is not None else None,
         )
         if pending > 0:
             changed.append(fid)
