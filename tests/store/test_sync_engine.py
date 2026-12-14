@@ -260,6 +260,45 @@ def test_mixed_live_and_tombstone_paging_has_no_gap_or_dup(
     assert pages == 3
 
 
+@pytest.mark.parametrize("page_size", [1, 2, 3, 4])
+@pytest.mark.parametrize("earlier_moves", [0, 1, 2])
+def test_paging_never_splits_a_same_folder_move_from_its_delete(
+    session: Session, mailbox: Mailbox, page_size: int, earlier_moves: int
+) -> None:
+    """A move into the folder the item is already in (a new id) stamps the old id's tombstone and
+    the new row with ONE change number. A page that ends between them used to take the Add and
+    lose the Delete for good: the next page reads strictly above the watermark. The page now ends
+    before the pair instead, and is never longer than asked (the pair itself taken whole only when
+    it alone is longer than a page)."""
+    inbox = _folder(session, mailbox, SpecialFolder.INBOX)
+    items = [create_item(session, folder=inbox, subject=str(i)) for i in range(3)]
+    watermark = sync_folder_items(session, inbox, watermark=0, max_count=100).new_watermark
+    old_mids = []
+    for item in [*items[:earlier_moves], items[2]]:
+        old_mids.append(item.mid)
+        move_item(session, item, inbox, assign_new_mid=True)
+    old_mids = list(dict.fromkeys(old_mids))
+
+    deletes: list[int] = []
+    adds: list[int] = []
+    for _ in range(20):
+        page = sync_folder_items(session, inbox, watermark=watermark, max_count=page_size)
+        for change in page.item_changes:
+            (deletes if change.kind is ChangeKind.DELETE else adds).append(change.mid)
+        # A page is never longer than asked, but for a group of equal change numbers that is
+        # itself longer than the page.
+        assert len(page.item_changes) <= max(page_size, 2)
+        if page_size >= 2:
+            assert len(page.item_changes) <= page_size
+        watermark = page.new_watermark
+        if not page.more_available:
+            break
+    else:
+        pytest.fail("the paging never ended")
+    assert sorted(deletes) == sorted(old_mids)
+    assert sorted(adds) == sorted(items[i].mid for i in {*range(earlier_moves), 2})
+
+
 def test_exact_boundary_more_available(session: Session, mailbox: Mailbox) -> None:
     inbox = _folder(session, mailbox, SpecialFolder.INBOX)
     mids = [create_item(session, folder=inbox, subject=str(i)).mid for i in range(4)]

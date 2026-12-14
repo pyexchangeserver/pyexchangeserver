@@ -3,6 +3,19 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-16: a delta page ends before a group of equal change numbers that would straddle its limit
+
+A move into the folder an item is already in (a new id, so its old id must stop resolving) stamps the old id's
+tombstone and the new row with one change number, which the EWS Moved event pairs them by. The delta engine
+ends a page at a change number and the next page reads strictly above it, so a page ending between the two kept
+the Add and lost the Delete for good (found at EAS WindowSize 25 and EWS MaxChangesReturned 50 and 512).
+Decided: `sync_folder_items` ends a page BEFORE a group of equal change numbers that would straddle `max_count`
+(the group is the next page's first, `more_available` stays true), so a page is never longer than asked. Only a
+group that starts the page and is itself longer than `max_count` is taken whole. The alternative, a second change
+number for the new row, would have broken the pairing of the Moved event and the Add-versus-Change decision for
+the new id. To reverse: drop the group handling in `store/sync.py` and give the row its own number in
+`move_item`, re-pairing in `store/notifications.py`.
+
 ## PD-15: a folder subtree that crosses the IPM boundary is a Delete or an Add of every folder in it
 
 A device sees the IPM subtree only (`sync_hierarchy(scope_fid=...)`, watermark and change numbers, no list of

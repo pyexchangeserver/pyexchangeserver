@@ -18,7 +18,7 @@ last change emitted.
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -259,39 +259,60 @@ def sync_folder_items(
     else:
         live = session.scalars(live_q.limit(max_count + 1)).all()
 
-    tomb_q = (
-        select(ItemTombstone)
-        .where(
-            ItemTombstone.mailbox_id == folder.mailbox_id,
-            ItemTombstone.folder_fid == folder.fid,
-            ItemTombstone.change_number > watermark,
-        )
-        .order_by(ItemTombstone.change_number)
-        .limit(max_count + 1)
+    tomb_base = select(ItemTombstone).where(
+        ItemTombstone.mailbox_id == folder.mailbox_id,
+        ItemTombstone.folder_fid == folder.fid,
+        ItemTombstone.change_number > watermark,
     )
     if not include_associated:
         # Symmetric with the live query: a normal-scope sync must not surface
         # deletes of associated (FAI) items the client never saw as Adds.
-        tomb_q = tomb_q.where(ItemTombstone.is_associated.is_(False))
-    tombs = session.scalars(tomb_q).all()
+        tomb_base = tomb_base.where(ItemTombstone.is_associated.is_(False))
+    tomb_q = tomb_base.order_by(ItemTombstone.change_number)
+    tombs = session.scalars(tomb_q.limit(max_count + 1)).all()
 
-    merged = [_item_delta(item, watermark, class_fence) for item in live]
-    if window_member is not None:
-        for delta in merged:
-            if (
-                delta.kind in (ChangeKind.ADD, ChangeKind.CHANGE)
-                and delta.item is not None
-                and not window_member(delta.item)
-            ):
-                delta.kind = ChangeKind.SOFT_DELETE
-    merged += [
-        ItemDelta(kind=ChangeKind.DELETE, mid=t.mid, change_number=t.change_number, item=None)
-        for t in tombs
-    ]
+    def deltas(live_rows: Sequence[Item], tomb_rows: Sequence[ItemTombstone]) -> list[ItemDelta]:
+        out = [_item_delta(item, watermark, class_fence) for item in live_rows]
+        if window_member is not None:
+            for delta in out:
+                if (
+                    delta.kind in (ChangeKind.ADD, ChangeKind.CHANGE)
+                    and delta.item is not None
+                    and not window_member(delta.item)
+                ):
+                    delta.kind = ChangeKind.SOFT_DELETE
+        out += [
+            ItemDelta(kind=ChangeKind.DELETE, mid=t.mid, change_number=t.change_number, item=None)
+            for t in tomb_rows
+        ]
+        return out
+
+    merged = deltas(live, tombs)
     merged.sort(key=lambda d: d.change_number)
 
-    page = merged[:max_count]
     more = len(merged) > max_count
+    page = merged[:max_count]
+    if more and merged[max_count].change_number == merged[max_count - 1].change_number:
+        # The page would end between two changes that share a change number (a move into the
+        # folder it is already in stamps the old id's tombstone and the new row with one). The
+        # watermark is a change number and the next page reads strictly above it, so whatever of
+        # the pair is cut off here would be lost for good. The page therefore ends BEFORE the
+        # group (it is the next page's first), and so never runs over ``max_count``.
+        edge = merged[max_count - 1].change_number
+        page = [d for d in merged if d.change_number < edge]
+        if not page:
+            # The group starts the page and is itself larger than it: taken whole, the one case
+            # a page may run over.
+            group_live = session.scalars(live_q.where(Item.change_number == edge)).all()
+            if window_member is not None and watermark == 0:
+                group_live = [item for item in group_live if window_member(item)]
+            group_tombs = session.scalars(tomb_q.where(ItemTombstone.change_number == edge)).all()
+            page = deltas(group_live, group_tombs)
+            later_live = session.scalars(live_q.where(Item.change_number > edge).limit(1)).first()
+            later_tomb = session.scalars(
+                tomb_q.where(ItemTombstone.change_number > edge).limit(1)
+            ).first()
+            more = later_live is not None or later_tomb is not None
     new_watermark = page[-1].change_number if page else watermark
     if scanned_to is not None and not more:
         # Everything after the watermark was read and what the window does not hold was dropped:
