@@ -6,8 +6,11 @@
 #
 # The command runs in the base image of the Dockerfile's runtime stage (CPython and Debian's SQLite,
 # the ones production runs) with uv (the version the Dockerfile copies) and git added. The checkout
-# is mounted at /src; the virtualenv and uv's cache live in Docker volumes, never in the checkout
-# (so its own .venv is untouched). Memory is capped (PYX_TEST_MEMORY, a whole number of GiB with a g, default 4g; swap 2g more).
+# is mounted at /src; the virtualenv and uv's cache live in Docker volumes, never in the checkout.
+# The virtualenv's volume is mounted over /src/.venv, where the ops tests look for the deployed
+# commands as on a systemd install (<checkout>/.venv/bin/pyexchange-admin); a .venv of the host's
+# own stays as it is, hidden from the container (Docker makes an empty .venv where there is none).
+# Memory is capped (PYX_TEST_MEMORY, a whole number of GiB with a g, default 4g; swap 2g more).
 # Needs Docker. Run it from a worktree, not from the live checkout.
 set -euo pipefail
 
@@ -34,6 +37,6 @@ if [ "$common" != "$root/.git" ]; then
 fi
 
 exec docker run --rm --init --memory "$memory" --memory-swap "$(( ${memory%g} + 2 ))g" \
-  -v "$root":/src "${git_mount[@]}" -v "pyx-test-venv-$volume_suffix":/venv -v pyx-test-uv-cache:/uvcache \
+  -v "$root":/src "${git_mount[@]}" -v "pyx-test-dotvenv-$volume_suffix":/src/.venv -v pyx-test-uv-cache:/uvcache \
   -w /src -e PYX_REHEARSAL -e COVERAGE_CORE -e COVERAGE_FILE \
   "$tag" bash -c 'cd /src && uv sync --frozen -q && exec "$@"' bash "$@"

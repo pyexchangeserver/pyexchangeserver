@@ -11,4 +11,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends git python3 sys
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 ENV UV_PYTHON=/usr/local/bin/python UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy \
-    UV_PROJECT_ENVIRONMENT=/venv UV_CACHE_DIR=/uvcache PYTHONDONTWRITEBYTECODE=1
+    UV_PROJECT_ENVIRONMENT=/src/.venv UV_CACHE_DIR=/uvcache PYTHONDONTWRITEBYTECODE=1

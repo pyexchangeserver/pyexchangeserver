@@ -114,7 +114,9 @@ scripts/full_suite.sh            # also runs the first-run rehearsal and records
 
 The release gate is `scripts/test_in_image.sh`: it runs `scripts/full_suite.sh` (or any command given to it)
 inside the base image of the Dockerfile's runtime stage, with the Dockerfile's uv and git added, the checkout
-mounted and the virtualenv kept outside it, memory capped (`PYX_TEST_MEMORY`, default `4g`). The tests then see
+mounted and the virtualenv in a Docker volume over its `.venv` (where the ops tests run the deployed commands
+from, as on a systemd install; a host's own `.venv` is left alone), memory capped (`PYX_TEST_MEMORY`, default
+`4g`). The tests then see
 the CPython and the Debian SQLite that production runs, which a host's or a CI runner's own Python may differ
 from (a SQLite built without URI support, a different allocator). CI (`.github/workflows/ci.yml`) runs in the
 same image, and `tests/ops/test_ci_image.py` keeps the two equal. `scripts/full_suite.sh` on its own tests
