@@ -156,6 +156,13 @@ SmartForward, EWS CreateItem and SendItem (through `outgoing.py`), authenticated
    smarthost (`PYEXCHANGE_SMARTHOST`) or straight to each recipient's MX. Status is kept per recipient: a
    transient failure retries only the recipients still pending, and a permanent failure produces a
    non-delivery report in the sender's Inbox (`smtp/dsn.py`).
+   A receiving server may take only a few recipients in one transaction and answer `452 4.5.3 Too many
+   recipients` to the rest (Microsoft 365 does, after the first). The relay then starts a new transaction on the
+   same connection for the recipients that got that answer (RFC 5321 section 4.5.3.1.10), again and again while a
+   round delivers to somebody, so one attempt reaches them all instead of one per retry. It stops when a round
+   makes no progress, when the server closes the connection or fails a transaction, after 500 extra rounds or
+   ten minutes; whoever is left is transient and goes by the normal backoff. Only a 452 with the enhanced code
+   4.5.3 (or none) starts a round; every other answer is what it was.
 
 Messages of one megabyte or more take one of two "large send" slots before they are prepared
 (`smtp/submission.py`), and the process hands memory back to the system when no large send is left

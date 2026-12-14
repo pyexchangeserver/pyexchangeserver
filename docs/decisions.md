@@ -3,6 +3,28 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-9: a 452 4.5.3 at RCPT starts new transactions on the same connection, within a budget
+
+Microsoft 365 answers the RCPTs after the first of a transaction with `452 4.5.3 Too many recipients`.
+RFC 5321 section 4.5.3.1.10 has the client send the message again, in a new transaction, to the
+recipients that got it; the relay (`smtp/outbound.py`, `_further_rounds`) does so on the same connection,
+for the smarthost and the direct-MX sender alike, while each round delivers to somebody. Judgement calls:
+
+* Only a 452 whose enhanced code is 4.5.3 or absent starts a round. A 452 with another code (4.2.2
+  mailbox full, 4.3.1 no storage) is about the recipient or the host, and a new transaction does not change
+  it; it keeps the transient outcome and the queue's backoff, as every other 4xx does.
+* At most 500 extra rounds (Exchange Online takes 500 recipients in a message, so even a far end that
+  takes one RCPT per transaction gets a whole message in one attempt) and at most ten minutes for all the
+  extra rounds of a connection (each command keeps its own 60 s timeout). What is left after either is the
+  452 transient outcome. A message of many megabytes to many recipients at such a far end is sent once for
+  each round: that is what the far end asks for; the cap on time bounds it.
+* A round that makes no progress, a connection the far end closes, or a transaction it fails ends the
+  rounds without raising: the recipients accepted before stay accepted (no duplicate, no false bounce),
+  the rest stay transient.
+
+Reverse: set `MAX_EXTRA_ROUNDS` to 0 in `smtp/outbound.py` (the previous behaviour: one recipient per queue
+retry), or change `_too_many_recipients` to take other answers.
+
 ## PD-8: trusted forwarders are a per-user list, and the provider must vouch for the DMARC pass
 
 Mail a user forwards here from an Outlook.com or Gmail account has its body rebuilt, so the original

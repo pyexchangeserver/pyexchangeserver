@@ -18,6 +18,10 @@ All notable changes to this project are recorded here. The format follows
   the provider's own `Authentication-Results` say `dmarc=pass`. rspamd's Junk verdict still applies. New
   setting `PYEXCHANGE_FORWARDER_PROVIDERS` adds domains (a Google Workspace domain, say); new table
   `trusted_forwarder` (migration `d7a3c9e1f5b8`). See `docs/decisions.md` (PD-8).
+* Outbound mail to a server that takes few recipients per transaction (Microsoft 365 answers `452 4.5.3 Too
+  many recipients` after the first) reaches all of them in one attempt: the relay sends the message again on the
+  same connection to the recipients that got the 452 (RFC 5321 section 4.5.3.1.10), while each round delivers
+  to somebody. Before, they arrived one per queue retry, an hour or more later. See `docs/architecture.md`.
 * Send later: the web mail compose panel can schedule a message for a time up to a year ahead (a *Scheduled*
   view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
   honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent

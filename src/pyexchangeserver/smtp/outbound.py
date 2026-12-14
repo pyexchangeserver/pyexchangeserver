@@ -174,29 +174,105 @@ async def _smtp_send(
             wire = {wire_address(r): r for r in recipients}
             wire_rcpts = list(wire)
             try:
-                if isinstance(mime, StreamedMessage):
-                    errors, message = await send_streamed(client, wire_sender, wire_rcpts, mime)
-                else:
-                    await client._ehlo_or_helo_if_needed()
-                    options = mail_options_for(
-                        client,
-                        wire_sender,
-                        wire_rcpts,
-                        header_8bit=utf8_headers(mime[: _header_end(mime)]),
-                        body_8bit=not mime.isascii(),
-                    )
-                    errors, message = await client.sendmail(
-                        wire_sender, wire_rcpts, mime, mail_options=options
-                    )
+                errors, message = await _transaction(client, mime, wire_sender, wire_rcpts)
             except aiosmtplib.SMTPRecipientsRefused as exc:
                 for refused in exc.recipients:
                     refused.recipient = wire.get(refused.recipient, refused.recipient)
                 raise
+            errors = await _further_rounds(client, mime, wire_sender, errors)
             errors = {wire.get(r, r): response for r, response in errors.items()}
     finally:
         info.ms = int((time.monotonic() - started) * 1000)
     info.reply_code, info.reply_text = 250, message
     return errors, message
+
+
+#: [RFC 5321] §4.5.3.1.10: a server may answer 452 to the RCPTs past the number it takes in one
+#: transaction, and the client is then to send the message again, in a new transaction, to those
+#: recipients. Microsoft 365 does it after the first RCPT of some tenants' connections.
+TOO_MANY_RECIPIENTS = 452
+#: Upper bound on the extra transactions a connection carries after the first: Exchange Online
+#: takes at most 500 recipients in a message, so even a server that accepts one RCPT in a
+#: transaction gets all of one message's recipients in one attempt. The rounds also end when one
+#: makes no progress, so this only bounds a server that keeps taking one.
+MAX_EXTRA_ROUNDS = 500
+#: Upper bound on the time the extra transactions of a connection may take together, for a large
+#: message sent a recipient at a time over a slow link: what is left after that is retried by the
+#: queue, as every transient answer is. Each command still has its own timeout.
+EXTRA_ROUNDS_BUDGET = 600.0
+
+_ENHANCED_STATUS = re.compile(r"^\s*(\d\.\d{1,3}\.\d{1,3})\b")
+
+
+def _too_many_recipients(response: aiosmtplib.SMTPResponse) -> bool:
+    """Whether a RCPT answer says "not in this transaction": 452, with 4.5.3 as its enhanced code
+    or none. A 452 with another enhanced code (4.2.2 mailbox full, 4.3.1 no storage) is about the
+    recipient or the host, which a new transaction does not change."""
+    if response.code != TOO_MANY_RECIPIENTS:
+        return False
+    found = _ENHANCED_STATUS.match(response.message)
+    return found is None or found.group(1) == "4.5.3"
+
+
+async def _transaction(
+    client: aiosmtplib.SMTP,
+    mime: bytes | StreamedMessage,
+    wire_sender: str,
+    wire_rcpts: list[str],
+) -> tuple[dict[str, aiosmtplib.SMTPResponse], str]:
+    """One mail transaction (MAIL, RCPT for each, DATA) of ``mime`` on the open ``client``: what
+    ``sendmail`` returns, or raises. A StreamedMessage is read afresh from the stored copy."""
+    if isinstance(mime, StreamedMessage):
+        return await send_streamed(client, wire_sender, wire_rcpts, mime)
+    await client._ehlo_or_helo_if_needed()
+    options = mail_options_for(
+        client,
+        wire_sender,
+        wire_rcpts,
+        header_8bit=utf8_headers(mime[: _header_end(mime)]),
+        body_8bit=not mime.isascii(),
+    )
+    return await client.sendmail(wire_sender, wire_rcpts, mime, mail_options=options)
+
+
+async def _further_rounds(
+    client: aiosmtplib.SMTP,
+    mime: bytes | StreamedMessage,
+    wire_sender: str,
+    errors: dict[str, aiosmtplib.SMTPResponse],
+) -> dict[str, aiosmtplib.SMTPResponse]:
+    """The refusals of a transaction that delivered, after new transactions on the same connection
+    for the recipients it refused with 452 (see :data:`TOO_MANY_RECIPIENTS`).
+
+    A round starts only when the one before delivered to somebody, so the rounds end: at the latest
+    when nobody is left, and earlier when a round makes no progress (every RCPT refused), when the
+    server closes the connection or fails the transaction, or when :data:`MAX_EXTRA_ROUNDS` or
+    :data:`EXTRA_ROUNDS_BUDGET` is used up. What is left is what the first transaction would have
+    returned for it: the 452 answer, a transient outcome for the queue to retry. This never raises
+    (apart from a cancellation): whoever was accepted was delivered, and an exception here would
+    make the caller forget that and send to them again.
+    """
+    started = time.monotonic()
+    rounds = 0
+    while rounds < MAX_EXTRA_ROUNDS and time.monotonic() - started < EXTRA_ROUNDS_BUDGET:
+        again = [r for r, response in errors.items() if _too_many_recipients(response)]
+        if not again:
+            break
+        rounds += 1
+        try:
+            round_errors, _ = await _transaction(client, mime, wire_sender, again)
+        except aiosmtplib.SMTPRecipientsRefused:
+            break  # nobody was accepted: no progress
+        except Exception as exc:  # noqa: BLE001 - the earlier rounds delivered; see the docstring
+            logger.info(
+                "outbound: round %d for %d recipients refused with 452 ended (%s)",
+                rounds + 1,
+                len(again),
+                type(exc).__name__,
+            )
+            break
+        errors = {r: e for r, e in errors.items() if r not in again} | round_errors
+    return errors
 
 
 # (envelope_from, recipients, mime_bytes) -> {recipient: RecipientOutcome for EVERY input
@@ -739,6 +815,12 @@ def direct_mx_sender(
     mail) or, once retries are exhausted, falsely bounce mail that was in
     fact delivered — exactly what the module docstring promises never
     happens.
+
+    A domain's recipients that the host refuses with ``452 4.5.3`` (too many recipients in this
+    transaction; Microsoft 365 does it after the first) are sent in new transactions on the same
+    connection while each makes progress (:func:`_further_rounds`), so the one attempt delivers to
+    them all; what is left is transient as before. This changes none of the promises above: the
+    rounds never raise, and an accepted recipient is never asked about again.
 
     ``resolve`` is injectable for tests (defaults to :func:`.mx.resolve_mx`);
     it is always awaited via ``asyncio.to_thread`` since dnspython is
