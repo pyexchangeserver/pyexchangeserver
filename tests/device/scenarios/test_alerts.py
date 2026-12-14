@@ -99,11 +99,12 @@ async def test_c11_alert_none_set_on_the_mac_sticks(world: World) -> None:
     )
     (phone,) = (await world.iphone.sync("Calendar")).changed
     assert "Reminder" not in eas_fields(phone)
-    assert await _mac_alert(world) == ("false", None)
+    # Off, and the minutes it had are kept for a later "on" (as Exchange keeps them; PD-13).
+    assert await _mac_alert(world) == ("false", "15")
 
     # The phone re-sends the event without an alert (as it does on any edit): still none.
     await world.iphone.change("Calendar", server_id, _event("Standup", alert=None))
-    assert await _mac_alert(world) == ("false", None)
+    assert await _mac_alert(world) == ("false", "15")
 
 
 async def test_c11_a_custom_alert_changed_on_the_mac(world: World) -> None:
