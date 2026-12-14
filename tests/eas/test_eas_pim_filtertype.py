@@ -672,11 +672,12 @@ async def test_soft_deletes_page_under_window_size_and_are_each_sent_once(
     assert not _has_more(page)
 
 
-async def test_a_cutoff_inside_a_group_sharing_its_end_still_drops_the_whole_group(
+async def test_a_cutoff_inside_a_run_sharing_its_end_pages_exactly_window_size(
     eas: Fixture, clock: _Clock
 ) -> None:
-    """A page ends at an instant three events share: all three go in that page (the cursor is an
-    instant, so a split group could be neither repeated nor skipped)."""
+    """Three events end at one instant and WindowSize is 2: a page is two SoftDeletes, also
+    where it ends inside the three (the sent ones are no longer held, so the next page picks up
+    the third and nothing is repeated or skipped)."""
     factory, client = eas
     for n in range(3):
         _appt(factory, f"same end {n}", datetime(2026, 5, 1, 9, tzinfo=UTC))
@@ -685,11 +686,62 @@ async def test_a_cutoff_inside_a_group_sharing_its_end_still_drops_the_whole_gro
     eas_client = _client(client)
     key, _ = await _load(eas_client, fid, filter_type=0)
     page = await eas_client.sync(fid, key, filter_type=4, window_size=2)
-    assert len(_ids(page, "SoftDelete")) == 3  # the budget of 2 stretches over the group
+    assert len(_ids(page, "SoftDelete")) == 2
     assert _has_more(page)
     last = await eas_client.sync(fid, _text(page, "SyncKey"), filter_type=4, window_size=2)
-    assert _named(factory, last, "SoftDelete") == {"later"}
+    assert len(_ids(last, "SoftDelete")) == 2
     assert not _has_more(last)
+    assert _named(factory, page, "SoftDelete") | _named(factory, last, "SoftDelete") == {
+        "same end 0",
+        "same end 1",
+        "same end 2",
+        "later",
+    }
+
+
+async def test_completed_tasks_share_one_horizon_and_still_page_by_window_size(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """Every completed task has the same horizon, so enabling "incomplete only" over many of them
+    is one run of equal instants: WindowSize 2 gives pages of 2 SoftDeletes, not of all 13."""
+    factory, client = eas
+    done = {_task(factory, f"done{n}", complete=True) for n in range(13)}
+    _task(factory, "open", complete=False)
+    fid = _fid(factory, SpecialFolder.TASKS)
+    eas_client = _client(client)
+    key, _ = await _load(eas_client, fid, filter_type=0)
+    gone: list[str] = []
+    for _ in range(10):
+        page = await eas_client.sync(fid, key, filter_type=8, window_size=2)
+        sent = _ids(page, "SoftDelete")
+        assert len(sent) <= 2
+        gone += sent
+        key = _text(page, "SyncKey")
+        if not _has_more(page):
+            break
+    assert sorted(gone) == sorted(done)
+
+
+async def test_widening_tasks_pages_through_one_horizon_without_skipping_any(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """8 -> 0 re-Adds the completed tasks, which share one horizon, 2 to a page."""
+    factory, client = eas
+    done = {_task(factory, f"done{n}", complete=True) for n in range(5)}
+    _task(factory, "open", complete=False)
+    fid = _fid(factory, SpecialFolder.TASKS)
+    eas_client = _client(client)
+    key, _ = await _load(eas_client, fid, filter_type=8)
+    added: list[str] = []
+    for _ in range(10):
+        page = await eas_client.sync(fid, key, filter_type=0, window_size=2, body_type=1)
+        sent = _ids(page, "Add")
+        assert len(sent) <= 2
+        added += sent
+        key = _text(page, "SyncKey")
+        if not _has_more(page):
+            break
+    assert sorted(added) == sorted(done)
 
 
 async def test_priming_again_clears_the_calendar_window_cursor(eas: Fixture, clock: _Clock) -> None:

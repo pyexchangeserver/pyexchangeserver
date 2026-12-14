@@ -1307,16 +1307,6 @@ def _horizons(
     return [(window.horizon(item), item) for item in items if fence.serves(item.message_class)]
 
 
-def _whole_groups(instants: Sequence[datetime], budget: int) -> int:
-    """How many leading rows, sorted by ``instants``, make a page of about ``budget``: the budget,
-    extended over the rows sharing the instant it ends on. A page's cursor is an instant, so a
-    page that split such a group could neither repeat it nor skip the rest."""
-    count = min(budget, len(instants))
-    while 0 < count < len(instants) and instants[count] == instants[count - 1]:
-        count += 1
-    return count
-
-
 def _exit_set_pim(
     session: Session,
     folder: Folder,
@@ -1329,7 +1319,11 @@ def _exit_set_pim(
     """:func:`_exit_set` for a Calendar or Tasks window: the items whose horizon lies in
     ``[boundary, cutoff)`` (below the cutoff when the boundary is absent), oldest first. ``exclude``
     are the mids the delta page already tells the client to drop. Returns (mids, more, reached);
-    reached is the instant just past the last page, the cutoff when everything fitted."""
+    reached is the horizon of the last item sent, the cutoff when everything fitted.
+
+    A page is exactly ``budget`` items, also inside a run of items sharing one horizon (every
+    completed task has the same): the next page reads from ``reached`` INCLUSIVE and what was sent
+    is no longer held, so nothing is sent twice and nothing is skipped."""
     cutoff = window.cutoff
     assert cutoff is not None
     leaving = sorted(
@@ -1341,11 +1335,10 @@ def _exit_set_pim(
         and item.mid not in exclude
         and item.mid in held_mids
     )
-    count = _whole_groups([horizon for horizon, _mid in leaving], budget)
-    page = leaving[:count]
-    if count >= len(leaving):
+    page = leaving[:budget]
+    if len(page) >= len(leaving):
         return [mid for _horizon, mid in page], False, cutoff
-    return [mid for _horizon, mid in page], True, page[-1][0] + timedelta(microseconds=1)
+    return [mid for _horizon, mid in page], True, page[-1][0]
 
 
 def _backfill_set_pim(
@@ -1359,7 +1352,9 @@ def _backfill_set_pim(
 ) -> tuple[list[Item], bool, datetime | None]:
     """:func:`_backfill_set` for a Calendar or Tasks window: the items whose horizon lies in
     ``[cutoff, boundary)`` (below the boundary when the window is off), newest first. Returns
-    (items, more, the oldest horizon sent | None-if-drained)."""
+    (items, more, the cursor for the next page | None-if-drained). As in :func:`_backfill_set`
+    the cursor of a page is its oldest horizon plus a microsecond, so a run of equal horizons can
+    be cut anywhere."""
     cutoff = window.cutoff
     returning = [
         (horizon, item)
@@ -1372,10 +1367,10 @@ def _backfill_set_pim(
     ]
     returning.sort(key=lambda row: row[1].mid)
     returning.sort(key=lambda row: row[0], reverse=True)  # stable: newest first, ties by mid
-    count = _whole_groups([horizon for horizon, _item in returning], budget)
-    page = returning[:count]
-    more = count < len(returning)
-    return [item for _horizon, item in page], more, page[-1][0] if more else None
+    page = returning[:budget]
+    more = len(page) < len(returning)
+    cursor = page[-1][0] + timedelta(microseconds=1) if more else None
+    return [item for _horizon, item in page], more, cursor
 
 
 def _compute_synthetics(

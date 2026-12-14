@@ -3,6 +3,22 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-18: a Calendar or Tasks window page is exactly WindowSize items; a run of equal horizons is cut anywhere
+
+The window engine for Calendar and Tasks (`eas/syncwindow.py`) places an item by one instant, its horizon, and
+its page cursor is an instant. To keep a page from splitting a group of items sharing one instant it used to
+stretch the page over the whole group. All completed tasks share one horizon, so enabling "incomplete only"
+over a Tasks folder answered WindowSize 2 with every completed task in one page (13 SoftDeletes seen), against
+[MS-ASCMD] WindowSize. Decided: a page is exactly the budget, in (horizon, ServerId) order, and the cursor is
+the horizon of the last item sent (inclusive, narrowing) or that plus one microsecond (widening, newest
+first). That is safe because the engine only ever offers items by what the device holds: a SoftDelete leaves
+the held record when the response is acknowledged and an Add enters it, so a page that re-reads the instant it
+stopped on never repeats an item and never skips one. Email's backfill got the same cursor (the date plus one
+microsecond) for the same reason: its next page used to start strictly below the last date and skipped the
+rest of a run of equal dates. The alternative, a (horizon, id) pair in the stored cursor, would have changed
+the cursor format for no gain while the held record exists. To reverse: restore the stretch (`_whole_groups`,
+in the history of `eas/commands/sync.py`).
+
 ## PD-17: Sync `Conflict`: only an explicit 1 makes the server win (a deviation from the spec's default)
 
 [MS-ASCMD] 2.2.3.34 says `Conflict` 0 means the client wins and 1 or an absent element means the server
