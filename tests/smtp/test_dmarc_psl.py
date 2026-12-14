@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 
+import dns.resolver
 import pytest
 
 from pyexchangeserver.smtp.inbound import (
@@ -420,3 +421,29 @@ def test_the_list_is_bundled_no_network_is_needed(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     assert organizational_domain("a.b.example.co.uk") == "example.co.uk"
     assert _aligned("news.example.com", "bounce.example.com") is True
+
+
+def test_a_lookup_nobody_answered_is_a_temperror_as_a_timeout_is() -> None:
+    """SERVFAIL (or REFUSED from every server) is dnspython's ``NoNameservers``: the policy could
+    not be read, which is not "no record"."""
+
+    def resolver(name: str) -> str | None:
+        raise dns.resolver.NoNameservers()
+
+    result, method, disposition = evaluate_dmarc(
+        "news.example.com", "fail", "x.invalid", "fail", None, resolver=resolver
+    )
+    assert (result, disposition) == ("temperror", SpecialFolder.INBOX)
+    assert method == "dmarc=temperror header.from=news.example.com"
+
+
+def test_an_organizational_lookup_nobody_answered_degrades_to_no_record() -> None:
+    def resolver(name: str) -> str | None:
+        if name == "_dmarc.news.example.com":
+            return None
+        raise dns.resolver.NoNameservers()
+
+    result, _method, disposition = evaluate_dmarc(
+        "news.example.com", "fail", "x.invalid", "fail", None, resolver=resolver
+    )
+    assert (result, disposition) == ("none", SpecialFolder.INBOX)

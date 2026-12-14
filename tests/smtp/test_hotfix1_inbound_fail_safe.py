@@ -410,12 +410,15 @@ def test_an_exception_in_arc_keeps_the_disposition_dmarc_decided(
 # ``temperror`` and the Inbox, as before this fix (nobody gains by it: a resolver outage must not
 # Junk everything), and any other exception is ``temperror`` and Junk (the input's own, or a bug).
 
-#: What a lookup that times out raises, in its two spellings: dnspython's, and the builtin one (the
-#: budget's, and what this repository's tests have always injected). Built when used: an
+#: What a lookup that times out raises, in its spellings: dnspython's, the builtin one (the
+#: budget's, and what this repository's tests have always injected), and the one of a lookup that
+#: no server answered. Built when used: an
 #: exception raised twice collects the tracebacks of both.
 TIMEOUTS: dict[str, Callable[[], Exception]] = {
     "dnspython": dns.resolver.LifetimeTimeout,
     "builtin": lambda: TimeoutError("dns"),
+    # SERVFAIL (or REFUSED) from every server: a lookup nobody answered, a timeout's twin
+    "unanswered": dns.resolver.NoNameservers,
 }
 #: Failures that are no timeout: the input's (a From domain dnspython cannot take) and a bug.
 OTHER_FAILURES: dict[str, Callable[[], Exception]] = {

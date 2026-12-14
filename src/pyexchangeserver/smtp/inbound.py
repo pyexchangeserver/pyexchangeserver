@@ -1344,6 +1344,12 @@ def _aligned(a: str, b: str, *, strict: bool = False) -> bool:
     return organizational_domain(a) == organizational_domain(b)
 
 
+def _new_dmarc_resolver() -> dns.resolver.Resolver:
+    """The resolver :func:`_default_dmarc_resolver` asks (the system's); a seam for tests, which
+    point it at a name server of their own."""
+    return dns.resolver.Resolver()
+
+
 def _default_dmarc_resolver(name: str) -> str | None:
     """Bounded default DMARC TXT resolver.
 
@@ -1353,12 +1359,17 @@ def _default_dmarc_resolver(name: str) -> str | None:
     resolver for an attacker-chosen ``_dmarc.<domain>`` name surfaces as a
     lookup failure within the budget rather than holding the thread open
     indefinitely.
+
+    Only a name that does not exist (NXDOMAIN, or no TXT record) answers ``None``, "no record". A
+    lookup that could not be answered (a timeout, SERVFAIL or REFUSED from every server, which
+    dnspython raises as ``NoNameservers``) raises, and :func:`evaluate_dmarc` treats it as it does a
+    timeout.
     """
-    resolver = dns.resolver.Resolver()
+    resolver = _new_dmarc_resolver()
     resolver.lifetime = DNS_LOOKUP_TIMEOUT
     try:
         answer = resolver.resolve(name, "TXT", raise_on_no_answer=False)
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoNameservers):
+    except dns.resolver.NXDOMAIN:
         return None
     for rrset in answer.response.answer:
         if rrset.rdtype == dns.rdatatype.TXT:
@@ -1606,7 +1617,8 @@ def evaluate_dmarc(
       name servers: one of its own that never answers would otherwise clear the victim's
       ``p=reject`` out of the evaluation, with no malformed byte in the message.
     * A single From domain: a DNS TIMEOUT (``dns.exception.Timeout``, which the resolver's
-      ``LifetimeTimeout`` is, or the ``TimeoutError`` of a budget spent before the
+      ``LifetimeTimeout`` is, a lookup that every server answered with SERVFAIL or REFUSED,
+      ``dns.resolver.NoNameservers``, or the ``TimeoutError`` of a budget spent before the
       Organizational-Domain lookup) is ``temperror`` and the Inbox, as it was before H-1. The
       name is the From domain itself, whose name servers are not the sender's to stall (a spoof
       is of somebody else's domain), so a timeout there is our resolver's or the network's: no
@@ -1671,8 +1683,9 @@ def evaluate_dmarc(
 
     try:
         record, is_own_domain = _lookup_dmarc_policy_record(from_domain, resolver, deadline)
-    except (dns.exception.Timeout, TimeoutError):
-        # (a DNS timeout, or the budget spent: the Inbox as before; the docstring says why)
+    except (dns.exception.Timeout, dns.resolver.NoNameservers, TimeoutError):
+        # (a DNS timeout or a lookup nobody answered (SERVFAIL, REFUSED), or the budget spent: the
+        # Inbox as before; the docstring says why)
         return (
             "temperror",
             f"dmarc=temperror{_dmarc_from_clause(from_domain)}",

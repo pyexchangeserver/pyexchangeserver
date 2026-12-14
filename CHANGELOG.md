@@ -12,6 +12,9 @@ All notable changes to this project are recorded here. The format follows
   was) and DMARC reports `temperror` for an aligned signature that could not be checked. A key that does not
   exist (NXDOMAIN, or no TXT record) is still `fail`. A trusted sealer's ARC override still needs a
   validated chain. Tested against a real name server in the test process (`tests/support/fake_dns.py`).
+  The same for a DMARC policy lookup: SERVFAIL (or REFUSED from every server) used to read as "no DMARC
+  record" (`dmarc=none`, Inbox); it is now `dmarc=temperror`, filed as a timeout is (Inbox for a single From
+  domain, Junk for several). NXDOMAIN or no TXT record is still "no record".
 * Trusted forwarders: under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they
   forward their own mail from. Mail from such an account that is in Junk only because the original sender's
   DMARC failed in forwarding goes to that user's Inbox instead, when SPF for the envelope sender passed and
