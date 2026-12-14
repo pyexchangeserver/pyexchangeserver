@@ -520,3 +520,64 @@ async def test_get_changes_zero_suppresses_synthetics(eas: Fixture, clock: _Cloc
     result = await _sync_get_changes_zero(eas_client, fid, key, filter_type=3)
     assert _soft_deleted(result) == set()
     assert _cached_options(factory, fid).get("window_start") == before.get("window_start")
+
+
+async def _all_pages(
+    eas_client: EasClient, fid: str, key: str, tag: str, *, filter_type: int, window_size: int
+) -> tuple[list[str], int]:
+    """Follow MoreAvailable from ``key`` and return every ServerId sent under ``tag`` (Add or
+    SoftDelete) in order, and the number of pages."""
+    sent: list[str] = []
+    pages = 0
+    while pages < 10:
+        page = await eas_client.sync_poll(
+            fid, key, filter_type=filter_type, body_type=1, window_size=window_size
+        )
+        if page is None:
+            break
+        pages += 1
+        sent += _added_ids(page) if tag == "Add" else sorted(_soft_deleted(page))
+        key = _text(page, "SyncKey")
+        if not _has_more(page):
+            break
+    return sent, pages
+
+
+async def test_widen_pages_through_a_run_of_equal_dates_without_skipping_any(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """Widening 3 -> 0 backfills in pages. 26 older messages share one received instant and a page
+    holds 25: the page boundary falls inside the run, and the one not yet sent is still Added."""
+    factory, client = eas
+    old = [_deliver(factory, f"old{n}", days_old=20) for n in range(26)]
+    with session_scope(factory) as session:
+        for item in session.scalars(select(Item).where(Item.subject.like("old%"))):
+            item.date_received = NOW - timedelta(days=20)
+    _deliver(factory, "recent", days_old=2)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    added, pages = await _all_pages(eas_client, fid, key, "Add", filter_type=0, window_size=25)
+    assert sorted(added) == sorted(old)  # all 26, each once
+    assert pages == 2
+
+
+async def test_shrink_pages_through_a_run_of_equal_dates_without_skipping_any(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """The narrowing side of the same hole: 26 messages leave the window at one instant, 25 to a
+    page."""
+    factory, client = eas
+    old = [_deliver(factory, f"old{n}", days_old=20) for n in range(26)]
+    with session_scope(factory) as session:
+        for item in session.scalars(select(Item).where(Item.subject.like("old%"))):
+            item.date_received = NOW - timedelta(days=20)
+    _deliver(factory, "recent", days_old=2)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid)
+    gone, pages = await _all_pages(
+        eas_client, fid, key, "SoftDelete", filter_type=3, window_size=25
+    )
+    assert sorted(gone) == sorted(old)
+    assert pages == 2

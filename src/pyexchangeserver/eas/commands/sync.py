@@ -1253,7 +1253,12 @@ def _backfill_set(
     """Items re-entering the window (``[cutoff, boundary)``, or ``< boundary`` when
     the filter turned off) that the device does not hold → Add, NEWEST first (the user sees
     recent mail arrive first). ``exclude`` drops mids already in the delta page (handled as upgrades
-    or already-Adds). Returns (items, more, oldest-emitted-date | None-if-drained).
+    or already-Adds). Returns (items, more, the cursor for the next page | None-if-drained).
+
+    The cursor of a page that stops inside a run of equal dates is that date plus one microsecond:
+    the next page reads ``date_received < cursor``, so the rows of the date it stopped on are read
+    again, and the ones already sent are not Added twice because they are in ``held_mids`` by then.
+    A cursor at the date itself would skip the rest of the run for good.
     """
     query = (
         select(Item)
@@ -1277,8 +1282,8 @@ def _backfill_set(
     rows = session.scalars(query).all()
     more = len(rows) > budget
     emitted = list(rows[:budget])
-    oldest = emitted[-1].date_received if more else None
-    return emitted, more, oldest
+    last = emitted[-1].date_received if more else None  # (the query holds no NULL date)
+    return emitted, more, last + timedelta(microseconds=1) if last is not None else None
 
 
 def _horizons(
