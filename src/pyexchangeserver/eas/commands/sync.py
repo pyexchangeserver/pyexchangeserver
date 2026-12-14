@@ -279,20 +279,37 @@ def _int(element: Element | None) -> int | None:
         return None
 
 
-def _window_size(collection: Element, request_window: int | None) -> int:
-    """Effective window: the Collection-level WindowSize wins, then the
-    Sync-level one ([MS-ASCMD] 2.2.3.199: child of Sync from 14.0, of
-    Collection in earlier versions), then the default of 100 (R4767)."""
-    value = _int(collection.find("WindowSize"))
-    if value is None:
-        value = request_window
-    if value is None:
-        return DEFAULT_WINDOW
+def _clamp_window(value: int) -> int:
     if value <= 0 or value > MAX_WINDOW:
         value = MAX_WINDOW
     # Exchange never fills the maximum window: with WindowSize 512 it sends
     # fewer than 512 updates (R4764, captured by MSASCMD_S19_TC37).
     return min(value, MAX_WINDOW - 1)
+
+
+class _ChangeLimit:
+    """The WindowSize of one Sync request. A Collection's own WindowSize limits that collection;
+    the one that is a child of Sync ([MS-ASCMD] 2.2.3.199, from 14.0) limits the changes of ALL the
+    collections together, and a collection without its own takes it as its own too. The collections
+    are served in request order and spend what is left: one the global limit has run out for is
+    sent nothing and answered MoreAvailable when something is pending (:meth:`window` is 0)."""
+
+    def __init__(self, request_window: int | None) -> None:
+        self.total = None if request_window is None else _clamp_window(request_window)
+        self.left = self.total
+
+    def window(self, collection: Element) -> int:
+        """The most changes ``collection`` may carry now (R4767: the default is 100)."""
+        value = _int(collection.find("WindowSize"))
+        if value is not None:
+            own = _clamp_window(value)
+        else:
+            own = DEFAULT_WINDOW if self.total is None else self.total
+        return own if self.left is None else min(own, self.left)
+
+    def spend(self, changes: int) -> None:
+        if self.left is not None:
+            self.left = max(0, self.left - changes)
 
 
 def _default_options(collection: Element) -> Element | None:
@@ -1609,7 +1626,7 @@ def _serialize_ri_collection(
 
 
 def _serialize_collection(
-    ctx: EasContext, collection: Element, request_window: int | None, fetch_budget: _FetchBudget
+    ctx: EasContext, collection: Element, limit: _ChangeLimit, fetch_budget: _FetchBudget
 ) -> Element | None:
     """Build one response Collection, or None when there is nothing to say.
 
@@ -1621,7 +1638,8 @@ def _serialize_collection(
     FindServerIdList (TestSuiteBase.cs:566) dereferences Commands without a
     null check whenever a Collection block is present at all.
 
-    ``fetch_budget`` is the Fetch budget of the whole request, shared by its collections.
+    ``fetch_budget`` is the Fetch budget of the whole request, shared by its collections, and
+    ``limit`` its WindowSize.
     """
     mailbox = mailbox_for(ctx.session, ctx.user)
     epoch = mailbox.sync_epoch
@@ -1709,7 +1727,12 @@ def _serialize_collection(
     # Email is the fallback for folders whose class has no registered serializer.
     data_class = for_folder(folder.folder_class) or for_folder("IPF.Note")
     assert data_class is not None
-    window = _window_size(collection, request_window)
+    window = limit.window(collection)
+    # The request's global WindowSize is spent: this collection is sent no changes. They are looked
+    # for (one is enough) so that the answer can say MoreAvailable, and held back like a
+    # GetChanges=0 (the key is not moved past what was not sent).
+    starved = window == 0
+    window = max(window, 1)
     # FilterType window: email floors on date received, a Calendar on when an appointment
     # ends (4-7) and Tasks on completion (8) -- see ..syncwindow. A fresh iPhone at FilterType 5
     # thereby pulls one month from watermark 0, not the multi-year mailbox or calendar.
@@ -1765,7 +1788,10 @@ def _serialize_collection(
         ]
     get_changes = collection.find("GetChanges")
     get_changes_false = get_changes is not None and get_changes.text == "0"
-    if get_changes_false:
+    owed_more = False  # nothing sent, because the page is full or the global limit is spent
+    if starved and not get_changes_false:
+        owed_more = bool(delta.item_changes) or delta.more_available
+    if get_changes_false or starved:
         # GetChanges=0 (FALSE) on a non-zero SyncKey: the client does not want
         # server changes returned ([MS-ASCMD] R3125, S19_TC26). Suppress the
         # delta; with no client Commands this falls through to the empty
@@ -1816,18 +1842,18 @@ def _serialize_collection(
         "prev_window_start" if replay and "prev_window_start" in options else "window_start"
     )
     synth: _Synthetics | None = None
-    owed_more = False  # the delta page is full and the window movement still owes items
     if (is_email or pim is not None) and not get_changes_false:
         if parsed.watermark == 0:
             # From-scratch / re-prime / epoch-roll resync: the filtered delta
             # already bounds the client's visible window at the cutoff, so record
             # the boundary and emit NO synthetics. Written even when this sync goes
             # quiet or pages — later pages then see boundary == cutoff and idle.
-            _set_cursor(options, "window_start", cutoff)
-            options.pop("prev_window_start", None)
-            store_options(state, options)
+            if not starved:  # (a starved one sent nothing: the device has no window yet)
+                _set_cursor(options, "window_start", cutoff)
+                options.pop("prev_window_start", None)
+                store_options(state, options)
         elif not delta.more_available:
-            budget = window - len(delta.item_changes)
+            budget = 0 if starved else window - len(delta.item_changes)
             boundary = _resolve_boundary(state, options, presented)
             if boundary != cutoff:
                 # A page the delta alone fills has no room for what the window movement owes:
@@ -1847,7 +1873,7 @@ def _serialize_collection(
                 if budget > 0:
                     synth = plan
                 else:
-                    owed_more = bool(plan.soft_deletes or plan.backfill)
+                    owed_more = owed_more or bool(plan.soft_deletes or plan.backfill)
     if synth is not None and synth.upgrades:
         # Changed-while-hidden re-entry: a delta Change for an item the widen
         # re-admits must reach the client as a full Add (it cannot hold an item
@@ -1906,7 +1932,7 @@ def _serialize_collection(
         if synth is not None:
             synth.backfill = [item for item in synth.backfill if item.mid not in client_deleted]
 
-    if get_changes_false:
+    if get_changes_false or starved:
         # The GetChanges=0 hold (set above, alongside the delta suppression)
         # wins over `applied` unconditionally. Without this branch, a request
         # that combines GetChanges=0 with client Commands (applied=True) would
@@ -2022,6 +2048,11 @@ def _serialize_collection(
             result.add(commands_el)
     if delta.more_available or owed_more or (synth is not None and synth.more):
         result.add(Element(AIRSYNC, "MoreAvailable"))
+    limit.spend(
+        sum(1 for change in delta.item_changes if id(change) not in omit)
+        + len(soft_deletes)
+        + len(backfill)
+    )
     return result
 
 
@@ -2410,7 +2441,7 @@ def handle_sync(ctx: EasContext) -> Element | None:
             # attachments, whose ClientIds are recorded alongside), before the
             # first insert.
             _purge_stale_client_adds(ctx.session, ctx.device.id)
-        request_window = _int(ctx.request.find("WindowSize"))
+        limit = _ChangeLimit(_int(ctx.request.find("WindowSize")))
         fetch_budget = _FetchBudget()
         # One SAVEPOINT for everything the collections do: a root-level error raised by a later
         # collection answers the whole request with that Status, so nothing an earlier collection
@@ -2419,7 +2450,7 @@ def handle_sync(ctx: EasContext) -> Element | None:
             acks = [
                 ack
                 for c in requested
-                if (ack := _serialize_collection(ctx, c, request_window, fetch_budget)) is not None
+                if (ack := _serialize_collection(ctx, c, limit, fetch_budget)) is not None
             ]
     except SyncProtocolError as exc:
         forget_pending_sends(ctx.session)  # (the sends it queued went with the rows)

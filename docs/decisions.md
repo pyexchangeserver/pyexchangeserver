@@ -3,6 +3,21 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-19: the Sync-level WindowSize limits all collections together, served in request order
+
+[MS-ASCMD] makes the `WindowSize` that is a child of `Sync` a limit on the changes of ALL the collections,
+and a collection's own `WindowSize` a limit on that collection; both must hold. It used to be only the default
+of each collection (two collections under 2 sent 4 changes). Now a collection's limit is its own value, or
+the Sync-level one when it has none, or 100; and the collections are served in request order from what is left
+of the Sync-level one (`_ChangeLimit` in `eas/commands/sync.py`). Judgement calls: a collection the limit has
+run out for is sent no changes, its Commands are still applied, and it is answered MoreAvailable when something
+is pending (found by asking the store for one change); the answer moves its SyncKey on but holds its watermark
+(as GetChanges=0 does), so the next request resumes it. A request that has one Collection (the phone's shape,
+with its own WindowSize and none on Sync) behaves as before, as does one Collection under a Sync-level value
+alone. A device that always lists the same busy collection first can starve the later ones for as long as that
+one has changes; it only ever gets them in the same request, never lost. To reverse: make `_ChangeLimit.window`
+ignore `left`.
+
 ## PD-18: a Calendar or Tasks window page is exactly WindowSize items; a run of equal horizons is cut anywhere
 
 The window engine for Calendar and Tasks (`eas/syncwindow.py`) places an item by one instant, its horizon, and

@@ -974,3 +974,115 @@ async def test_s6_deleting_a_folder_removes_the_devices_sync_state_and_held_rows
     # the phone asking about the gone collection is told to re-FolderSync (Status 12)
     gone = await phone.sync(fid, key, body_type=1)
     assert _text(gone, "Status") == "12"
+
+
+# --------------------------------------------------------------------------- #
+# WindowSize: the one that is a child of Sync limits all the collections together
+# --------------------------------------------------------------------------- #
+
+
+def _items_in(factory: sessionmaker[Session], fid: str, count: int, prefix: str) -> None:
+    with session_scope(factory) as session:
+        folder = session.scalar(select(Folder).where(Folder.fid == int(fid)))
+        assert folder is not None
+        for n in range(count):
+            create_item(
+                session,
+                folder=folder,
+                message_class="IPM.Note",
+                subject=f"{prefix}{n}",
+                date_received=NOW,
+            )
+
+
+async def _multi_sync(
+    phone: EasClient,
+    keys: dict[str, str],
+    *,
+    global_window: int | None,
+    own_windows: dict[str, int] | None = None,
+) -> dict[str, Element]:
+    """One Sync over the collections in ``keys`` (fid -> SyncKey); the answers by collection id."""
+    request = Element("AirSync", "Sync")
+    collections = request.add(Element("AirSync", "Collections"))
+    for fid, key in keys.items():
+        collection = collections.add(Element("AirSync", "Collection"))
+        collection.add(Element("AirSync", "SyncKey", text=key))
+        collection.add(Element("AirSync", "CollectionId", text=fid))
+        collection.add(Element("AirSync", "GetChanges", text="1"))
+        if own_windows is not None and fid in own_windows:
+            collection.add(Element("AirSync", "WindowSize", text=str(own_windows[fid])))
+    if global_window is not None:
+        request.add(Element("AirSync", "WindowSize", text=str(global_window)))
+    response = await phone.send("Sync", request)
+    assert response is not None
+    out = response.find("Collections")
+    assert out is not None
+    return {_text(c, "CollectionId"): c for c in out.children}
+
+
+def _changes(collection: Element) -> list[str]:
+    commands = collection.find("Commands")
+    return [] if commands is None else [_text(cmd, "ServerId") for cmd in commands.children]
+
+
+async def test_a_global_window_size_limits_the_changes_of_all_collections_together(
+    eas: Fixture,
+) -> None:
+    """Sync WindowSize 2 over two collections holding three and four changes: 2 changes in all
+    per response, the collection the limit runs out for is answered MoreAvailable with none, and
+    following the keys delivers every change once."""
+    factory, client = eas
+    inbox = _fid(factory, SpecialFolder.INBOX)
+    other = _user_folder(factory, "Other")
+    phone = _client(client)
+    keys = {inbox: await _prime(phone, inbox), other: await _prime(phone, other)}
+    _items_in(factory, inbox, 3, "i")
+    _items_in(factory, other, 4, "o")
+    first = await _multi_sync(phone, keys, global_window=2)
+    assert len(_changes(first[inbox])) == 2
+    assert first[inbox].find("MoreAvailable") is not None
+    assert _changes(first[other]) == []
+    assert first[other].find("MoreAvailable") is not None  # cut short: it has changes waiting
+    seen = {fid: _changes(c) for fid, c in first.items()}
+    keys = {fid: _text(c, "SyncKey") for fid, c in first.items()}
+    for _ in range(10):
+        page = await _multi_sync(phone, keys, global_window=2)
+        assert sum(len(_changes(c)) for c in page.values()) <= 2
+        for fid, collection in page.items():
+            seen[fid] += _changes(collection)
+            keys[fid] = _text(collection, "SyncKey")
+        if all(c.find("MoreAvailable") is None for c in page.values()):
+            break
+    assert len(seen[inbox]) == 3 and len(seen[other]) == 4
+    assert len(set(seen[inbox])) == 3 and len(set(seen[other])) == 4
+
+
+async def test_a_collection_window_size_and_the_global_one_both_apply(eas: Fixture) -> None:
+    """The collection's own WindowSize limits it under a larger global one, and the global one
+    limits a collection that has none (or a larger one)."""
+    factory, client = eas
+    inbox = _fid(factory, SpecialFolder.INBOX)
+    other = _user_folder(factory, "Other")
+    phone = _client(client)
+    keys = {inbox: await _prime(phone, inbox), other: await _prime(phone, other)}
+    _items_in(factory, inbox, 5, "i")
+    _items_in(factory, other, 5, "o")
+    page = await _multi_sync(phone, keys, global_window=4, own_windows={inbox: 1, other: 10})
+    assert len(_changes(page[inbox])) == 1 and page[inbox].find("MoreAvailable") is not None
+    assert len(_changes(page[other])) == 3 and page[other].find("MoreAvailable") is not None
+    # Alone, a Sync-level WindowSize is the collection's own, as it always was.
+    alone = await _multi_sync(phone, {inbox: _text(page[inbox], "SyncKey")}, global_window=2)
+    assert len(_changes(alone[inbox])) == 2
+
+
+async def test_a_collection_window_size_without_a_global_one_is_unchanged(eas: Fixture) -> None:
+    """The phone's shape: one Collection with its own WindowSize and none on Sync."""
+    factory, client = eas
+    inbox = _fid(factory, SpecialFolder.INBOX)
+    phone = _client(client)
+    keys = {inbox: await _prime(phone, inbox)}
+    _items_in(factory, inbox, 30, "i")
+    page = await _multi_sync(phone, keys, global_window=None, own_windows={inbox: 25})
+    assert len(_changes(page[inbox])) == 25
+    assert page[inbox].find("MoreAvailable") is not None
