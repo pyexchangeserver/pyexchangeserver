@@ -611,3 +611,90 @@ async def test_ews_written_photo_reads_back_over_eas(eas_and_ews: EasEwsFixture)
     data = await _read_contact(eas_client, fid)
     assert _text(data, "Picture") == picture_b64
     assert base64.b64decode(_text(data, "Picture")) == picture_bytes
+
+
+async def _rename_over_eas(
+    eas_and_ews: tuple[sessionmaker[Session], TestClient, TestClient],
+    ews_fields_xml: str,
+    *names: Element,
+) -> dict[str, str | None]:
+    """An EWS-created contact renamed by an iPhone-style Change (no FileAs); the FileAs and
+    DisplayName an EWS client reads afterwards."""
+    factory, eas_http, ews_http = eas_and_ews
+    ews_client = EwsClient(ews_http, username="alice@example.com", password="pw")
+    (created,) = await ews_client.create_pim_item("Contact", ews_fields_xml)
+    node = created.find(f".//{{{NS_T}}}ItemId")
+    assert node is not None
+    item_id = node.get("Id") or ""
+    eas_client, fid = await _client((factory, eas_http))
+    primed = await eas_client.sync(fid, "0")
+    listed = await eas_client.sync(fid, _text(primed, "SyncKey"))
+    server_id = _text(_child(listed, "Commands", "Add"), "ServerId")
+    result = await eas_client.sync(
+        fid,
+        _text(listed, "SyncKey"),
+        commands=_picture_change_commands(server_id, *names),
+    )
+    assert _change_status(result) is None
+    (read,) = await ews_client.get_item(item_id, shape="AllProperties")
+    return {
+        name: (found.text if (found := read.find(f".//{{{NS_T}}}{name}")) is not None else None)
+        for name in ("FileAs", "DisplayName")
+    }
+
+
+def _new_name() -> tuple[Element, Element]:
+    return (
+        Element("Contacts", "FirstName", text="John"),
+        Element("Contacts", "LastName", text="Jones"),
+    )
+
+
+async def test_a_rename_without_file_as_moves_a_file_as_the_old_name_gave(
+    eas_and_ews: tuple[sessionmaker[Session], TestClient, TestClient],
+) -> None:
+    """The stored "Smith, John" is what the default rule builds from John Smith: renaming the
+    contact over EAS (which sends no FileAs) renames what an EWS client reads too."""
+    read = await _rename_over_eas(
+        eas_and_ews,
+        "<t:FileAs>Smith, John</t:FileAs><t:GivenName>John</t:GivenName>"
+        "<t:Surname>Smith</t:Surname>",
+        *_new_name(),
+    )
+    assert read == {"FileAs": "Jones, John", "DisplayName": "Jones, John"}
+
+
+async def test_a_rename_without_file_as_follows_the_contacts_mapping(
+    eas_and_ews: tuple[sessionmaker[Session], TestClient, TestClient],
+) -> None:
+    read = await _rename_over_eas(
+        eas_and_ews,
+        "<t:FileAsMapping>LastSpaceFirst</t:FileAsMapping><t:GivenName>John</t:GivenName>"
+        "<t:Surname>Smith</t:Surname>",
+        *_new_name(),
+    )
+    assert read == {"FileAs": "Jones John", "DisplayName": "Jones John"}
+
+
+async def test_a_rename_keeps_a_file_as_somebody_set_to_something_else(
+    eas_and_ews: tuple[sessionmaker[Session], TestClient, TestClient],
+) -> None:
+    read = await _rename_over_eas(
+        eas_and_ews,
+        "<t:FileAs>The Dentist</t:FileAs><t:GivenName>John</t:GivenName>"
+        "<t:Surname>Smith</t:Surname>",
+        *_new_name(),
+    )
+    assert read["FileAs"] == "The Dentist"
+
+
+async def test_a_rename_keeps_a_file_as_under_the_none_mapping(
+    eas_and_ews: tuple[sessionmaker[Session], TestClient, TestClient],
+) -> None:
+    read = await _rename_over_eas(
+        eas_and_ews,
+        "<t:FileAsMapping>None</t:FileAsMapping><t:FileAs>Smith, John</t:FileAs>"
+        "<t:GivenName>John</t:GivenName><t:Surname>Smith</t:Surname>",
+        *_new_name(),
+    )
+    assert read["FileAs"] == "Smith, John"

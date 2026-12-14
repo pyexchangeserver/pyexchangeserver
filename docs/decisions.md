@@ -3,6 +3,22 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-14: an EAS rename moves the FileAs the old name gave, and only that one
+
+An iPhone renames a contact by sending the first and last name and no FileAs ([MS-ASCNTC] lets the server
+compute it). The EAS Change keeps a FileAs it does not carry (`keep_on_omit`), so a contact created over EWS
+(which stores the FileAs it constructed) kept showing the old surname as FileAs and DisplayName to the Mac.
+
+Decided: when the Change states no FileAs and a name part (first, middle, last, suffix, company) changes, the
+stored FileAs is rebuilt from the new parts if it is exactly what the contact's own rule built from the OLD
+parts: its stored `FileAsMapping` (`contactfields.compose_file_as`), else the default "Last, First" reading
+(`effective_names`), the rule the EWS paths use (`contactfields.recomposed_file_as`). A FileAs somebody set to
+something else, and any FileAs under the mapping `None` ("keep the string as written"), stay. If the new parts
+leave nothing to build from, the row is dropped (the readers fall back to the parts). A contact with no stored
+FileAs needs nothing: the EWS reads compute it from the parts. The cost is one case where a user typed exactly
+the computed string and meant it to stay; the match is exact, so that is the only one. To reverse:
+remove the call in `ContactsClass.update`.
+
 ## PD-13: a calendar item's reminder keeps its minutes while it is off
 
 EWS has two fields, `ReminderIsSet` and `ReminderMinutesBeforeStart`; the store has one value, the minutes

@@ -56,6 +56,7 @@ from sqlalchemy.orm import Session
 
 from ... import contactfields
 from ...store import Folder, Item, ItemProperty, touch_item
+from ...store.properties import apply_property_changes
 from ..wbxml import Element
 from .email import BodyPreference, UnsupportedChangeError
 from .flat import Field, FlatDataClass
@@ -284,7 +285,15 @@ class ContactsClass:
             if oversized or not valid_picture_base64(normalized):
                 raise UnsupportedChangeError("Picture over 48 KB or not well-formed base64")
             picture.text = normalized
+        before = {p.prop_key: p.value_text for p in item.properties}
         _FLAT.update(session, item, app_data, supported)  # scalars + Body + ghosting
+        if app_data.find("FileAs") is None:
+            # A rename that states no FileAs (the iPhone's) moves the FileAs and DisplayName an
+            # EWS client reads when they were the ones the old name parts gave.
+            after = {p.prop_key: p.value_text for p in item.properties}
+            file_as = contactfields.renamed_file_as(before, after)
+            if file_as is not None:
+                apply_property_changes(item, {contactfields.FILE_AS: file_as or None})
         self._container_update(item, app_data, "Categories", "Category", CATEGORIES_KEY, supported)
         self._container_update(item, app_data, "Children", "Child", CHILDREN_KEY, supported)
         session.flush()

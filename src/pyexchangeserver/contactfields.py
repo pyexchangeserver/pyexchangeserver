@@ -169,6 +169,41 @@ def recomposed_file_as(
     return compose_file_as(mapping, merged, display_name)
 
 
+_NAME_KEYS = (FIRST_NAME, MIDDLE_NAME, LAST_NAME, SUFFIX, COMPANY)
+
+
+def _constructed_file_as(values: Mapping[str, str | None]) -> str:
+    """The FileAs the contact's own rule gives its name parts: its stored mapping, else the
+    default "Last, First" reading (:func:`effective_names`)."""
+    mapping = values.get(FILE_AS_MAPPING_KEY)
+    if mapping:
+        return compose_file_as(mapping, values, effective_names(values)[1])
+    return effective_names(values)[0]
+
+
+def renamed_file_as(
+    before: Mapping[str, str | None], after: Mapping[str, str | None]
+) -> str | None:
+    """The FileAs a rename that did not state one must write, or None to leave it as it is.
+
+    A device's rename (an iPhone sends first and last name and no FileAs, [MS-ASCNTC]) must
+    reach the FileAs and DisplayName an EWS client reads, but only when the stored FileAs is the
+    one the contact's rule built from its OLD name parts (:func:`_constructed_file_as`: the
+    stored mapping, else "Last, First"): a FileAs somebody typed, or a mapping of ``None``
+    ("keep the string as written"), stays. The answer is the FileAs built from the NEW parts
+    (``""`` when they leave nothing to build it from: the caller drops the row). ``before`` /
+    ``after`` are the contact's bag around the change.
+    """
+    stored = before.get(FILE_AS) or ""
+    if not stored or before.get(FILE_AS_MAPPING_KEY) == "None":
+        return None
+    if all((before.get(key) or "") == (after.get(key) or "") for key in _NAME_KEYS):
+        return None
+    if stored != _constructed_file_as(before):
+        return None
+    return _constructed_file_as(after)
+
+
 # ---- dates ------------------------------------------------------------------------------------
 
 
