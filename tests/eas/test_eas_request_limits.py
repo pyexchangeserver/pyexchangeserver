@@ -10,9 +10,10 @@ their own test files.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
@@ -23,8 +24,11 @@ from pyexchangeserver.eas.transport import build_eas_app
 from pyexchangeserver.eas.wbxml import Element
 from pyexchangeserver.store import (
     Folder,
+    Item,
+    Mailbox,
     SpecialFolder,
     create_db_engine,
+    create_item,
     create_session_factory,
     create_user,
     init_schema,
@@ -123,6 +127,88 @@ async def test_sync_command_limit_counts_across_collections(eas: Fixture) -> Non
     response = await eas_client.send("Sync", _sync_with_deletes(fid, key, 101, 100))
     assert response is not None
     assert _text(response, "Status") == "4"
+
+
+# --------------------------------------------------------------------------- #
+# A root-level error commits nothing of the request
+# --------------------------------------------------------------------------- #
+
+
+def _role_fid(factory: sessionmaker[Session], role: SpecialFolder) -> str:
+    with session_scope(factory) as session:
+        fid = session.scalar(select(Folder.fid).where(Folder.special_role == role.value))
+        assert fid is not None
+        return str(fid)
+
+
+def _bad_filter_type(collection: Element, calendar: str) -> None:
+    # An email window on a Sent folder is fine; 8 (Tasks) is out of the email domain.
+    options = collection.add(Element("AirSync", "Options"))
+    options.add(Element("AirSync", "FilterType", text="8"))
+
+
+def _no_collection_id(collection: Element, calendar: str) -> None:
+    collection.children = [c for c in collection.children if c.tag != "CollectionId"]
+
+
+def _conversation_mode_on_calendar(collection: Element, calendar: str) -> None:
+    collection.children = [c for c in collection.children if c.tag != "CollectionId"]
+    collection.add(Element("AirSync", "CollectionId", text=calendar))
+    collection.add(Element("AirSync", "ConversationMode", text="1"))
+
+
+@pytest.mark.parametrize(
+    "spoil", [_bad_filter_type, _no_collection_id, _conversation_mode_on_calendar]
+)
+async def test_a_sync_with_a_root_error_commits_nothing_of_the_request(
+    eas: Fixture, spoil: Callable[[Element, str], None]
+) -> None:
+    """The first collection's Delete is a permanent deletion; the second collection draws a root
+    Status 4. The answer says nothing was done, so the Delete, the advance of the first
+    collection's SyncKey and the mail its commands queued must not be committed."""
+    factory, client = eas
+    eas_client = _client(client)
+    inbox, sent = _inbox_fid(factory), _role_fid(factory, SpecialFolder.SENT)
+    calendar = _role_fid(factory, SpecialFolder.CALENDAR)
+    with session_scope(factory) as session:
+        mailbox = session.scalar(select(Mailbox))
+        folder = session.scalar(select(Folder).where(Folder.fid == int(inbox)))
+        assert mailbox is not None and folder is not None
+        victim = create_item(session, folder=folder, message_class="IPM.Note", subject="victim")
+        session.flush()
+        mid = str(victim.mid)
+    key = _text(await eas_client.sync(inbox, "0"), "SyncKey")
+    assert key is not None
+    key = _text(await eas_client.sync(inbox, key), "SyncKey")
+    sent_key = _text(await eas_client.sync(sent, "0"), "SyncKey")
+    assert key is not None and sent_key is not None
+
+    def request(*, broken: bool) -> Element:
+        root = Element("AirSync", "Sync")
+        collections = root.add(Element("AirSync", "Collections"))
+        first = collections.add(Element("AirSync", "Collection"))
+        first.add(Element("AirSync", "SyncKey", text=key))
+        first.add(Element("AirSync", "CollectionId", text=inbox))
+        first.add(Element("AirSync", "DeletesAsMoves", text="0"))
+        commands = first.add(Element("AirSync", "Commands"))
+        commands.add(Element("AirSync", "Delete")).add(Element("AirSync", "ServerId", text=mid))
+        if broken:
+            second = collections.add(Element("AirSync", "Collection"))
+            second.add(Element("AirSync", "SyncKey", text=sent_key))
+            second.add(Element("AirSync", "CollectionId", text=sent))
+            spoil(second, calendar)
+        return root
+
+    failed = await eas_client.send("Sync", request(broken=True))
+    assert failed is not None
+    assert _text(failed, "Status") == "4"
+    with session_scope(factory) as session:
+        assert session.scalar(select(Item).where(Item.mid == int(mid))) is not None
+    # The key was not advanced either: the same Delete, alone, is accepted with it.
+    again = await eas_client.send("Sync", request(broken=False))
+    assert again is not None and _text(again, "Status") is None
+    with session_scope(factory) as session:
+        assert session.scalar(select(Item).where(Item.mid == int(mid))) is None
 
 
 # --------------------------------------------------------------------------- #

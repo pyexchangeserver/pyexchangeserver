@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from ... import itemactions, outgoing
 from ...content.headerguard import HeaderLimits
+from ...pendingsend import forget_pending_sends
 from ...smtp.submission import HUGE_SEND_BYTES, large_message_slot
 from ...store import (
     ChangeKind,
@@ -2288,12 +2289,17 @@ def handle_sync(ctx: EasContext) -> Element | None:
             _purge_stale_client_adds(ctx.session, ctx.device.id)
         request_window = _int(ctx.request.find("WindowSize"))
         fetch_budget = _FetchBudget()
-        acks = [
-            ack
-            for c in requested
-            if (ack := _serialize_collection(ctx, c, request_window, fetch_budget)) is not None
-        ]
+        # One SAVEPOINT for everything the collections do: a root-level error raised by a later
+        # collection answers the whole request with that Status, so nothing an earlier collection
+        # did (item changes, SyncState advances, the mail its commands queued) may be committed.
+        with ctx.session.begin_nested():
+            acks = [
+                ack
+                for c in requested
+                if (ack := _serialize_collection(ctx, c, request_window, fetch_budget)) is not None
+            ]
     except SyncProtocolError as exc:
+        forget_pending_sends(ctx.session)  # (the sends it queued went with the rows)
         response.add(Element(AIRSYNC, "Status", text=exc.status))
         if exc.limit is not None:
             response.add(Element(AIRSYNC, "Limit", text=str(exc.limit)))
