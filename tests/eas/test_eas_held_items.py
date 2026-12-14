@@ -678,6 +678,32 @@ async def test_s1_a_moved_item_is_held_in_the_destination_before_the_phone_syncs
     assert _ids(resp, "Delete") == [new_mid], f"commands: {resp.find('Commands')}"
 
 
+async def test_s1_a_moved_item_deleted_before_the_first_sync_of_an_empty_destination(
+    eas: Fixture,
+):
+    """The destination was primed but is still EMPTY (its key stands at watermark 0): the phone is
+    handed the moved item's ServerId, another client deletes it, and the first content Sync of the
+    folder is a from-scratch one -- which sends no Delete for an id the phone never held. This
+    one it holds (MoveItems recorded it), so the Delete must reach it."""
+    factory, client = eas
+    inbox = _fid(factory, SpecialFolder.INBOX)
+    archive = _user_folder(factory, "Archive")
+    phone = _client(client)
+    mid = _mail(factory, "to archive", days_old=1)
+    await phone.sync(inbox, await _prime(phone, inbox), body_type=1)
+    akey = await _prime(phone, archive)
+    first = await phone.sync_poll(archive, akey, body_type=1)
+    assert first is None  # nothing in it: the key stays at watermark 0
+    new_mid = await _move(phone, mid, inbox, archive)
+    _delete_mid(factory, new_mid)
+    await phone.folder_sync("0")  # a Ping needs the hierarchy the device holds
+    woken = await asyncio.wait_for(phone.ping((archive, "Email"), heartbeat=60), timeout=10)
+    assert _text(woken, "Status") == "2"  # Ping counts that Delete as the Sync sends it
+    resp = await phone.sync_poll(archive, akey, body_type=1)
+    assert resp is not None and _ids(resp, "Delete") == [new_mid]
+    assert _ids(resp, "Add") == []
+
+
 async def test_s1_the_destinations_delta_still_adds_a_moved_item_it_holds(eas: Fixture):
     """The held row does not turn the destination's own Add into a Change or drop it: the next
     Sync of the destination still sends the Add (R289), and the row stays held after it."""

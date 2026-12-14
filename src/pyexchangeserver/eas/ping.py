@@ -61,7 +61,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..store import (
     Device,
+    Folder,
+    ItemTombstone,
     Mailbox,
+    SyncHeld,
     SyncState,
     User,
     count_folder_changes,
@@ -353,9 +356,36 @@ def _changed_folders(session: Session, user: User, device_id: int, fids: list[in
             class_fence=class_fence(folder.folder_class),
             window_member=pim.member if pim is not None and pim.cutoff is not None else None,
         )
+        if pending == 0 and state.watermark == 0 and _held_item_deleted(session, folder, state):
+            pending = 1
         if pending > 0:
             changed.append(fid)
     return changed
+
+
+def _held_item_deleted(session: Session, folder: Folder, state: SyncState) -> bool:
+    """Whether an item the device is recorded as holding (a MoveItems into the folder before it
+    synced it) has been deleted. The count of a key at watermark 0 leaves tombstones out, as the
+    from-scratch Sync does, except those: that Sync sends the Delete of a held item."""
+    if not state.held_tracked or state.held_key != state.sync_key:
+        return False
+    return (
+        session.scalar(
+            select(ItemTombstone.id)
+            .where(
+                ItemTombstone.mailbox_id == folder.mailbox_id,
+                ItemTombstone.folder_fid == folder.fid,
+                ItemTombstone.is_associated.is_(False),
+                ItemTombstone.mid.in_(
+                    select(SyncHeld.mid).where(
+                        SyncHeld.sync_state_id == state.id, SyncHeld.removed_key.is_(None)
+                    )
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def _device(session: Session, device_id: int) -> Device:

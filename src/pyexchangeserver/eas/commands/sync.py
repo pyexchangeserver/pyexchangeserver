@@ -1649,11 +1649,15 @@ def _serialize_collection(
     if parsed.watermark == 0:
         # From-scratch content sync (first real Sync after priming, or a Status-3
         # resync): the client has dropped its local copies, so stream only
-        # Add/Change — a Delete for a never-seen ServerId trips iOS into a resync.
+        # Add/Change — a Delete for a never-seen ServerId trips iOS into a resync. What the
+        # record says the device DOES hold is not a never-seen id: MoveItems into a folder it
+        # primed but never synced hands it the new ServerId at watermark 0, and another client
+        # may delete that item before the device syncs the folder; the Delete must reach it.
         delta.item_changes = [
             c
             for c in delta.item_changes
             if c.kind not in (ChangeKind.DELETE, ChangeKind.SOFT_DELETE)
+            or (c.kind is ChangeKind.DELETE and tracked and c.mid in held_set)
         ]
     get_changes = collection.find("GetChanges")
     get_changes_false = get_changes is not None and get_changes.text == "0"
