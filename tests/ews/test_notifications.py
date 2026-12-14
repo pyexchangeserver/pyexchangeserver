@@ -1091,7 +1091,7 @@ async def test_k86_pending_events_are_the_first_envelope(
 
 
 async def test_k86_an_idle_stream_sends_keepalives_on_the_keepalive_cadence_only(
-    ews: Fixture, monkeypatch: pytest.MonkeyPatch
+    ews: Fixture, monkeypatch: pytest.MonkeyPatch, gc_quiet: None
 ) -> None:
     """Polling every 20 ms must not mean writing every 20 ms, and a keep-alive is never a
     StatusEvent notification (the old per-second chatter)."""

@@ -168,7 +168,7 @@ async def test_the_public_routes_take_no_chunked_body_and_no_multipart(
 
 
 async def test_a_signed_in_post_of_40k_repeated_keys_is_refused_without_a_stall(
-    make_web: WebFactory,
+    make_web: WebFactory, gc_quiet: None
 ) -> None:
     harness = await make_web()
     body = b"mid&" * 40_000  # the size that cost 2.5 s of the loop before
