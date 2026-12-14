@@ -18,6 +18,12 @@ All notable changes to this project are recorded here. The format follows
   the provider's own `Authentication-Results` say `dmarc=pass`. rspamd's Junk verdict still applies. New
   setting `PYEXCHANGE_FORWARDER_PROVIDERS` adds domains (a Google Workspace domain, say); new table
   `trusted_forwarder` (migration `d7a3c9e1f5b8`). See `docs/decisions.md` (PD-8).
+* Morocco 2026 and other years no annual rule can say: Africa/Casablanca has three changes of its offset in
+  2026 (Ramadan, then +00 for good from 20 September), which the EWS time zone definition and the iCalendar
+  `VTIMEZONE` said wrongly for the last three months of the year (one hour off). They now say the year's changes
+  exactly (`AbsoluteDateTransition` between one-period groups in EWS, `RDATE` onsets in iCalendar). The EAS blob and the 2007
+  `MeetingTimeZone` hold one rule by protocol and keep the year's first two changes. Every other zone is
+  unchanged. See `docs/decisions.md` (PD-10).
 * Outbound mail to a server that takes few recipients per transaction (Microsoft 365 answers `452 4.5.3 Too
   many recipients` after the first) reaches all of them in one attempt: the relay sends the message again on the
   same connection to the recipients that got the 452 (RFC 5321 section 4.5.3.1.10), while each round delivers

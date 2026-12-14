@@ -377,9 +377,9 @@ def test_the_dst_zones_map_to_the_expected_iana_keys_and_back(windows_id: str, k
 
 #: Morocco's tzdata of 2026: the clocks go back for Ramadan (a pair of changes the annual rule
 #: reproduces) and, on this day, stay at +00 for good -- a third change, of the STANDARD offset,
-#: which one annual rule has no room for. From here the zone's own rules answer (calzone), and
-#: an EWS definition / VTIMEZONE says the next year's rule: the year-by-year tests in
-#: ``test_year_rules.py``.
+#: which one annual rule has no room for. The rules built for the Id (the EAS blob, the 2007
+#: zone) stay one rule; the zone's own arithmetic, the EWS definition and the VTIMEZONE say the
+#: change exactly (``AbsoluteDateTransition`` s, ``RDATE`` s): ``test_morocco_2026.py``.
 _MOROCCO_STANDARD_CHANGE = datetime(2026, 9, 20)
 
 
@@ -387,7 +387,7 @@ def test_every_windows_zone_reproduces_every_2026_change_of_its_iana_zone() -> N
     """All 139 Windows Ids: the rules built for the Id give zoneinfo's offset at the minute
     either side of each 2026 change (and mid-month). Morocco's Ramadan clock is among them;
     only what follows its permanent change to +00 on 20 September cannot be said with one
-    annual rule (see ``_MOROCCO_STANDARD_CHANGE``)."""
+    annual rule (see ``_MOROCCO_STANDARD_CHANGE``): these are the one-rule rules."""
     wrong: list[str] = []
     for row in WINDOWS_TZ:
         zone = zone_for_name(row.windows_id, YEAR)

@@ -14,7 +14,10 @@ carries exactly one t:TransitionsGroup of recurring day rules (no historical
 transition list — the [MS-OXWSGTZ] schema allows this minimal shape) evaluated for
 the current year -- unless its rules change within the next ten years (Cuba under
 tzdata 2026f, Morocco's Ramadan clock): then one group per run of years, switched at
-1 January by an AbsoluteDateTransition. An explicitly-requested id (`m:Ids`) may
+1 January by an AbsoluteDateTransition. A year that no annual rule can say (Morocco 2026,
+three changes of the offset) is a group per constant spell (one Transition to a period), switched
+by AbsoluteDateTransitions to groups at the exact wall-clock time of each change. An
+explicitly-requested id (`m:Ids`) may
 be either a resolvable IANA key OR a Windows display Id from the complete CLDR
 table (see :mod:`pyexchangeserver.content.windows_zones`, ~139 Ids; it was widened
 from a curated 20 — the no-m:Ids default set below is unchanged and still the 10
@@ -36,7 +39,7 @@ from functools import lru_cache
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import quoteattr
 
-from ...content.calzone import key_year_runs
+from ...content.calzone import key_year_changes, key_year_runs
 from ...content.windows_zones import iana_for_windows, windows_for_iana
 from ...content.wintz import decode_timezone_blob
 from ...eas.dataclasses.timezone import encode_timezone
@@ -88,7 +91,10 @@ def _definition_xml(zone_id: str, year: int, full: bool) -> str:
     name = f"({_offset_label(std_offset)}) {zone_id}"
     # A zone whose rules change between this year and ten years on: one group per run of years.
     runs = key_year_runs(zone_id, year) if full else None
-    return render_definition("t:TimeZoneDefinition", zone_id, name, rules, full=full, runs=runs)
+    changes = key_year_changes(zone_id, year) if runs else None
+    return render_definition(
+        "t:TimeZoneDefinition", zone_id, name, rules, full=full, runs=runs, changes=changes
+    )
 
 
 #: The root `<t:TimeZoneDefinition Id="..." Name="...">` attribute pair as

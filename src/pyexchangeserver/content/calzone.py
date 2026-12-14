@@ -36,6 +36,7 @@ from . import timefmt
 from .tzblob import blob_standard_name, encode_rules, encode_timezone, utc_blob, with_name
 from .windows_zones import WINDOWS_TZ, iana_for_windows, is_golden_key, windows_for_iana
 from .wintz import (
+    OffsetChange,
     TimeZoneRules,
     decode_timezone_blob,
     local_compact,
@@ -320,7 +321,10 @@ def iana_for_zone(zone: CalendarZone) -> str | None:
 #
 # What the wire can say is a separate matter: the EAS blob and the EWS 2007 t:MeetingTimeZone
 # hold one rule, so they stay the rule of the event's year; the EWS 2010+ TimeZoneDefinition and
-# the iCalendar VTIMEZONE can say a rule per year, from :func:`year_runs`.
+# the iCalendar VTIMEZONE can say a rule per year, from :func:`year_runs`. A year that no
+# annual rule can say at all (more than two changes of the offset: Morocco 2026) is said as its
+# exact changes, from :func:`year_changes`: ``AbsoluteDateTransition`` s in the EWS definition,
+# onsets with ``RDATE`` s in the VTIMEZONE.
 
 #: The years the ``zoneinfo`` arithmetic serves. Before 1970 the zone's own history (local mean
 #: time, wartime offsets) is not what a calendar item means by its zone, and the last year
@@ -413,6 +417,63 @@ def local_date_of_utc(utc: str, zone: CalendarZone) -> str | None:
 RULE_WINDOW_YEARS = 10
 
 
+#: A year with more changes of the offset than this cannot be said by one annual rule (a standard
+#: and a daylight onset): Morocco 2026 (the Ramadan spell, and 20 September the clocks stay at +00
+#: for good), or a zone with two spells in one year (tzdata has them for the West Bank in 2040).
+MAX_RULE_CHANGES = 2
+
+#: How far apart the scan for changes samples a year: far shorter than any spell of a different
+#: offset (the shortest in tzdata's recent years is Morocco's Ramadan, a month).
+_CHANGE_SCAN_STEP = timedelta(days=1)
+
+
+def _offset_at(zone: ZoneInfo, utc: datetime) -> int:
+    offset = utc.replace(tzinfo=UTC).astimezone(zone).utcoffset()
+    return int(offset.total_seconds() // 60) if offset is not None else 0
+
+
+@lru_cache(maxsize=4096)
+def _year_changes(key: str, year: int) -> tuple[OffsetChange, ...]:
+    """Every change of the offset of an IANA zone in ``year``, in order, to the minute.
+
+    Scans the year a day at a time, and bisects the day an offset differs from the one before
+    it. (Two changes inside one day, which tzdata does not have, would show as their net.)
+    """
+    zone = ZoneInfo(key)
+    minute = timedelta(minutes=1)
+    cur = datetime(year, 1, 1)
+    last = datetime(year + 1, 1, 1) - minute
+    before = _offset_at(zone, cur)
+    found: list[OffsetChange] = []
+    while cur < last:
+        probe = min(cur + _CHANGE_SCAN_STEP, last)
+        after = _offset_at(zone, probe)
+        if after != before:
+            lo, hi = cur, probe  # the offset at lo is ``before``, the one at hi is not
+            while hi - lo > minute:
+                mid = lo + (hi - lo) / 2
+                mid = mid.replace(second=0, microsecond=0)
+                if mid <= lo:
+                    mid = lo + minute
+                if _offset_at(zone, mid) == before:
+                    lo = mid
+                else:
+                    hi = mid
+            found.append(OffsetChange(hi, _offset_at(zone, hi - minute), _offset_at(zone, hi)))
+            before = after
+        cur = probe
+    return tuple(found)
+
+
+def _pinned(key: str, year: int) -> tuple[OffsetChange, ...] | None:
+    """The changes of ``year`` when one annual rule cannot say them, else None."""
+    try:
+        changes = _year_changes(key, year)
+    except (OverflowError, ValueError):  # the scan left the calendar (year 0, year 10000)
+        return None
+    return changes if len(changes) > MAX_RULE_CHANGES else None
+
+
 @lru_cache(maxsize=2048)
 def _runs(key: str, first: int, last: int) -> tuple[tuple[int, TimeZoneRules], ...]:
     runs: list[tuple[int, TimeZoneRules]] = []
@@ -424,9 +485,20 @@ def _runs(key: str, first: int, last: int) -> tuple[tuple[int, TimeZoneRules], .
         if blob is None:
             return ()
         rules = decode_timezone_blob(blob)
-        if not runs or runs[-1][1] != rules:
+        # A year with more changes than a rule can hold is a run of its own (its changes are
+        # said one by one, see :func:`key_year_changes`), and so is the year after it.
+        apart = _pinned(key, year) is not None or _pinned(key, year - 1) is not None
+        if not runs or runs[-1][1] != rules or apart:
             runs.append((year, rules))
     return tuple(runs)
+
+
+@lru_cache(maxsize=2048)
+def _window_changes(
+    key: str, first: int, last: int
+) -> tuple[tuple[int, tuple[OffsetChange, ...]], ...]:
+    pinned = ((year, _pinned(key, year)) for year in range(first, last + 1))
+    return tuple((year, changes) for year, changes in pinned if changes is not None)
 
 
 def key_year_runs(key: str, year: int) -> tuple[tuple[int, TimeZoneRules], ...] | None:
@@ -437,6 +509,24 @@ def key_year_runs(key: str, year: int) -> tuple[tuple[int, TimeZoneRules], ...] 
         return None
     runs = _runs(key, year, last)
     return runs if len(runs) > 1 else None
+
+
+def key_year_changes(key: str, year: int) -> dict[int, tuple[OffsetChange, ...]]:
+    """The years of ``year`` .. ``year`` + 10 that one annual rule cannot say, each with its
+    changes of the offset (Morocco 2026: three). Empty for nearly every zone and year.
+
+    :func:`key_year_runs` gives such a year a run of its own; the EWS definition says its changes
+    as ``AbsoluteDateTransition`` s and the VTIMEZONE as onsets with ``RDATE`` s, which is exact.
+    The EAS blob and the 2007 ``t:MeetingTimeZone`` hold one rule and keep the year's first two
+    changes as that rule."""
+    last = min(year + RULE_WINDOW_YEARS, _LAST_ZONEINFO_YEAR)
+    return dict(_window_changes(key, year, last)) if year <= last else {}
+
+
+def year_changes(zone: CalendarZone, year: int) -> dict[int, tuple[OffsetChange, ...]]:
+    """:func:`key_year_changes` for an identified zone ({} for any other)."""
+    key = zone_key(zone)
+    return key_year_changes(key, year) if key is not None else {}
 
 
 def year_runs(zone: CalendarZone, year: int) -> tuple[tuple[int, TimeZoneRules], ...] | None:

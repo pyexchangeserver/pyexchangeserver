@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import calendar as _calendar
 import struct
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -277,6 +277,22 @@ def _fmt_offset(minutes: int) -> str:
     return f"{sign}{abs(minutes) // 60:02d}{abs(minutes) % 60:02d}"
 
 
+@dataclass(frozen=True, slots=True)
+class OffsetChange:
+    """One change of a zone's UTC offset: the instant (naive UTC, to the minute) and the offsets
+    (local minus UTC, minutes) either side of it."""
+
+    utc: datetime
+    before: int
+    after: int
+
+    @property
+    def local(self) -> datetime:
+        """The wall-clock time the change happens at, read in the offset before it (the way a
+        Windows ``SYSTEMTIME`` rule and an iCalendar onset say it)."""
+        return self.utc + timedelta(minutes=self.before)
+
+
 def tzid_for(rules: TimeZoneRules) -> str:
     """A stable, param-safe TZID naming the rules (e.g. ``UTC-0500-DST``)."""
     base = f"UTC{_fmt_offset(-(rules.bias + rules.standard_bias))}"
@@ -357,7 +373,41 @@ def _year_component(
     return lines
 
 
-def _year_components(runs: Sequence[tuple[int, TimeZoneRules]]) -> list[str]:
+def _exact_year_components(
+    year: int, rules: TimeZoneRules, changes: Sequence[OffsetChange]
+) -> list[str]:
+    """The observances of a year that no annual rule can say: every change of the offset is an
+    onset, the ones that go from and to the same offsets sharing an observance (its DTSTART the
+    first onset, an RDATE each of the others), as RFC 5545 section 3.8.5.2 has it.
+
+    An observance is STANDARD when it goes to the standard offset of the year's annual rule
+    (``rules``: what the EAS blob says) and DAYLIGHT otherwise; the kind changes nothing about
+    when the clocks change, and is the one :func:`~pyexchangeserver.content.imip._rules_of_year`
+    reads the year's annual rule back with (its first onset of each kind).
+    """
+    standard_offset = -(rules.bias + rules.standard_bias)
+    observances: dict[tuple[str, int, int], list[datetime]] = {}
+    for change in changes:
+        kind = "STANDARD" if change.after == standard_offset else "DAYLIGHT"
+        observances.setdefault((kind, change.before, change.after), []).append(change.local)
+    lines: list[str] = []
+    for (kind, offset_from, offset_to), onsets in observances.items():
+        lines += [
+            f"BEGIN:{kind}",
+            f"DTSTART:{onsets[0]:%Y%m%dT%H%M%S}",
+            f"TZOFFSETFROM:{_fmt_offset(offset_from)}",
+            f"TZOFFSETTO:{_fmt_offset(offset_to)}",
+        ]
+        if len(onsets) > 1:
+            lines.append("RDATE:" + ",".join(f"{onset:%Y%m%dT%H%M%S}" for onset in onsets[1:]))
+        lines += [f"{YEARS_PROPERTY}:{year}-{year}", f"END:{kind}"]
+    return lines
+
+
+def _year_components(
+    runs: Sequence[tuple[int, TimeZoneRules]],
+    changes: Mapping[int, Sequence[OffsetChange]] = {},  # noqa: B006 - read only
+) -> list[str]:
     """The observances of a zone whose rules change between years: ``runs`` is
     ``((first_year, rules), ...)`` (:func:`~pyexchangeserver.content.calzone.year_runs`).
 
@@ -369,6 +419,9 @@ def _year_components(runs: Sequence[tuple[int, TimeZoneRules]]) -> list[str]:
     lines: list[str] = []
     for index, (first, rules) in enumerate(runs):
         last = runs[index + 1][0] - 1 if index + 1 < len(runs) else None
+        if changes.get(first):
+            lines += _exact_year_components(first, rules, changes[first])
+            continue
         std_offset = -(rules.bias + rules.standard_bias)
         if not rules.has_dst:
             lines += [
@@ -404,18 +457,25 @@ def _year_components(runs: Sequence[tuple[int, TimeZoneRules]]) -> list[str]:
 
 
 def build_vtimezone(
-    rules: TimeZoneRules, tzid: str, runs: Sequence[tuple[int, TimeZoneRules]] | None = None
+    rules: TimeZoneRules,
+    tzid: str,
+    runs: Sequence[tuple[int, TimeZoneRules]] | None = None,
+    changes: Mapping[int, Sequence[OffsetChange]] | None = None,
 ) -> list[str]:
     """Build VTIMEZONE content lines for the rules ([MS-OXCICAL] 2.1.3.1.1.19).
 
     ``runs`` (from :func:`~pyexchangeserver.content.calzone.year_runs`) is given for a zone whose
     rules change between years: the VTIMEZONE then says the rules of each run of years, from the
     first on. Without it the zone's one annual ``rules`` are written, as they always were.
+
+    ``changes`` (from :func:`~pyexchangeserver.content.calzone.year_changes`) names the years of
+    ``runs`` that one annual rule cannot say: such a year is written as its own onsets, with
+    ``RDATE`` s (:func:`_exact_year_components`).
     """
     std_offset = -(rules.bias + rules.standard_bias)
     lines = ["BEGIN:VTIMEZONE", f"TZID:{tzid}"]
     if runs:
-        lines += _year_components(runs)
+        lines += _year_components(runs, changes or {})
     elif not rules.has_dst:
         lines += [
             "BEGIN:STANDARD",

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import escape, quoteattr
@@ -39,10 +39,12 @@ from xml.sax.saxutils import escape, quoteattr
 from ..content import timefmt
 from ..content.calzone import (
     CalendarZone,
+    OffsetChange,
     ZoneIdentity,
     identify,
     local_to_utc_compact,
     name_only_zone,
+    year_changes,
     year_runs,
     zone_for_name,
     zone_for_rules,
@@ -417,6 +419,57 @@ def _recurring_rule(transition: Element, year: int) -> TransitionRule | None:
     return None
 
 
+def _rules_from_year_changes(
+    definition: Element, periods: dict[str, tuple[str, int]], year: int
+) -> TimeZoneRules | None:
+    """The annual rule of ``year`` when the definition says the year as its own changes (see
+    :func:`_multi_group_xml`): top-level ``AbsoluteDateTransition`` s to groups that each hold
+    one period (a constant spell), dated in the year. As the EAS blob of such a year, it is the
+    year's first two changes: the first to a ``Daylight`` period and the first to a ``Standard``
+    one (the periods are named so by this server), each as the weekday of its month the change
+    falls on. None for a definition that
+    does not say a year that way.
+    """
+    spells: dict[str, str] = {}  # group Id -> the one period it holds
+    all_groups = first_child(definition, "TransitionsGroups")
+    for group in all_groups if all_groups is not None else ():
+        members = list(group)
+        if len(members) == 1 and local_name(members[0].tag) == "Transition":
+            spell_kind, spell_to = _transition_target(members[0])
+            if spell_kind == "Period" and spell_to in periods:
+                spells[group.get("Id") or ""] = spell_to
+    transitions = first_child(definition, "Transitions")
+    dated: list[tuple[datetime, str]] = []
+    for transition in transitions if transitions is not None else ():
+        if local_name(transition.tag) != "AbsoluteDateTransition":
+            continue
+        kind, target = _transition_target(transition)
+        try:
+            when = datetime.strptime(_text(transition, "DateTime")[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            continue
+        if kind == "Group" and target in spells and when.year == year:
+            dated.append((when, spells[target]))
+    # the transition that opens the year (1 January, 00:00) is the state it starts in, not a change
+    changes = [(when, target) for when, target in sorted(dated) if when != datetime(year, 1, 1)]
+    if len(changes) < 2:
+        return None
+    first: dict[str, tuple[datetime, str]] = {}
+    for when, target in changes:
+        first.setdefault(periods[target][0], (when, target))
+    if "Standard" not in first or "Daylight" not in first:
+        return None
+    (std_when, std_id), (dst_when, dst_id) = first["Standard"], first["Daylight"]
+    std_rule = _rule_from_date(f"{std_when:%Y-%m-%d}", std_when.hour, std_when.minute)
+    dst_rule = _rule_from_date(f"{dst_when:%Y-%m-%d}", dst_when.hour, dst_when.minute)
+    if std_rule is None or dst_rule is None:
+        return None
+    try:
+        return rules_from_offsets(-periods[std_id][1], -periods[dst_id][1], std_rule, dst_rule)
+    except ValueError:
+        return None
+
+
 def _rules_from_definition(definition: Element, year: int) -> TimeZoneRules | None:
     """Rules out of a ``t:TimeZoneDefinitionType``'s inline Periods/Transitions, or None.
 
@@ -427,6 +480,9 @@ def _rules_from_definition(definition: Element, year: int) -> TimeZoneRules | No
     periods = _periods(definition)
     if not periods:
         return None
+    exact = _rules_from_year_changes(definition, periods, year)
+    if exact is not None:
+        return exact
     kind, target = _selected_group_or_period(definition, year)
     if kind == "Period" and target in periods:
         return rules_from_offsets(-periods[target][1])
@@ -654,6 +710,7 @@ def definition_xml(
     *,
     full: bool = True,
     runs: Sequence[tuple[int, TimeZoneRules]] | None = None,
+    changes: Mapping[int, Sequence[OffsetChange]] | None = None,
 ) -> str:
     """A ``t:TimeZoneDefinitionType`` element named ``tag`` (``t:TimeZoneDefinition``,
     ``t:StartTimeZone``...). ``rules=None`` (or ``full=False``) renders the Id/Name-only form,
@@ -667,12 +724,16 @@ def definition_xml(
     :func:`~pyexchangeserver.content.calzone.year_runs`): the [MS-OXWSGTZ] form with one
     transitions group per run of years, see :func:`_multi_group_xml`. ``rules`` is then the rule
     of the first run (the item's own year), which the first group says.
+
+    ``changes`` (from :func:`~pyexchangeserver.content.calzone.year_changes`) names the years of
+    ``runs`` that one annual rule cannot say; such a year is a run of its own, and is said as the
+    exact changes of its offset, see :func:`_multi_group_xml`.
     """
     head = f"<{tag} Id={quoteattr(zone_id)} Name={quoteattr(name)}"
     if rules is None or not full:
         return head + "/>"
     if runs:
-        return _multi_group_xml(head, tag, runs)
+        return _multi_group_xml(head, tag, runs, changes or {})
     periods = (
         f'<t:Period Bias="{xs_duration(rules.bias + rules.standard_bias)}"'
         ' Name="Standard" Id="Std"/>'
@@ -697,7 +758,12 @@ def definition_xml(
     )
 
 
-def _multi_group_xml(head: str, tag: str, runs: Sequence[tuple[int, TimeZoneRules]]) -> str:
+def _multi_group_xml(
+    head: str,
+    tag: str,
+    runs: Sequence[tuple[int, TimeZoneRules]],
+    changes: Mapping[int, Sequence[OffsetChange]],
+) -> str:
     """The definition of a zone whose rules change between years ([MS-OXWSGTZ] 2.2.4.12).
 
     One ``t:TransitionsGroup`` per run of years with the same rule, numbered from 0; the
@@ -706,6 +772,15 @@ def _multi_group_xml(head: str, tag: str, runs: Sequence[tuple[int, TimeZoneRule
     the way eras such as the 2007 US DST change are encoded (:func:`_selected_group_or_period`
     reads it back). The last group goes on for ever. Every period a group needs is listed once,
     under a unique Id (``Std``, ``Dlt``, then ``Std1``, ``Dlt1``...): a period is its Bias.
+
+    A year in ``changes`` is one that no annual rule can say (Morocco 2026: the clocks go back
+    for Ramadan, forward after it, and back for good on 20 September). Each constant spell of it
+    is a group of its own holding one ``t:Transition`` to the period (the body of a run without
+    DST; a period shared by two spells is one group), and the top-level transitions switch
+    between them: one to the group in effect on 1 January, and an ``t:AbsoluteDateTransition`` to
+    the group of each change of the offset, at the wall-clock time of the change read in the
+    offset before it (the convention of ``t:TimeOffset``). The top level only ever names
+    groups, as Exchange's own definitions do.
     """
     periods: dict[tuple[str, int], str] = {}
 
@@ -718,10 +793,44 @@ def _multi_group_xml(head: str, tag: str, runs: Sequence[tuple[int, TimeZoneRule
             )
         return known
 
+    def absolute(to: str, kind: str, when: str) -> str:
+        return (
+            f'<t:AbsoluteDateTransition><t:To Kind="{kind}">{to}</t:To>'
+            f"<t:DateTime>{when}</t:DateTime></t:AbsoluteDateTransition>"
+        )
+
     groups: list[str] = []
-    transitions = ['<t:Transition><t:To Kind="Group">0</t:To></t:Transition>']
+    transitions: list[str] = []
+    spell_groups: dict[str, str] = {}  # period Id -> the group holding just that period
+
+    def spell(period_id: str) -> str:
+        known = spell_groups.get(period_id)
+        if known is None:
+            known = spell_groups[period_id] = str(len(groups))
+            body = f'<t:Transition><t:To Kind="Period">{period_id}</t:To></t:Transition>'
+            groups.append(f'<t:TransitionsGroup Id="{known}">{body}</t:TransitionsGroup>')
+        return known
+
     for index, (first_year, rules) in enumerate(runs):
         standard = period("Standard", rules.bias + rules.standard_bias)
+        exact = changes.get(first_year)
+        if exact:
+            standard_offset = -(rules.bias + rules.standard_bias)
+
+            def period_at(offset: int, standard_offset: int = standard_offset) -> str:
+                return period("Standard" if offset == standard_offset else "Daylight", -offset)
+
+            start = spell(period_at(exact[0].before))
+            if index:
+                transitions.append(absolute(start, "Group", f"{first_year:04d}-01-01T00:00:00"))
+            else:
+                transitions.append(
+                    f'<t:Transition><t:To Kind="Group">{start}</t:To></t:Transition>'
+                )
+            for change in exact:
+                when = f"{change.local:%Y-%m-%dT%H:%M:%S}"
+                transitions.append(absolute(spell(period_at(change.after)), "Group", when))
+            continue
         if rules.has_dst:
             daylight = period("Daylight", rules.bias + rules.daylight_bias)
             body = _recurring_transition(daylight, rules.daylight_date) + _recurring_transition(
@@ -729,13 +838,12 @@ def _multi_group_xml(head: str, tag: str, runs: Sequence[tuple[int, TimeZoneRule
             )
         else:
             body = f'<t:Transition><t:To Kind="Period">{standard}</t:To></t:Transition>'
-        groups.append(f'<t:TransitionsGroup Id="{index}">{body}</t:TransitionsGroup>')
+        group = len(groups)
+        groups.append(f'<t:TransitionsGroup Id="{group}">{body}</t:TransitionsGroup>')
         if index:
-            transitions.append(
-                f'<t:AbsoluteDateTransition><t:To Kind="Group">{index}</t:To>'
-                f"<t:DateTime>{first_year:04d}-01-01T00:00:00</t:DateTime>"
-                "</t:AbsoluteDateTransition>"
-            )
+            transitions.append(absolute(str(group), "Group", f"{first_year:04d}-01-01T00:00:00"))
+        else:
+            transitions.append(f'<t:Transition><t:To Kind="Group">{group}</t:To></t:Transition>')
     period_xml = "".join(
         f'<t:Period Bias="{xs_duration(bias)}" Name="{kind}" Id="{period_id}"/>'
         for (kind, bias), period_id in periods.items()
@@ -809,8 +917,9 @@ def zone_elements_xml(
     # 2010+ definition can); the 2007 t:MeetingTimeZone above, like the EAS blob, holds one rule
     # and keeps the rule of the item's own year -- a limit of those formats, not of this server.
     runs = year_runs(zone, year) if rules is not None else None
+    changes = year_changes(zone, year) if runs else None
     before = [
-        definition_xml(f"t:{tag}", ident.id, ident.display_name, rules, runs=runs)
+        definition_xml(f"t:{tag}", ident.id, ident.display_name, rules, runs=runs, changes=changes)
         for tag in ("StartTimeZone", "EndTimeZone")
     ]
     after: list[str] = []

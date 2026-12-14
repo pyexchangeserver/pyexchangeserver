@@ -48,6 +48,7 @@ from .content.calzone import (
     CalendarZone,
     iana_for_zone,
     utc_to_local_compact,
+    year_changes,
     year_runs,
     zone_from_blob,
 )
@@ -1490,7 +1491,8 @@ def _zone_spelling(
     zone = zone_from_blob(tz_blob)
     tzid = literal or (iana_for_zone(zone) if zone is not None else None) or tzid_for(rules)
     runs = year_runs(zone, year) if zone is not None and year is not None else None
-    return rules, tzid, build_vtimezone(rules, tzid, runs)
+    changes = year_changes(zone, year) if runs and zone is not None and year is not None else None
+    return rules, tzid, build_vtimezone(rules, tzid, runs, changes)
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,6 +3,48 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-10: a year no annual rule can say is said as its exact changes (Morocco 2026)
+
+Every zone known by an IANA key does its arithmetic in the rules of the year of the instant (`zoneinfo`,
+`content/calzone.py`), so it was always right in every year. What the wire says is another matter. The EAS
+`TimeZone` blob and the 2007 `t:MeetingTimeZone` hold one annual rule (a standard and a daylight onset) and
+stay as they are: for a year with more changes of the offset than that they keep the year's first two. The
+EWS 2010+ `TimeZoneDefinition` and the iCalendar `VTIMEZONE` say a rule per run of years (0.1.0), which is
+exact for every year that one rule holds. tzdata 2026 has two kinds of year it does not: Morocco 2026 (back
+to +00 for Ramadan on 15 February, forward on 22 March, and back to +00 for good on 20 September: three
+changes), and the West Bank from 2040 (two Ramadans in a year: four). Measured before the change, for
+Africa/Casablanca every three hours of 2025 to 2027: the server's arithmetic had no wrong instant; the EWS
+definition and the VTIMEZONE were one hour wrong from 20 September to 31 December 2026 (411 of 1460
+samples of the year), the one-rule blob likewise (and further for an item of another year).
+
+What is said now, for a year of more than two changes (`calzone.year_changes`; no other Windows zone has one
+before 2040, a test pins that, so every other zone's output is byte for byte what it was):
+
+* EWS: each constant spell of the year is a transitions group of its own holding one `t:Transition` to the
+  period (the body 0.1.0 already writes for a run without DST; a period that comes again is the same group),
+  and the top-level `t:Transitions` switch between them: a transition (or, after another run, an
+  `AbsoluteDateTransition` at 1 January) to the spell in effect on 1 January, and an `AbsoluteDateTransition`
+  to the spell each change goes to, at the wall-clock time of the change read in the offset before it (the
+  convention of `t:TimeOffset`). The top level names only groups, the idiom of Exchange's own definitions and
+  of 0.1.0: a client that resolves every top-level target as a group Id is not asked for more, and no
+  top-level target of kind `Period` is ever written (a test pins that for every zone). No Exchange or Apple
+  client was available to read it. Our own reader reads the year back as its first two changes, which is
+  the year's blob.
+* iCalendar: the year's observances are its onsets, those between the same two offsets sharing one
+  (`DTSTART` the first, an `RDATE` each of the others), `X-PYX-YEARS` marking the year as before.
+
+The tz data of the shipped image (`python:3.12-slim-bookworm`, pinned in the Dockerfile) is Debian's system
+tzdata 2026f, which Python's `zoneinfo` prefers; it has the 20 September change. So does the `tzdata`
+package of `uv.lock` (2026.3, IANA 2026c), which Python uses only when the system has no zone files. Both
+pack Morocco with a negative DST (standard +01, the Ramadan spell and the new +00 as other offsets), a
+development host with another packaging (Ubuntu's: standard +00, DST +01) gives the same offsets; the code
+and the new tests look at offsets and never at the DST flag. A tzdata older than 2026c may not have the
+change (the server is then right by its own data, which is wrong); `tzdata>=2026.3` in `pyproject.toml`
+already asks for 2026c, and the image's own is newer.
+
+Reverse: pass no `changes` (return `{}` from `year_changes`) and the year is one run with its first two
+changes, as in 0.1.0; nothing else depends on it.
+
 ## PD-9: a 452 4.5.3 at RCPT starts new transactions on the same connection, within a budget
 
 Microsoft 365 answers the RCPTs after the first of a transaction with `452 4.5.3 Too many recipients`.
