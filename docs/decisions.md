@@ -3,6 +3,23 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-15: a folder subtree that crosses the IPM boundary is a Delete or an Add of every folder in it
+
+A device sees the IPM subtree only (`sync_hierarchy(scope_fid=...)`, watermark and change numbers, no list of
+what it holds). `move_folder` reparents the top folder and bumps only its change number, so moving a subtree
+to the mailbox root and back gave the device an Update for the parent and nothing for the folders under it:
+no Delete on the way out, and on the way back the parent an Update of a folder it had been told was gone and
+the child nothing.
+
+Decided: a move that changes whether the subtree is inside the IPM subtree (`store.service._cross_visible_subtree`)
+gives every descendant a change number of its own (a Delete for each on the way out), and on the way in also
+sets `created_cn` to it, for the top folder and each descendant (an Add for each). `created_cn` already means
+"new to a device whose watermark is older". Side effects: EWS SyncFolderHierarchy decides by membership and is
+unchanged except that a scope that still holds the subtree (`root`) sees one more Update for each descendant
+of a folder moved across the boundary; an EWS notification reports the moved-in folders as Created, not
+Modified. A device that did not sync between the move out and the move back is sent an Add for folders it
+still holds. No schema change. To reverse: remove the call in `move_folder`.
+
 ## PD-14: an EAS rename moves the FileAs the old name gave, and only that one
 
 An iPhone renames a contact by sending the first and last name and no FileAs ([MS-ASCNTC] lets the server

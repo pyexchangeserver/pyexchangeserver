@@ -385,7 +385,9 @@ def move_folder(session: Session, folder: Folder, new_parent_fid: int) -> Folder
     """Reparent a folder, bumping ``change_number``.
 
     No tombstone is written — the folder row survives with a new ``parent_fid``,
-    so a hierarchy delta reports a Change carrying the new parent. The
+    so a hierarchy delta reports a Change carrying the new parent. A move that takes the subtree
+    out of the IPM subtree (to the mailbox root) or back in is a Delete / an Add of every folder
+    of it to the devices, which see the IPM subtree only (:func:`_cross_visible_subtree`). The
     destination must exist in the folder's own mailbox and lie outside the moved
     subtree (a folder under itself would detach the subtree from the tree);
     violations raise :class:`ValueError`. A distinguished folder is never moved
@@ -402,10 +404,32 @@ def move_folder(session: Session, folder: Folder, new_parent_fid: int) -> Folder
         raise ValueError("destination folder does not exist in this mailbox")
     if any(member.fid == new_parent_fid for member in _subtree(session, folder)):
         raise ValueError("cannot move a folder under itself or one of its descendants")
+    ipm_root = folder_by_role(session, folder.mailbox_id, SpecialFolder.ROOT)
+    was_visible = ipm_root is not None and folder_within(session, folder, ipm_root)
     folder.parent_fid = new_parent_fid
     folder.change_number = allocate_change_number(session, folder.mailbox_id)
     session.flush()
+    if ipm_root is not None and was_visible != folder_within(session, folder, ipm_root):
+        _cross_visible_subtree(session, folder, entering=not was_visible)
     return folder
+
+
+def _cross_visible_subtree(session: Session, top: Folder, *, entering: bool) -> None:
+    """Record, for the whole subtree of ``top``, that it just left or joined the IPM subtree.
+
+    A device sees only the IPM subtree (EAS FolderSync); a move reparents the top folder alone,
+    so without this the folders beneath it carry no change number to report. Each descendant
+    gets one of its own: a Delete when the subtree left, and, when it joined, a ``created_cn``
+    at that number as well, so every folder of it is an Add to a device that last synced before
+    the move (a folder that came back is new to a device that was told it was gone).
+    """
+    if entering:
+        top.created_cn = top.change_number
+    for member in _subtree(session, top)[1:]:
+        member.change_number = allocate_change_number(session, member.mailbox_id)
+        if entering:
+            member.created_cn = member.change_number
+    session.flush()
 
 
 def copy_folder(session: Session, folder: Folder, dest_folder: Folder) -> Folder:

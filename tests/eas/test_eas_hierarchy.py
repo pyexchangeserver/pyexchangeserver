@@ -36,6 +36,7 @@ from pyexchangeserver.store import (
     create_user,
     delete_folder,
     init_schema,
+    move_folder,
     roll_sync_epoch,
     session_scope,
     update_folder,
@@ -360,3 +361,67 @@ async def test_folder_create_accepts_the_generic_user_folder_type(eas: Fixture) 
     # A default-folder Type is still refused.
     refused = await phone.folder_create(_text(made, "SyncKey"), "Not an Inbox", folder_type="2")
     assert _text(refused, "Status") == "10"
+
+
+def _moves(factory: sessionmaker[Session], name: str, *, to_role: SpecialFolder) -> None:
+    """The Mac (EWS MoveFolder) moves the folder called ``name`` under the ``to_role`` folder."""
+    with session_scope(factory) as session:
+        folder = session.scalar(select(Folder).where(Folder.display_name == name))
+        parent = session.scalar(select(Folder).where(Folder.special_role == to_role.value))
+        assert folder is not None and parent is not None
+        move_folder(session, folder, parent.fid)
+
+
+def _server_ids(response: Element, kind: str) -> list[str]:
+    return sorted(_text(c, "ServerId") for c in _changes(response, kind))
+
+
+async def test_a_subtree_moved_out_of_the_ipm_subtree_and_back_is_a_delete_then_an_add(
+    eas: Fixture,
+) -> None:
+    """The device sees the IPM subtree only. A subtree the Mac moves to the mailbox root leaves
+    it: a Delete for the folder AND each folder beneath it (a move reparents only the top one).
+    Moved back, every folder of it is new to a device that was told it was gone: an Add each."""
+    factory, client = eas
+    parent_fid = await asyncio.to_thread(_mac_creates, factory, "Parent")
+    child_fid = await asyncio.to_thread(_mac_child, factory, parent_fid, "Child")
+    primed = decode(await (await _raw_folder_sync(client, "0")).read())
+    assert {"Parent", "Child"} <= set(_names(primed, "Add"))
+    both = sorted([str(parent_fid), str(child_fid)])
+
+    await asyncio.to_thread(_moves, factory, "Parent", to_role=SpecialFolder.MAILBOX_ROOT)
+    out = decode(await (await _raw_folder_sync(client, _text(primed, "SyncKey"))).read())
+    assert _server_ids(out, "Delete") == both
+    assert not _changes(out, "Add") and not _changes(out, "Update")
+    quiet = decode(await (await _raw_folder_sync(client, _text(out, "SyncKey"))).read())
+    nothing = quiet.find("Changes")
+    assert nothing is not None and _text(nothing, "Count") == "0"
+
+    await asyncio.to_thread(_moves, factory, "Parent", to_role=SpecialFolder.ROOT)
+    back = decode(await (await _raw_folder_sync(client, _text(quiet, "SyncKey"))).read())
+    assert sorted(_names(back, "Add")) == ["Child", "Parent"]
+    assert not _changes(back, "Delete") and not _changes(back, "Update")
+
+
+def _mac_child(factory: sessionmaker[Session], parent_fid: int, name: str) -> int:
+    with session_scope(factory) as session:
+        mailbox = session.scalar(select(Mailbox))
+        assert mailbox is not None
+        return create_folder(
+            session, mailbox_id=mailbox.id, parent_fid=parent_fid, display_name=name
+        ).fid
+
+
+async def test_a_rename_of_a_folder_in_the_ipm_subtree_stays_an_update(eas: Fixture) -> None:
+    """Only a move across the IPM boundary makes folders new: an ordinary move or rename of a
+    folder the device holds is still an Update."""
+    factory, client = eas
+    fid = await asyncio.to_thread(_mac_creates, factory, "Plain")
+    primed = decode(await (await _raw_folder_sync(client, "0")).read())
+    with session_scope(factory) as session:
+        folder = session.scalar(select(Folder).where(Folder.fid == fid))
+        assert folder is not None
+        update_folder(session, folder, display_name="Renamed")
+
+    delta = decode(await (await _raw_folder_sync(client, _text(primed, "SyncKey"))).read())
+    assert _names(delta, "Update") == ["Renamed"] and not _changes(delta, "Add")
