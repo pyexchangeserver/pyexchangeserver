@@ -136,6 +136,7 @@ can also set it.
 | `PYEXCHANGE_WEB_ORIGIN` | empty | The public origin of the web UI, `https://webmail.example.org`. Required when the web UI is on; used for origin checks and cookies, never taken from the Host header. | no |
 | `PYEXCHANGE_WEB_PORT` | empty | Port of the web UI"s own listener. Empty: the web UI is off, unless direct TLS is on. | no |
 | `PYEXCHANGE_WEB_REQUIRE_TOTP` | off | Send a user without two-step sign-in to set it up before anything else opens. An unreadable value counts as on. | no |
+| `PYEXCHANGE_WEB_WARM_INTERVAL` | 60 | Seconds between the web UI's keep-warm reads: for each user with a live web session (a few at most per round) the server reads and renders the Inbox page as the page itself does and throws the result away, so that the first open after a quiet period does not wait for code and database pages to come back from swap. It writes nothing. `0` turns it off. | no |
 
 ### Settings the admin panel can edit
 

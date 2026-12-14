@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* Webmail: the first open after a quiet period is no longer slow. On a small host the server's memory sits in swap
+  after hours idle and the first `/mail` took 1.4 s to 5 s against 0.1 s warm (measured: about 1.4 s median on a
+  1 vCPU, 350 MiB simulation with an 8,500-message Inbox, 0.27 s with this change). A small task in the web
+  application now reads and renders the Inbox page for the users with a live session, at most three, once soon
+  after start and then every `PYEXCHANGE_WEB_WARM_INTERVAL` seconds (default 60; `0` turns it off), and throws
+  the result away. It writes nothing, does not count as the session being used, and waits while the web's
+  database threads are busy. About 0.1 s of one CPU a minute. See `docs/decisions.md` (PD-11).
 * Inbound DKIM and ARC: a key lookup that fails temporarily is `dkim=temperror` / `arc=temperror`, never
   `fail`. SERVFAIL (or REFUSED from every server) used to read as "no key" and a `DnsTimeoutError` from the
   lookup as a failed signature; both are now temporary (a DKIM lookup is retried once, as a timeout always

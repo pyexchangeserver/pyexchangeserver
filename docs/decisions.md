@@ -3,6 +3,46 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-11: the web UI keeps its Inbox page warm, every minute, for users with a live session
+
+The owner's webmail opened `/mail` in 0.1 s warm and 1.8 s (once 4.95 s) the first time after hours of quiet,
+on a 1 vCPU, 927 MiB host with the server's memory partly in swap. Reproduced and measured before changing
+anything, in a container built from the Dockerfile (`--cpus 1 --memory 350m --memory-swap 1500m`), one user,
+8,550 messages in the Inbox, a signed-in session over HTTP; "hours idle" is the container's memory pushed to
+swap through its cgroup's `memory.reclaim` plus the database's pages dropped from the page cache
+(`posix_fadvise DONTNEED`); seven runs per condition. Warm: median 0.14 s, max 0.18 s. Cold: median 1.41 s,
+max 1.95 s. Database pages dropped alone: 0.46 s; memory alone: 1.58 s. So the cost is mostly the process's
+memory coming back from swap, not the database, and not one query: with timing wrapped round the stages a cold
+`/mail` takes about 1,700 major page faults (the sidebar's query 0.4 s and the list's 0.25 s, against 12 ms and
+68 ms warm; the rendering 0.13 s against 13 ms), spread over Python code, the heap and SQLite's pages. No
+index or query change would remove that, and the list already reads from one covering index
+(`tests/web/mail/test_list_cost.py`).
+
+Decided: a small task in the web application (`web/core/warm.py`, with the mail app's part in
+`apps/mail/warm.py`) that, once five seconds after start and then every `PYEXCHANGE_WEB_WARM_INTERVAL` seconds
+(default 60; `0` turns it off; a `Config` built in code has it off), reads and renders the Inbox page exactly as
+`GET /mail` does (the same `load_folder`, the same views, through `DbWork`, on the read-only engine) for the
+users with a live session, at most three, most recently seen first, and throws the result away. It writes
+nothing, never touches a session's `last_seen_at`, wakes no stream, logs at DEBUG only, and skips a round
+while any call is in flight on the web's database threads. A session counts when it is valid and was seen in
+the last seven days (a "keep me signed in" session lives for weeks; the first open after a weekend is the case
+this is for, a month-old browser is not).
+
+Measured after, same simulation, the container's memory pushed out and then one round (the cold round itself
+takes about 1 s once, the next ones 0.15 s): the first `/mail` has median 0.27 s, max 0.39 s (cold without the
+task: 1.41 s), under continuous mild memory pressure for four minutes with a round every minute 0.31 s against
+1.10 s without. A round costs about 0.11-0.15 s of one CPU (0.2 % of a vCPU at one a minute), 0.5 MiB of heap
+at its peak and keeps 14 KiB. What is left of the gap to a warm open (about 1.9x, not the 1.5x aimed at) is
+what the round does not run: a request's trip through the HTTP listener, the middlewares and the response
+write (a static file asked for right after a round still takes about 90 ms when everything is cold). Running
+that too would mean a request to the server's own listener, which writes an access-log line (INFO) each time;
+not done.
+
+Why every minute: a round is cheap, and the point is that the pages stay in the kernel's active lists; the
+kernel's own ageing on this host moves memory idle for minutes to swap. To reverse: `0` in the environment
+(no code change), or lengthen it. To warm another app's landing page, add a builder to `WARMER_BUILDERS` in
+`web/apps/__init__.py`.
+
 ## PD-10: a year no annual rule can say is said as its exact changes (Morocco 2026)
 
 Every zone known by an IANA key does its arithmetic in the rules of the year of the instant (`zoneinfo`,

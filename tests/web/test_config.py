@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from pyexchangeserver import __main__ as server_main
-from pyexchangeserver.config import Config, is_loopback_host
+from pyexchangeserver.config import DEFAULT_WEB_WARM_INTERVAL, Config, is_loopback_host
 
 WEB_VARS = (
     "WEB_PORT",
@@ -17,6 +17,7 @@ WEB_VARS = (
     "WEB_MAX_BODY",
     "WEB_REQUIRE_TOTP",
     "WEB_MAX_STREAMS",
+    "WEB_WARM_INTERVAL",
     "WEB_DEV",
     "HTTP_HOST",
     "TRUSTED_PROXIES",
@@ -58,6 +59,7 @@ def test_the_live_box_settings_are_accepted(monkeypatch: pytest.MonkeyPatch) -> 
     assert config.web_origin == "https://webmail.example"
     assert config.web_require_totp is True
     assert config.web_max_streams == 200
+    assert config.web_warm_interval == DEFAULT_WEB_WARM_INTERVAL == 60
     assert config.web_max_body_bytes == config.http_max_body_bytes == 64 * 1024 * 1024
     assert config.web_startup_errors() == ()
     assert config.web_invalid == ()
@@ -70,11 +72,13 @@ def test_web_host_max_body_streams_and_totp_are_read(monkeypatch: pytest.MonkeyP
         WEB_HOST="127.0.0.1, ::1",
         WEB_MAX_BODY="1000",
         WEB_MAX_STREAMS="7",
+        WEB_WARM_INTERVAL="0",
         WEB_REQUIRE_TOTP="no",
     )
     assert config.web_host == ("127.0.0.1", "::1")
     assert config.web_max_body_bytes == 1000
     assert config.web_max_streams == 7
+    assert config.web_warm_interval == 0  # off
     assert config.web_require_totp is False
 
 
@@ -181,10 +185,18 @@ def test_invalid_values_fall_back_and_are_named(monkeypatch: pytest.MonkeyPatch)
         **LIVE,
         WEB_MAX_BODY="lots",
         WEB_MAX_STREAMS="0",
+        WEB_WARM_INTERVAL="-5",
         WEB_REQUIRE_TOTP="maybe",
         WEB_DEV="perhaps",
     )
-    assert config.web_invalid == ("WEB_MAX_BODY", "WEB_MAX_STREAMS", "WEB_REQUIRE_TOTP", "WEB_DEV")
+    assert config.web_invalid == (
+        "WEB_MAX_BODY",
+        "WEB_MAX_STREAMS",
+        "WEB_WARM_INTERVAL",
+        "WEB_REQUIRE_TOTP",
+        "WEB_DEV",
+    )
+    assert config.web_warm_interval == DEFAULT_WEB_WARM_INTERVAL
     assert config.web_max_body_bytes == config.http_max_body_bytes
     assert config.web_max_streams == 200
     assert config.web_require_totp is True  # unparseable -> the safe side
@@ -229,3 +241,8 @@ def test_invalid_web_settings_are_warned_about(
         assert any("PYEXCHANGE_WEB_PORT" in r.getMessage() for r in caplog.records)
     finally:
         namespace.setLevel(previous)
+
+
+def test_a_config_built_in_code_has_the_keep_warm_task_off() -> None:
+    # tests (and embedders) build a Config without the environment: no background task unasked
+    assert Config().web_warm_interval == 0

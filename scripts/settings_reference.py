@@ -47,6 +47,8 @@ SPECIAL_DEFAULT = {
     # Config()'s own default stays off (a Config built in code checks nothing);
     # the environment's default is on.
     "INBOUND_AUTH": "on",
+    # Config()'s own default is off (0), the environment's is a minute.
+    "WEB_WARM_INTERVAL": "60",
 }
 
 #: What each setting does. Every name `Config._from_env` reads has an entry (a test pins that).
@@ -284,6 +286,13 @@ ENV_DOCS: dict[str, str] = {
         "unreadable value counts as on."
     ),
     "WEB_MAX_STREAMS": "Most open live-update streams across all users.",
+    "WEB_WARM_INTERVAL": (
+        "Seconds between the web UI's keep-warm reads: for each user with a live web session "
+        "(a few at most per round) the server reads and renders the Inbox page as the page "
+        "itself does and throws the result away, so that the first open after a quiet period "
+        "does not wait for code and database pages to come back from swap. It writes nothing. "
+        "`0` turns it off."
+    ),
     "WEB_DEV": (
         "Development only: an `http://` loopback origin, no `Secure` cookie. Refused unless "
         "the web host is a loopback address. Never set it on a server."

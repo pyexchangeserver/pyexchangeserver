@@ -33,6 +33,9 @@ ENV_PREFIX = "PYEXCHANGE_"
 # Mac attachment. Lives at module level so the standalone app builders can
 # default to it without a `Config` in hand.
 DEFAULT_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024
+#: Seconds between the web UI's keep-warm reads when `PYEXCHANGE_WEB_WARM_INTERVAL` is unset (see
+#: `web/core/warm.py`; the number is why: docs/decisions.md PD-11).
+DEFAULT_WEB_WARM_INTERVAL = 60
 
 
 #: The settings the admin panel keeps in the database (``server_setting``), keyed by the env name
@@ -145,6 +148,15 @@ def _parse_pos_int(value: str, default: int) -> tuple[int, bool]:
     except ValueError:
         return default, False
     return (n, True) if n > 0 else (default, False)
+
+
+def _parse_nonneg_int(value: str, default: int) -> tuple[int, bool]:
+    """``(value, valid)`` for an integer that may be 0; anything else -> ``(default, False)``."""
+    try:
+        n = int(value.strip())
+    except ValueError:
+        return default, False
+    return (n, True) if n >= 0 else (default, False)
 
 
 def _parse_pos_seconds(value: str, default: float) -> tuple[float, bool]:
@@ -551,7 +563,10 @@ class Config:
     # is not even imported. `web_host` defaults to `http_host`. `web_origin` is the public origin
     # the browser sees (Origin checks, cookie rules), never derived from the Host header.
     # `web_require_totp` is used by two-step sign-in and `web_max_streams` by live
-    # updates. `web_dev` is for the throwaway local instance only: http on loopback.
+    # updates. `web_warm_interval` is the seconds between the keep-warm reads of the Inbox
+    # page for users with a live web session (0 = off; a Config built in code has it off, the
+    # environment's default is DEFAULT_WEB_WARM_INTERVAL).
+    # `web_dev` is for the throwaway local instance only: http on loopback.
     # Invalid values fall back and are named in `web_invalid`; an invalid REQUIRE_TOTP falls back
     # to REQUIRED (the safe side), an invalid DEV to off. `web_startup_errors` lists the
     # combinations the server refuses to start with.
@@ -562,6 +577,7 @@ class Config:
     web_max_body_bytes: int = DEFAULT_HTTP_MAX_BODY_BYTES
     web_require_totp: bool = False
     web_max_streams: int = 200
+    web_warm_interval: int = 0
     web_dev: bool = False
     web_invalid: tuple[str, ...] = ()
     # The admin overlay this config was built with (name without the prefix, value), sorted: what
@@ -855,6 +871,11 @@ class Config:
         )
         if not ok:
             web_bad.append("WEB_MAX_STREAMS")
+        web_warm, ok = _parse_nonneg_int(
+            _env("WEB_WARM_INTERVAL", str(DEFAULT_WEB_WARM_INTERVAL)), DEFAULT_WEB_WARM_INTERVAL
+        )
+        if not ok:
+            web_bad.append("WEB_WARM_INTERVAL")
         raw_totp = _env("WEB_REQUIRE_TOTP", "").strip()
         web_totp, ok = _parse_bool(raw_totp, True)  # unparseable -> required: the safe side
         if not raw_totp:
@@ -989,6 +1010,7 @@ class Config:
             web_max_body_bytes=web_max_body,
             web_require_totp=web_totp,
             web_max_streams=web_streams,
+            web_warm_interval=web_warm,
             web_dev=web_dev,
             direct_tls=direct_tls,
             direct_web_host=direct_web_host,

@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from aiohttp import web
 from htpy import Node
@@ -265,6 +266,31 @@ def _unchanged(
         assert scope.fid is not None
         return not folder_changed_since(session, mailbox_id, [scope.fid], since)
     return not mailbox_changed_since(session, mailbox_id, since)
+
+
+def list_view_of(
+    data: FolderData,
+    search: SearchSpec | None,
+    open_mid: int | None,
+    *,
+    zone: ZoneInfo,
+    clock: str,
+    csrf_token: str,
+) -> ListView:
+    """What the list pane and the page draw from ``data`` (also the keep-warm task's)."""
+    assert data.page is not None
+    return ListView(
+        scope=data.scope,
+        search=search,
+        page=data.page,
+        watermark=data.watermark,
+        threaded=data.prefs.threads,
+        zone=zone,
+        clock=clock,
+        now=datetime.now(UTC),
+        csrf_token=csrf_token,
+        open_mid=open_mid,
+    )
 
 
 def load_folder(
@@ -533,18 +559,14 @@ class MailRoutes:
         search: SearchSpec | None,
         open_mid: int | None,
     ) -> ListView:
-        assert data.page is not None
-        return ListView(
-            scope=data.scope,
-            search=search,
-            page=data.page,
-            watermark=data.watermark,
-            threaded=data.prefs.threads,
+        info = session_of(request)
+        return list_view_of(
+            data,
+            search,
+            open_mid,
             zone=request_zone(request),
             clock=request_prefs(request).clock,
-            now=datetime.now(UTC),
-            csrf_token=session_of(request).csrf_token,
-            open_mid=open_mid,
+            csrf_token=info.csrf_token,
         )
 
     async def _page(

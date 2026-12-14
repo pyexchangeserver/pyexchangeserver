@@ -108,6 +108,7 @@ class DbWork:
         self._read_factory = read_factory
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="web-db")
         self._per_key_limit = per_key_limit
+        self._in_flight = 0
         # Held weakly: a key nobody awaits on any more takes its semaphore with it.
         self._semaphores: weakref.WeakValueDictionary[Hashable, asyncio.Semaphore] = (
             weakref.WeakValueDictionary()
@@ -120,9 +121,19 @@ class DbWork:
             self._semaphores[key] = semaphore
         return semaphore
 
+    @property
+    def in_flight(self) -> int:
+        """Calls waiting for a place or running now (the keep-warm task stays out of the way of
+        any)."""
+        return self._in_flight
+
     async def _run(self, key: Hashable, call: Callable[[], Any]) -> Any:
-        async with self._semaphore(key):
-            result = await asyncio.get_running_loop().run_in_executor(self._executor, call)
+        self._in_flight += 1
+        try:
+            async with self._semaphore(key):
+                result = await asyncio.get_running_loop().run_in_executor(self._executor, call)
+        finally:
+            self._in_flight -= 1
         _reject_orm_objects(result)
         return result
 

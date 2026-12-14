@@ -24,7 +24,7 @@ from ...config import Config
 from ...eas.notify import NotificationBus
 from ...httpguard import HttpAuthGuard
 from ...rspamd import RspamdClient
-from ..apps import app_routes, dev
+from ..apps import app_routes, app_warmers, dev
 from ..apps.admin.gate import AdminGate
 from ..apps.context import AppContext
 from ..apps.settings.password import PasswordSettings
@@ -39,6 +39,7 @@ from .prefs_routes import PrefRoutes
 from .security import RequestVerifier, TokenProvider, security_headers_middleware
 from .sessions import PUBLIC_ROUTES, SessionManager
 from .static import STATIC_ROUTE, default_static
+from .warm import keep_warm_context
 
 DBWORK_KEY = web.AppKey("pyexchangeserver.web.dbwork", DbWork)
 BUS_KEY = web.AppKey("pyexchangeserver.web.bus", NotificationBus)
@@ -107,7 +108,13 @@ def create_web_app(
     app.router.add_get(LIVE_PATH, live.handle, allow_head=False)
     app.on_shutdown.append(live.shutdown)  # live streams end first when the listener closes
     app.add_routes(PrefRoutes(dbwork).routes())
-    app.add_routes(app_routes(AppContext(dbwork, bus, config, rspamd, admin_gate, signin)))
+    context = AppContext(dbwork, bus, config, rspamd, admin_gate, signin)
+    app.add_routes(app_routes(context))
+    # Stops with the application, before the database threads close (``cleanup_ctx`` unwinds
+    # ahead of the ``on_cleanup`` handlers below).
+    app.cleanup_ctx.append(
+        keep_warm_context(dbwork, app_warmers(context), interval=config.web_warm_interval)
+    )
     app.add_routes(
         TwoStepSettings(
             dbwork, signin, require=config.web_require_totp, origin=config.web_origin

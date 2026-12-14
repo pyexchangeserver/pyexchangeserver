@@ -74,6 +74,8 @@ ROUTE_AND_READ_MODULES = {
     "mail.rules_model": "the rules editor's writers: each delegates to rules.editor (the lowering "
     "EWS UpdateInboxRules uses), rules.safeguards and rules.changes; that the stored rule is the "
     "same as EWS's is pinned by tests/rules/test_rules_editor.py (docstring write table)",
+    "mail.warm": "the keep-warm task's reads: `read_inbox_page` is what `GET /mail` reads, thrown "
+    "away; it writes nothing (pinned by tests/web/test_warm.py)",
     "mail.scheduled": "Send later's writers: `schedule_draft` and `cancel_scheduled` are one call "
     "each of scheduledsend.hold / cancel, which the EWS path (PidTagDeferredSendTime, "
     "tests/ews/test_ews_send_later.py) and the relay's release share; the web's own checks are "

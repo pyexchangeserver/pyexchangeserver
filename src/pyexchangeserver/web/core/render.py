@@ -89,19 +89,38 @@ def render_page(request: web.Request, page: Page, *, status: int = 200) -> web.R
     if wants_fragment(request):
         node: Node = [title[page.title], page.content]
     else:
-        node = document(
-            page.title,
-            page.content,
-            current=page.app,
+        node = full_document(
+            page,
             csrf_token=request.get(CSRF_TOKEN_KEY),
-            styles=page.styles,
-            scripts=page.scripts,
             username=request.get(USERNAME_KEY),
             is_admin=bool(request.get(ADMIN_LINK_KEY)),
             timezone=request.get(TIMEZONE_KEY),
-            chrome=page.chrome,
         )
     return html_response(node, status=status)
+
+
+def full_document(
+    page: Page,
+    *,
+    csrf_token: str | None,
+    username: str | None,
+    is_admin: bool,
+    timezone: str | None,
+) -> Node:
+    """The whole document of ``page`` for a signed-in visitor (what :func:`render_page` sends a
+    plain request, and what the keep-warm task renders to keep the code that does it resident)."""
+    return document(
+        page.title,
+        page.content,
+        current=page.app,
+        csrf_token=csrf_token,
+        styles=page.styles,
+        scripts=page.scripts,
+        username=username,
+        is_admin=is_admin,
+        timezone=timezone,
+        chrome=page.chrome,
+    )
 
 
 def html_response(node: Node, *, status: int = 200) -> web.Response:
