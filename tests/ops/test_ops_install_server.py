@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -269,18 +270,42 @@ def test_a_source_that_is_not_the_code_is_refused(box: Box, tmp_path: Path) -> N
     assert done.returncode == 1 and "not a checkout" in done.stderr
 
 
+def _unprivileged(command: list[str], readable: Path) -> list[str]:
+    """``command`` as an unprivileged user, when this process is root (CI containers and the test
+    image run as root, where "not root" is otherwise untestable): ``nobody``, through ``setpriv``
+    (util-linux, as ``runuser`` is), after a check that it really is not uid 0. The script is run
+    from a copy in ``readable``, a directory ``nobody`` can read (pytest's own temporary
+    directories, and a checkout under ``/root``, are closed to it)."""
+    import pwd
+
+    nobody = pwd.getpwnam("nobody")
+    assert nobody.pw_uid != 0
+    setpriv = shutil.which("setpriv")
+    assert setpriv is not None, "setpriv (util-linux) is needed to run as an unprivileged user"
+    drop = [setpriv, f"--reuid={nobody.pw_uid}", f"--regid={nobody.pw_gid}", "--clear-groups"]
+    who = subprocess.run([*drop, "id", "-u"], capture_output=True, text=True, check=True)
+    assert who.stdout.strip() == str(nobody.pw_uid), who
+    readable.chmod(0o755)
+    copy = readable / SCRIPT.name
+    shutil.copyfile(SCRIPT, copy)
+    copy.chmod(0o755)
+    return [*drop, *(str(copy) if part == str(SCRIPT) else part for part in command)]
+
+
 def test_not_root_without_the_test_switch_is_refused(box: Box) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("running as root")
+    """The live path of the installer refuses to run unless it is root (or the test switch is
+    set). Run as root, the test drops to ``nobody`` first, so the refusal is exercised in both
+    cases and never skipped."""
     env = {k: v for k, v in box.env.items() if k != "PYX_ALLOW_NONROOT"}
-    done = subprocess.run(
-        ["bash", str(SCRIPT), "--source", str(REPO)],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
-    assert done.returncode == 1 and "run as root" in done.stderr
+    command = ["bash", str(SCRIPT), "--source", str(REPO)]
+    with tempfile.TemporaryDirectory() as scratch:
+        if os.geteuid() == 0:
+            env["HOME"] = "/nonexistent"
+            env["PATH"] = "/usr/bin:/bin"
+            command = _unprivileged(command, Path(scratch))
+        done = subprocess.run(command, capture_output=True, text=True, env=env, check=False)
+    assert done.returncode == 1 and "run as root" in done.stderr, done
+    assert "systemd is not running" not in done.stderr  # it stopped at the root check
 
 
 def test_uv_is_installed_from_a_given_binary_or_the_official_installer(box: Box) -> None:
