@@ -219,3 +219,22 @@ async def test_deleting_a_finished_occurrence_deletes_just_that_task(ews: Fixtur
     assert message.get("ResponseClass") == "Success"
     assert await _item_ids(ews_client) == [item_id]
     assert [row["complete"] for row in _task_rows(factory)] == ["0"]
+
+
+async def test_two_repeating_tasks_with_the_same_subject_and_dates_each_file_their_history(
+    ews: Fixture,
+) -> None:
+    factory, client = ews
+    ews_client = EwsClient(client, username="alice@example.com", password="pw")
+    ids = []
+    for body in ("Blue pill", "Red pill"):
+        (message,) = await ews_client.create_pim_item(
+            "Task", _task(5) + f'<t:Body BodyType="Text">{body}</t:Body>'
+        )
+        node = message.find(f".//{_t('ItemId')}")
+        assert node is not None
+        ids.append(node.get("Id") or "")
+    for item_id in ids:
+        await ews_client.update_item(item_id, {"task:IsComplete": "true"})
+    finished = [row for row in _task_rows(factory) if row["complete"] == "1"]
+    assert sorted(str(row["body"]) for row in finished) == ["Blue pill", "Red pill"]

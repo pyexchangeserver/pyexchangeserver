@@ -3,6 +3,21 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-12: a finished task occurrence names the task it was filed from
+
+Completing one occurrence of a repeating task files a finished copy (`DeadOccur`) and moves the task on.
+A retried Sync Change must not file that occurrence twice, so the filing looked for an identical finished
+copy in the folder: same class, subject and dates. Two different repeating tasks with the same subject and
+dates ("Water the plants", two lists) therefore shared one history entry: the second completion was never
+filed.
+
+Decided: the copy stores the id of the task it was filed from (`eas:Tasks:_filed_from`, an internal row
+nobody serves) and the match requires it. The retry de-duplication is unchanged for one task. Copies filed
+before this change carry no such row and never match, so a retry of a completion made before the upgrade
+could file a second copy; a retry comes within moments of the first completion, so this was left out
+rather than guessing a source from subject and dates, which is the bug. To reverse: drop the `_filed_from`
+test in `taskstate._already_filed`.
+
 ## PD-11: the web UI keeps its Inbox page warm, every minute, for users with a live session
 
 The owner's webmail opened `/mail` in 0.1 s warm and 1.8 s (once 4.95 s) the first time after hours of quiet,

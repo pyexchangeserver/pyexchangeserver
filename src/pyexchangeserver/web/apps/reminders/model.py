@@ -26,6 +26,8 @@ eas:Tasks:_status / _percent        ``NotStarted``/``Completed``   W task:Status
                                     and ``0``/``100``              (the EWS refinements)
 eas:Tasks:_recurrence               ``content.recurrence`` JSON    E Recurrence; W t:Recurrence
 eas:Tasks:_recurrence_ext           ``{"start":..., "dead_occur"}`` E; W the range's StartDate
+eas:Tasks:_filed_from               id of the repeating task a      (internal, never served)
+                                    finished copy was filed from
 =================================== ============================== ============================
 
 Dates are two values, a local calendar date and an instant: a date alone is "that day in

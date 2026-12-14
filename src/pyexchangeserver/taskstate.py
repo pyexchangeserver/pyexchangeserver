@@ -40,6 +40,10 @@ COMPLETE_KEY = "eas:Tasks:Complete"
 DATE_COMPLETED_KEY = "eas:Tasks:DateCompleted"
 STATUS_KEY = "eas:Tasks:_status"
 PERCENT_KEY = "eas:Tasks:_percent"
+#: On a finished occurrence copy: the id of the repeating task it was filed from. It names the
+#: source exactly, so two tasks that repeat with the same subject and dates keep one finished
+#: copy each (:func:`_already_filed`).
+FILED_FROM_KEY = "eas:Tasks:_filed_from"
 #: The date elements an advancing task moves to its next occurrence (all but the reminder are the
 #: task's own dates; the reminder keeps its distance from the due date).
 MOVING_DATES = tuple(
@@ -290,7 +294,7 @@ def skip_occurrence(session: Session, item: Item, *, today: date | None = None) 
 
 
 def _already_filed(session: Session, item: Item, props: Mapping[str, str | None]) -> bool:
-    """Whether an identical finished occurrence of this task is already in its folder.
+    """Whether an identical finished occurrence of THIS task is already in its folder.
 
     A Sync Change the server did not answer in time is sent again by the device with the dates it
     still holds, which would complete (and file) the same occurrence a second time; the task still
@@ -307,9 +311,13 @@ def _already_filed(session: Session, item: Item, props: Mapping[str, str | None]
         finished = (
             theirs.get(COMPLETE_KEY) == "1" and extras_of(theirs.get(RECURRENCE_EXT_KEY)).dead_occur
         )
-        if finished and all(
-            theirs.get(key) == props.get(key)
-            for key in (DATE_COMPLETED_KEY, _DUE_DATE, _START_DATE)
+        if (
+            finished
+            and theirs.get(FILED_FROM_KEY) == str(item.id)
+            and all(
+                theirs.get(key) == props.get(key)
+                for key in (DATE_COMPLETED_KEY, _DUE_DATE, _START_DATE)
+            )
         ):
             return True
     return False
@@ -333,13 +341,14 @@ def _file_finished(session: Session, item: Item, extras: TaskRecurrenceExtras) -
                 value_blob=p.value_blob,
             )
             for p in item.properties
-            if p.prop_key != RECURRENCE_EXT_KEY
+            if p.prop_key not in (RECURRENCE_EXT_KEY, FILED_FROM_KEY)
         ]
         + [
+            ItemProperty(prop_key=FILED_FROM_KEY, prop_type=PT_UNICODE, value_text=str(item.id)),
             ItemProperty(
                 prop_key=RECURRENCE_EXT_KEY,
                 prop_type=PT_UNICODE,
                 value_text=replace(extras, dead_occur=1).to_json(),
-            )
+            ),
         ],
     )

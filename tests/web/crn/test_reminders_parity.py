@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from pyexchangeserver import taskstate
 from pyexchangeserver.eas.dataclasses import tasks as eas_tasks
 from pyexchangeserver.ews import fieldmaps as ews
 from pyexchangeserver.store import Folder, Item, ItemProperty
@@ -80,7 +81,8 @@ def _tasks(box: Box) -> list[Stored]:
 
 def _comparable(stored: Stored, *, subject: str | None = None) -> dict[str, object]:
     """The task without its server-made values (ids; the completion time is checked apart)."""
-    bag = {k: v for k, v in stored.bag.items() if k != eas_tasks.DATE_COMPLETED_KEY}
+    server_made = {eas_tasks.DATE_COMPLETED_KEY, taskstate.FILED_FROM_KEY}
+    bag = {k: v for k, v in stored.bag.items() if k not in server_made}
     return {
         "subject": stored.subject if subject is None else subject,
         "native": stored.native_body_type,
@@ -239,7 +241,7 @@ async def test_completing_a_repeating_reminder_does_what_ews_does(world: World) 
         set_field("task:IsComplete", "<t:IsComplete>true</t:IsComplete>", element="Task"),
     )
     ews_series, web_series, ews_finished, web_finished = _tasks(box)
-    # (two identical finished copies in one folder would count as one, so the titles differ)
+    # (the titles differ so the two finished copies are told apart)
     assert _comparable(web_series, subject="x") == _comparable(ews_series, subject="x")
     assert web_series.bag["eas:Tasks:UtcDueDate"] == "2026-07-20T08:00:00.000Z"
     assert _comparable(web_finished, subject="x") == _comparable(ews_finished, subject="x")
