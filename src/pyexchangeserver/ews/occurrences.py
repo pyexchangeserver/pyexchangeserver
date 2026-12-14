@@ -41,7 +41,14 @@ from ..content import timefmt
 from ..meetings import (
     SCALAR_LOCATION_KEY,
 )
-from ..occurrences import UNPLACEABLE, Placement, Series, place_in_window, series_of
+from ..occurrences import (
+    UNPLACEABLE,
+    Placement,
+    Series,
+    complete_entry_times,
+    place_in_window,
+    series_of,
+)
 from ..store import Item, Mailbox
 from . import fieldmaps
 from .access import AccessContext, Right
@@ -423,6 +430,31 @@ def notes_of(view: OccurrenceView, series_notes: str) -> str:
 def _edit_text(entry: Mapping[str, object], tag: str) -> str | None:
     value = entry.get(tag)
     return value if isinstance(value, str) else None
+
+
+def edit_window_error(
+    series: Series, view: OccurrenceView, edits: Mapping[str, object]
+) -> str | None:
+    """The response code an edit of ONE occurrence earns for the window it would leave, or None.
+
+    The same judgement an edit of a whole item gets (:func:`..fieldmaps.calendar_window_error`),
+    made on the start and end the occurrence will hold once the edit is stored: the end an edit
+    leaves out is completed the way :func:`..appointments.write_occurrence_edit` completes it, so
+    a start moved past the end the occurrence has is refused, not stored.
+    """
+    if "StartTime" not in edits and "EndTime" not in edits:
+        return None
+    key = timefmt.strftime(view.original_start, _COMPACT)
+    stored = series.exceptions.get(key)
+    previous = dict(stored) if stored is not None else None
+    entry: dict[str, object] = {**(previous or {}), **edits}
+    complete_entry_times(
+        entry, view.original_start, series.duration, previous=previous, edits=edits
+    )
+    start, end = entry.get("StartTime"), entry.get("EndTime")
+    return fieldmaps.calendar_window_error(
+        start if isinstance(start, str) else None, end if isinstance(end, str) else None
+    )
 
 
 def edit_occurrence(

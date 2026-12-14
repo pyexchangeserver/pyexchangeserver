@@ -206,7 +206,7 @@ def write_occurrence_edit(
     if duration is not None:
         original = parse_instant(instance_id)
         if original is not None:
-            complete_entry_times(entry, original, duration)
+            complete_entry_times(entry, original, duration, previous=stored, edits=edits)
     if settle is not None:
         settle(entry)
     exceptions[instance_id] = entry

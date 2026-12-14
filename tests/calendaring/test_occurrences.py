@@ -74,3 +74,18 @@ def test_a_damaged_stored_record_reads_as_absent() -> None:
     assert appointments._stored_entry({"k": "x"}, "k") is None
     assert appointments._stored_entry({"k": {"a": 1}}, "k") == {"a": 1}
     assert appointments._stored_entry({}, "k") is None
+
+
+def test_an_edit_stating_both_ends_is_stored_as_stated_on_a_moved_occurrence() -> None:
+    """The web form always writes StartTime and EndTime: where only the start differs from the
+    stored record, that is a resize, not a move that keeps the length."""
+    original = datetime(2026, 7, 13, 10, tzinfo=UTC)
+    previous = {"StartTime": "20260713T120000Z", "EndTime": "20260713T130000Z"}
+    edits = {"StartTime": "20260713T110000Z", "EndTime": "20260713T130000Z"}
+    entry: dict[str, object] = {**previous, **edits}
+    complete_entry_times(entry, original, timedelta(hours=1), previous=previous, edits=edits)
+    assert entry == edits
+    moved = {"StartTime": "20260713T150000Z"}
+    entry = {**previous, **moved}
+    complete_entry_times(entry, original, timedelta(hours=1), previous=previous, edits=moved)
+    assert entry == {"StartTime": "20260713T150000Z", "EndTime": "20260713T160000Z"}

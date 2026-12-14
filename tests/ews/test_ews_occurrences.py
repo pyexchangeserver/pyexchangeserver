@@ -526,6 +526,99 @@ async def test_update_item_on_an_occurrence_rejects_what_it_rejects_elsewhere(
     assert _stored_exceptions(factory, mid) == {}
 
 
+async def test_start_only_moves_of_one_occurrence_keep_its_current_length(ews: Fixture) -> None:
+    """A second start-only move keeps the length the first one left, not the end it set."""
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Weekly", "20260706T100000Z", "20260706T110000Z")
+    master_id = encode_item_id(mailbox_id, mid)
+    reference = f'<t:OccurrenceItemId RecurringMasterId="{master_id}" InstanceIndex="2"/>'
+    for start in ("2026-07-13T12:00:00Z", "2026-07-13T15:00:00Z"):
+        moved = await _update(
+            client,
+            reference,
+            set_calendar_field("calendar:Start", f"<t:Start>{start}</t:Start>"),
+            master_id=master_id,
+        )
+        assert _code(moved) == "NoError"
+    assert _stored_exceptions(factory, mid) == {
+        "20260713T100000Z": {"StartTime": "20260713T150000Z", "EndTime": "20260713T160000Z"}
+    }
+
+
+async def test_end_only_move_of_an_edited_occurrence_keeps_its_current_start(
+    ews: Fixture,
+) -> None:
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Weekly", "20260706T100000Z", "20260706T110000Z")
+    master_id = encode_item_id(mailbox_id, mid)
+    reference = f'<t:OccurrenceItemId RecurringMasterId="{master_id}" InstanceIndex="2"/>'
+    await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:Start", "<t:Start>2026-07-13T12:00:00Z</t:Start>"),
+        master_id=master_id,
+    )
+    moved = await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:End", "<t:End>2026-07-13T14:00:00Z</t:End>"),
+        master_id=master_id,
+    )
+    assert _code(moved) == "NoError"
+    assert _stored_exceptions(factory, mid) == {
+        "20260713T100000Z": {"StartTime": "20260713T120000Z", "EndTime": "20260713T140000Z"}
+    }
+
+
+async def test_a_resize_of_a_moved_occurrence_is_stored_as_stated(ews: Fixture) -> None:
+    """An edit that states both ends where only the start differs (dragging the top edge) keeps
+    the end it states; only a start-only edit takes the occurrence's length."""
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Weekly", "20260706T100000Z", "20260706T110000Z")
+    master_id = encode_item_id(mailbox_id, mid)
+    reference = f'<t:OccurrenceItemId RecurringMasterId="{master_id}" InstanceIndex="2"/>'
+    await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:Start", "<t:Start>2026-07-13T12:00:00Z</t:Start>"),
+        master_id=master_id,
+    )
+    resized = await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:Start", "<t:Start>2026-07-13T11:00:00Z</t:Start>"),
+        set_calendar_field("calendar:End", "<t:End>2026-07-13T13:00:00Z</t:End>"),
+        master_id=master_id,
+    )
+    assert _code(resized) == "NoError"
+    assert _stored_exceptions(factory, mid) == {
+        "20260713T100000Z": {"StartTime": "20260713T110000Z", "EndTime": "20260713T130000Z"}
+    }
+
+
+async def test_an_occurrence_edit_that_ends_before_it_starts_is_refused(ews: Fixture) -> None:
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Weekly", "20260706T100000Z", "20260706T110000Z")
+    master_id = encode_item_id(mailbox_id, mid)
+    reference = f'<t:OccurrenceItemId RecurringMasterId="{master_id}" InstanceIndex="2"/>'
+    refused = await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:End", "<t:End>2026-07-13T09:00:00Z</t:End>"),
+        master_id=master_id,
+    )
+    assert _code(refused) == "ErrorCalendarEndDateIsEarlierThanStartDate"
+    both = await _update(
+        client,
+        reference,
+        set_calendar_field("calendar:Start", "<t:Start>2026-07-13T15:00:00Z</t:Start>"),
+        set_calendar_field("calendar:End", "<t:End>2026-07-13T14:00:00Z</t:End>"),
+        master_id=master_id,
+    )
+    assert _code(both) == "ErrorCalendarEndDateIsEarlierThanStartDate"
+    assert _stored_exceptions(factory, mid) == {}
+
+
 async def test_update_item_through_a_recurring_master_item_id_edits_the_series(
     ews: Fixture,
 ) -> None:

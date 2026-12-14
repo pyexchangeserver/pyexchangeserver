@@ -192,20 +192,54 @@ def carry_exceptions(
     return surviving_exceptions(exceptions_raw, new_rule, span_start, tz_blob, all_day=all_day)
 
 
-def complete_entry_times(entry: dict[str, object], original: datetime, duration: timedelta) -> None:
+def complete_entry_times(
+    entry: dict[str, object],
+    original: datetime,
+    duration: timedelta,
+    *,
+    previous: Mapping[str, object] | None = None,
+    edits: Mapping[str, object] | None = None,
+) -> None:
     """Make an exception that moved ONE end of its occurrence name the other end too.
 
-    A client (the Mac, the web) may set only a start (the occurrence keeps its length, ``duration``)
-    or only an end (it keeps its start, ``original``); a device is sent the exception with both,
-    the way an EAS edit always carries them. Edits ``entry`` in place.
+    A client (the Mac, the web) may set only a start (the occurrence keeps its length) or only
+    an end (it keeps its start); a device is sent the exception with both, the way an EAS edit
+    always carries them. Edits ``entry`` (the record with the edit already laid over it) in place.
+
+    Which half the edit left out is decided by the keys ``edits`` STATES, never by comparing
+    values: an edit stating both ends (a resize, the web form) is stored as stated. What the
+    occurrence keeps is what it was BEFORE the edit: ``previous``, its stored record, names its
+    current start and end when it has them; with no stored record (or one missing an end) the
+    series' own length (``duration``) and the occurrence's place in the pattern (``original``)
+    stand in. ``edits`` None means the record itself says what is stated (only the ends it holds).
     """
+    stated = entry if edits is None else edits
     start_text, end_text = entry.get("StartTime"), entry.get("EndTime")
     start = rec_engine.parse_instant(start_text if isinstance(start_text, str) else None)
     end = rec_engine.parse_instant(end_text if isinstance(end_text, str) else None)
-    if start is not None and end is None:
-        entry["EndTime"] = timefmt.strftime(start + duration, _COMPACT)
-    elif end is not None and start is None:
-        entry["StartTime"] = timefmt.strftime(original, _COMPACT)
+    stated_start = start is not None and "StartTime" in stated
+    stated_end = end is not None and "EndTime" in stated
+    before_start, before_end = _entry_instants(previous)
+    if stated_start and not stated_end and start is not None:
+        length = (
+            before_end - before_start
+            if before_start is not None and before_end is not None
+            else duration
+        )
+        entry["EndTime"] = timefmt.strftime(start + max(length, timedelta(0)), _COMPACT)
+    elif stated_end and not stated_start:
+        entry["StartTime"] = timefmt.strftime(before_start or original, _COMPACT)
+
+
+def _entry_instants(entry: Mapping[str, object] | None) -> tuple[datetime | None, datetime | None]:
+    """The start and end an exception record names (None for an end it does not)."""
+    if entry is None:
+        return None, None
+    start, end = entry.get("StartTime"), entry.get("EndTime")
+    return (
+        rec_engine.parse_instant(start if isinstance(start, str) else None),
+        rec_engine.parse_instant(end if isinstance(end, str) else None),
+    )
 
 
 def names_occurrence(series: Series, instant: datetime) -> bool:

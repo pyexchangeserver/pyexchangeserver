@@ -167,6 +167,7 @@ from ..occurrences import (
     NOT_FOUND,
     Reference,
     edit_occurrence,
+    edit_window_error,
     entry_edits,
     notes_of,
     references,
@@ -1097,15 +1098,11 @@ def _apply_occurrence_change(
             sanitize(item.message_class),
         )
     send = _SENDS.get(ctx.request.get("SendMeetingInvitationsOrCancellations") or "")
-    edit_occurrence(
-        ctx.session,
-        ctx.mailbox,
-        item,
-        series,
-        view,
-        entry_edits(columns, properties),
-        notify=send is not None,
-    )
+    edits = entry_edits(columns, properties)
+    window_error = edit_window_error(series, view, edits)
+    if window_error is not None:
+        return response_message("UpdateItem", "Error", window_error, "<m:Items/>")
+    edit_occurrence(ctx.session, ctx.mailbox, item, series, view, edits, notify=send is not None)
     items = f"<m:Items>{serialize_item(item, 'IdOnly', occurrence=view)}</m:Items>"
     return response_message("UpdateItem", "Success", "NoError", items)
 
