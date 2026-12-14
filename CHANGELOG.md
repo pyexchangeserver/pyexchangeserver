@@ -6,6 +6,52 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2]
+
+Fixes from a read-only audit of 0.1.1's synchronization paths; every one has a regression test that failed
+on 0.1.1.
+
+* EAS Sync: a request that fails as a whole (a root-level Status, such as 4 for a bad FilterType in a later
+  collection) no longer keeps what its earlier collections did. The collections run in one savepoint that the
+  error rolls back, with the mail their commands queued; the client is told the request failed and nothing
+  of it happened.
+* EAS Ping: a Calendar or Tasks folder whose only changes lie outside its FilterType window (a calendar of
+  past events at "2 weeks", a Tasks folder of completed tasks at "incomplete only") no longer wakes Ping for
+  ever with nothing for the Sync to send; Ping counts what the Sync would send, as it already did for email.
+* EAS and EWS paging: a page of changes never ends between the Delete of an item's old id and the Add of its
+  new one (a move into the folder it is already in gives both one change number); the Delete is no longer
+  lost, which left the old item beside its replacement. The page ends before such a pair instead, so it
+  never holds more than the client asked for. See `docs/decisions.md` (PD-16).
+* EAS: an item moved with MoveItems into a folder the phone had set up but not yet synced, and then deleted
+  elsewhere, is deleted on the phone too (it kept a copy that no longer existed); Ping wakes for it.
+* EAS Sync `Conflict`: a collection that states `Conflict` 1 now gets the server's version when the server
+  changed an item after the client's key (the client's Change answers item Status 7). 0, and no `Conflict`
+  at all, keep the client's edit as before: the iPhone states `Conflict` only on email, and the protocol's
+  default would drop its calendar, contact and task edits whenever the server or a Mac had touched the item.
+  See `docs/decisions.md` (PD-17).
+* EAS sync window: widening the email window no longer skips a message that shares its exact time with the
+  last one of a page; a lost response to a Sync that changed the FilterType is answered again with the same
+  SoftDeletes or Adds when the phone replays it; a page full of changes says `MoreAvailable` while older
+  mail is still owed. A Calendar or Tasks window page holds exactly `WindowSize` items (13 completed tasks
+  came in one page of 2), and a `WindowSize` given for the whole Sync limits all its collections together,
+  as [MS-ASCMD] says; one collection with its own `WindowSize` (the iPhone) is unchanged. See
+  `docs/decisions.md` (PD-18, PD-19).
+* EWS calendar: an occurrence moved twice by its start alone keeps its length (it could end before it
+  started, and the phone and the Mac showed different times); an edit of one occurrence that would end
+  before it starts is refused, as an edit of a whole event is. An edit that states both ends is stored as
+  stated.
+* EWS reminders: an event created or updated with `ReminderIsSet` false and a `ReminderMinutesBeforeStart`
+  stays without an alert, in either order; the minutes are kept for when it is turned on again, as Exchange
+  keeps them. Minutes given without `ReminderIsSet` still set the alert. See `docs/decisions.md` (PD-13).
+* Tasks: deleting one finished occurrence of a repeating task deletes it (it reopened it, leaving two open
+  tasks); two repeating tasks with the same subject and dates each keep their own finished copy; a
+  completion date stated in the same update as Status=Completed is kept (the server's clock replaced it, and
+  a task that regenerates counted from the wrong day). See `docs/decisions.md` (PD-12).
+* Contacts: renaming a contact on the phone also renames its "File as" and display name on the Mac when those
+  were the ones the old name gave; one typed by hand stays. See `docs/decisions.md` (PD-14).
+* Folders: a folder moved out of the folders a phone sees (to the mailbox root) and back reappears on the
+  phone with every folder under it; before, only the top one came back. See `docs/decisions.md` (PD-15).
+
 ## [0.1.1]
 
 * Webmail: the first open after a quiet period is no longer slow. On a small host the server's memory sits in swap

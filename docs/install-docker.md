@@ -118,8 +118,8 @@ reads the image name from `PYX_IMAGE`.
 
 ```
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver
-git checkout v0.1.1                                  # the tag that matches the image you use
-echo 'PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.1' > .env
+git checkout v0.1.2                                  # the tag that matches the image you use
+echo 'PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.2' > .env
 docker compose pull pyexchange
 docker compose up -d
 docker compose logs pyexchange                       # the first run prints the setup URL and the one-hour token
@@ -265,7 +265,7 @@ the others once theirs does).
 ```
 # 1. back up (section 7)
 # 2. pick the new tag and pull it
-sed -i 's|^PYX_IMAGE=.*|PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.1|' .env
+sed -i 's|^PYX_IMAGE=.*|PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.2|' .env
 docker compose pull pyexchange
 # 3. switch (the container is recreated; the volume is not touched)
 docker compose up -d

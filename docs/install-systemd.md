@@ -42,7 +42,7 @@ on port 25 works.
 ```
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
-git checkout v0.1.1                      # a release tag
+git checkout v0.1.2                      # a release tag
 sudo deployment/install-server.sh --dry-run     # prints every step, changes nothing
 sudo deployment/install-server.sh
 ```
@@ -147,8 +147,8 @@ else: without it a restore fails.
 
 ```
 git -C /opt/pyexchangeserver fetch --tags
-sudo pyx-deploy --dry-run v0.1.1         # read-only checks; prints every step
-sudo pyx-deploy v0.1.1
+sudo pyx-deploy --dry-run v0.1.2         # read-only checks; prints every step
+sudo pyx-deploy v0.1.2
 sudo pyx-rollback                        # if you need to go back
 ```
 
@@ -170,7 +170,7 @@ minutes. Run it detached so that a dropped SSH session cannot interrupt it:
 
 ```
 sudo systemd-run --unit=pyx-deploy-$(date +%s) --collect --pipe --wait --setenv=HOME=/root \
-    /usr/local/sbin/pyx-deploy v0.1.1
+    /usr/local/sbin/pyx-deploy v0.1.2
 journalctl -u 'pyx-deploy-*' -n 60 --no-pager
 cat /var/lib/pyx-deploy/last_deploy.json       # in-progress | ok | rolled-back | rollback-failed
 ```

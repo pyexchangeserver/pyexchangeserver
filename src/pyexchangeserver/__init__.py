@@ -9,4 +9,4 @@ client gets full Email/Calendar/Contacts/Notes/Reminders functionality: iOS and
 macOS built-in apps, Outlook, Android mail clients, and others.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
