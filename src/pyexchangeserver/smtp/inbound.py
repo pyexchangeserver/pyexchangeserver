@@ -682,6 +682,35 @@ def check_spf(
 _DkimDnsFunc = Callable[..., bytes | None]
 
 
+def _new_dkim_resolver() -> dns.resolver.Resolver:
+    """The resolver :func:`_default_dkim_dnsfunc` asks (the system's); a seam for tests, which
+    point it at a name server of their own."""
+    return dns.resolver.Resolver()
+
+
+class _TemporaryDnsError(Exception):
+    """A key lookup that failed TEMPORARILY (a timeout, a server that cannot answer).
+
+    Deliberately not a ``dkim`` exception: dkimpy turns a ``DnsTimeoutError`` of its ``dnsfunc``
+    into a plain ``False`` (a failed signature) inside ``verify_sig``, so
+    :func:`_surface_dns_timeouts` hands it on as this, which dkimpy does not catch and the callers
+    read as ``temperror``."""
+
+
+def _surface_dns_timeouts(fn: _DkimDnsFunc) -> _DkimDnsFunc:
+    """``fn`` for dkimpy, with a ``dkim.DnsTimeoutError`` it raises (any ``dnsfunc`` may: dkimpy's
+    own raise it) made a :class:`_TemporaryDnsError`, so that it is a temporary failure and
+    not a failed signature (see there)."""
+
+    def wrapped(name: bytes, timeout: float = DNS_LOOKUP_TIMEOUT) -> bytes | None:
+        try:
+            return fn(name, timeout=timeout)
+        except dkim.DnsTimeoutError as exc:
+            raise _TemporaryDnsError(str(exc)) from exc
+
+    return wrapped
+
+
 def _default_dkim_dnsfunc(name: bytes, timeout: float = DNS_LOOKUP_TIMEOUT) -> bytes | None:
     """Bounded default ``dnsfunc`` for :func:`check_dkim`'s key-record lookup.
 
@@ -690,12 +719,17 @@ def _default_dkim_dnsfunc(name: bytes, timeout: float = DNS_LOOKUP_TIMEOUT) -> b
     resolver path, so a slow/unresponsive authoritative resolver for an
     attacker-chosen ``d=`` domain surfaces as ``temperror`` within the budget
     instead of holding the executor thread open indefinitely.
+
+    Only a key that does not exist (NXDOMAIN, or a name with no TXT record) answers ``None``,
+    which is a failed signature. A lookup that could not be answered (a timeout, SERVFAIL or
+    REFUSED from every server, which dnspython raises as ``NoNameservers``) raises, and is a
+    ``temperror``, retried once (:func:`_dkim_verdict`).
     """
-    resolver = dns.resolver.Resolver()
+    resolver = _new_dkim_resolver()
     resolver.lifetime = DNS_LOOKUP_TIMEOUT
     try:
         answer = resolver.resolve(name.decode("ascii"), "TXT", raise_on_no_answer=False)
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoNameservers):
+    except dns.resolver.NXDOMAIN:
         return None
     for rrset in answer.response.answer:
         if rrset.rdtype == dns.rdatatype.TXT:
@@ -779,12 +813,12 @@ def _dkim_attempt(
     raise), the only kind that is worth a second attempt. Never raises."""
     d.domain = None  # (dkimpy keeps the last signature's ``d=``: not a verdict on this one)
     try:
-        ok = d.verify(idx=idx, dnsfunc=dnsfunc)
+        ok = d.verify(idx=idx, dnsfunc=_surface_dns_timeouts(dnsfunc))
     except dkim.ValidationError:
         # Signature present but invalid (e.g. tampered body/headers) — a
         # verification failure, not an error condition.
         ok = False
-    except dkim.DnsTimeoutError:
+    except (dkim.DnsTimeoutError, _TemporaryDnsError):
         domain = _dkim_domain(d)
         return ("temperror", domain, f"dkim=temperror header.d={_safe_pvalue(str(domain))}"), True
     except dkim.DKIMException:
@@ -1862,7 +1896,9 @@ def check_arc(
 
         resolved_dnsfunc = dnsfunc if dnsfunc is not None else _default_dkim_dnsfunc
         header, segments = dkim_view(*_split_pieces(content))
-        cv, result_data, _reason = arc_verify_in_pieces(header, segments, dnsfunc=resolved_dnsfunc)
+        cv, result_data, _reason = arc_verify_in_pieces(
+            header, segments, dnsfunc=_surface_dns_timeouts(resolved_dnsfunc)
+        )
 
         if cv == dkim.CV_Pass:
             cv_result = "pass"

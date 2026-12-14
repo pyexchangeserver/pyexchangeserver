@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* Inbound DKIM and ARC: a key lookup that fails temporarily is `dkim=temperror` / `arc=temperror`, never
+  `fail`. SERVFAIL (or REFUSED from every server) used to read as "no key" and a `DnsTimeoutError` from the
+  lookup as a failed signature; both are now temporary (a DKIM lookup is retried once, as a timeout always
+  was) and DMARC reports `temperror` for an aligned signature that could not be checked. A key that does not
+  exist (NXDOMAIN, or no TXT record) is still `fail`. A trusted sealer's ARC override still needs a
+  validated chain. Tested against a real name server in the test process (`tests/support/fake_dns.py`).
 * Trusted forwarders: under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they
   forward their own mail from. Mail from such an account that is in Junk only because the original sender's
   DMARC failed in forwarding goes to that user's Inbox instead, when SPF for the envelope sender passed and

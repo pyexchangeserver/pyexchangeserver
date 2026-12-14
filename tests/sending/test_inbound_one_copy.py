@@ -1358,6 +1358,23 @@ def _same_dkim(
     return expected, old_dns.calls
 
 
+def _same_dkim_but_for_the_verdict(
+    message: bytes, records: Mapping[bytes, bytes | None], error: Exception
+) -> tuple[str, list[Any]]:
+    """As :func:`_same_dkim` for a dnsfunc that raises ``error``, where the new verdict is
+    ``temperror`` and the old copy's is something else: returns the old copy's verdict and
+    calls, after checking the new one's (and that its domain, method and calls are the old's)."""
+    old_dns = Dns(records, raises=error)
+    old = old_check_dkim(message, dnsfunc=old_dns)
+    for form, content in (("bytes", message), ("split", _split(message))):
+        new_dns = Dns(records, raises=error)
+        result, domain, method = inbound_module.check_dkim(content, dnsfunc=new_dns)
+        assert (result, domain) == ("temperror", old[1]), form
+        assert method == f"dkim=temperror header.d={old[1]}", form
+        assert new_dns.calls == old_dns.calls, (form, "the dnsfunc calls")
+    return old[0], old_dns.calls
+
+
 @pytest.mark.parametrize("piece", PIECE_SIZES)
 def test_check_dkim_gives_every_signature_the_verdict_it_had(
     keys: dict[str, Key], piece: int, monkeypatch: pytest.MonkeyPatch
@@ -1402,8 +1419,15 @@ def test_check_dkim_when_the_key_cannot_be_had(keys: dict[str, Key]) -> None:
     _same_dkim(message, dict.fromkeys(records, b"v=DKIM1; k=rsa; p=%%%"))
     wrong = dict.fromkeys(records, keys["other"].record)
     assert _same_dkim(message, wrong)[0][1][0] == "fail"
-    for error in (dkim.DnsTimeoutError("slow"), RuntimeError("boom"), TimeoutError("late")):
+    for error in (RuntimeError("boom"), TimeoutError("late")):
         _same_dkim(message, records, raises=error)
+    # (changed in 0.1.1) a ``DnsTimeoutError`` of a dnsfunc was a ``fail``, because dkimpy's
+    # ``verify_sig`` catches it and answers False; it is now a ``temperror``, as every other
+    # temporary lookup failure is. The verdict is the one thing that differs from the old copy.
+    old_verdict, _calls = _same_dkim_but_for_the_verdict(
+        message, records, dkim.DnsTimeoutError("slow")
+    )
+    assert old_verdict == "fail"
 
 
 def test_check_dkim_for_ed25519_and_other_algorithms(keys: dict[str, Key], nacl_shim: None) -> None:
