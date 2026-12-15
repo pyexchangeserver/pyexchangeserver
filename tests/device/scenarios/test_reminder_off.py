@@ -252,3 +252,57 @@ async def test_the_iphone_turns_an_occurrences_alert_off_and_on_again(world: Wor
     assert await _occurrence(world, series, 3) == ("true", "15")
     exception = await _exception_on_the_phone(world)
     assert exception is not None and exception["Reminder"] == "20"
+
+
+_UNRELATED = {
+    "subject": set_field("item:Subject", "<t:Subject>Standup!</t:Subject>", element="CalendarItem"),
+    "start": set_field(
+        "calendar:Start", "<t:Start>2026-07-20T10:00:00Z</t:Start>", element="CalendarItem"
+    ),
+    "location": set_field(
+        "calendar:Location", "<t:Location>Annex</t:Location>", element="CalendarItem"
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", list(_UNRELATED))
+async def test_an_unrelated_edit_of_an_occurrence_keeps_its_off_alert_and_its_minutes(
+    world: World, edit: str
+) -> None:
+    """An occurrence whose alert is off with 30 minutes of its own: a subject, a start (the
+    occurrence moves, its entry stays) or a location edit says nothing about the reminder, so it
+    stays off and still turns on at 30, while the series and the other occurrences keep 15 and the
+    phone is still told "no alert" (the empty Reminder), never the kept 30."""
+    series = await _series_at_15(world)
+    await _edit_second(world, series, _is_set("true"), _minutes("30"))
+    await _edit_second(world, series, _is_set("false"))
+    assert await _occurrence(world, series, 2) == ("false", "30")
+
+    await _edit_second(world, series, _UNRELATED[edit])
+
+    assert await _occurrence(world, series, 2) == ("false", "30")
+    assert await _occurrence(world, series, 1) == ("true", "15")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+    assert (await world.mac.item("calendar", "Standup")).fields["ReminderIsSet"] == "true"
+    exception = await _exception_on_the_phone(world)
+    assert exception is not None and exception["Reminder"] == ""
+    assert "ReminderKept" not in exception
+
+    await _edit_second(world, series, _is_set("true"))  # no minutes stated: its own 30 returns
+    assert await _occurrence(world, series, 2) == ("true", "30")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+
+
+async def test_an_edit_that_gives_an_occurrence_other_minutes_replaces_its_kept_ones(
+    world: World,
+) -> None:
+    series = await _series_at_15(world)
+    await _edit_second(world, series, _is_set("true"), _minutes("30"))
+    await _edit_second(world, series, _is_set("false"))
+
+    await _edit_second(world, series, _minutes("45"))  # states minutes: it is on again, at 45
+
+    assert await _occurrence(world, series, 2) == ("true", "45")
+    await _edit_second(world, series, _is_set("false"))
+    await _edit_second(world, series, _is_set("true"))
+    assert await _occurrence(world, series, 2) == ("true", "45")  # and 30 is gone for good

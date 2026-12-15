@@ -6,12 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-* EAS Sync, mail, Calendar and Tasks: narrowing a FilterType back mid-paging no longer leaves an older item on
+* EAS Sync, mail and Calendar: narrowing a FilterType back mid-paging no longer leaves an older item on
   the phone. An item edited while hidden is sent as an Add by the widening's first page and may be older than
   where its backfill reached; the narrowing only looked for items from that cursor on, so it stayed (24
   SoftDeletes, and the 40-day-old message kept, where a fresh device has 1). When the server's record of what
   the device holds is exact, every held item below the new cutoff is now SoftDeleted. See `docs/decisions.md`
   (PD-20).
+* EWS UpdateItem on one occurrence: an unrelated edit (subject, start, location) no longer discards the
+  minutes an occurrence keeps while its alert is off. The occurrence used to report off at the series' 15
+  instead of its own 30, and turning it on again armed 15. A request that changes the reminder still replaces
+  them. The phone is unaffected (still the empty `<Reminder/>`). See `docs/decisions.md` (PD-13).
 
 ## [0.1.3]
 

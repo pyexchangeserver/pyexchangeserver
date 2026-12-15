@@ -1090,9 +1090,13 @@ def _settle_kept_reminder(
 ) -> None:
     """The exception entry gets the EWS-only kept minutes (PD-13 per occurrence) only while its
     alert is off AND it has minutes of its own: ones the series has too are the series' to follow.
-    A stale one an earlier off left is emptied; otherwise the entry is stored exactly as before."""
+    A stale one an earlier off left is emptied when the request changes the reminder (turns it on,
+    gives other minutes, deletes it); a request that does not touch the reminder at all (a subject,
+    a start, a location) leaves what is stored exactly as it is."""
     tag = fieldmaps.OCCURRENCE_REMINDER_KEPT_TAG
     kept = edits.pop(tag, None)
+    if "Reminder" not in edits:
+        return
     series = {
         p.value_text
         for p in item.properties

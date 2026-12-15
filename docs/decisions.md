@@ -187,8 +187,11 @@ Decided: an empty `Reminder` in an entry is OFF (`fieldmaps.occurrence_reminder`
 by the UpdateItem settle, which therefore folds the pair for an occurrence exactly as for an item, in either
 order). The minutes the occurrence keeps while off live in an EWS-only entry field, `ReminderKept`, which the EAS
 Exception serializer's fixed tag list never serves. It is written only while the alert is off and the occurrence
-has minutes of its own (not the series' own, which it follows); a stale one is emptied; every other write stores
-the entry exactly as before. Turning it on again restores its own minutes, else the series'. An EAS Change that
+has minutes of its own (not the series' own, which it follows); a stale one is emptied by a request that changes
+the reminder (turns it on, states other minutes, deletes it), and left exactly as it is by one that does not
+(a subject, a start, a location: 0.1.4, it used to be emptied by any write that did not itself turn the alert off,
+so the occurrence came back on at the series' minutes); every other write stores the entry exactly as before.
+A start moved by EWS keeps its entry and so its `ReminderKept`. Turning it on again restores its own minutes, else the series'. An EAS Change that
 turns an occurrence's alert off or on writes `Reminder` as before. To reverse: read an empty `Reminder` as
 "inherit" again in `_occurrence_values` and stop writing `ReminderKept`.
 

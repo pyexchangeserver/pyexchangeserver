@@ -20,6 +20,7 @@ from typing import Any
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import quoteattr
 
+import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
@@ -1020,3 +1021,51 @@ async def test_an_occurrences_reminder_off_stores_kept_minutes_only_when_they_ar
     assert await entry() == {"Reminder": "", "ReminderKept": ""}  # (the stale 30 is emptied)
     (message,) = await _get(client, occurrence_ref(master_id, 3))
     assert _text(_calendar_item(message), "ReminderMinutesBeforeStart") == "15"
+
+
+@pytest.mark.parametrize("field", ["Subject", "Location", "Start"])
+async def test_an_unrelated_occurrence_edit_leaves_the_kept_reminder_minutes_as_stored(
+    ews: Fixture, field: str
+) -> None:
+    """A request that says nothing about the reminder (a subject, a location, a start) neither
+    empties nor rewrites ``ReminderKept``; one that turns the alert on does empty it."""
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Standup", "20260706T090000Z", "20260706T093000Z")
+    with session_scope(factory) as store:
+        item = store.scalar(select(Item).where(Item.mid == mid))
+        assert item is not None
+        item.properties.append(
+            ItemProperty(prop_key="eas:Calendar:Reminder", prop_type=0x1F, value_text="15")
+        )
+    master_id = encode_item_id(mailbox_id, mid)
+    second = occurrence_ref(master_id, 2)
+    uri = {"Subject": "item:Subject", "Location": "calendar:Location", "Start": "calendar:Start"}
+    value = {"Subject": "Standup!", "Location": "Annex", "Start": "2026-07-13T10:00:00Z"}[field]
+    edit = (
+        f'<t:SetItemField><t:FieldURI FieldURI="{uri[field]}"/><t:CalendarItem>'
+        f"<t:{field}>{value}</t:{field}></t:CalendarItem></t:SetItemField>"
+    )
+
+    def entry() -> dict[str, Any]:
+        (stored,) = _stored_exceptions(factory, mid).values()
+        assert isinstance(stored, dict)
+        return {str(k): v for k, v in stored.items()}
+
+    for updates in (_reminder_updates(None, "30"), _reminder_updates("false", None)):
+        message = await _update(client, second, *updates, master_id=master_id)
+        assert _code(message) == "NoError"
+    before = entry()
+    assert before["Reminder"] == "" and before["ReminderKept"] == "30"
+
+    message = await _update(client, second, edit, master_id=master_id)
+    assert _code(message) == "NoError"
+    after = entry()
+    assert {k: v for k, v in after.items() if k in before} == before  # nothing it had was touched
+    assert after["ReminderKept"] == "30"
+
+    message = await _update(client, second, *_reminder_updates("true", None), master_id=master_id)
+    assert _code(message) == "NoError"
+    assert entry()["Reminder"] == "30"
+    assert not entry().get("ReminderKept")
+    (message,) = await _get(client, second)
+    assert _text(_calendar_item(message), "ReminderMinutesBeforeStart") == "30"
