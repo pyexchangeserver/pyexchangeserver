@@ -16,9 +16,21 @@ side the other one stopped on (`_exit_set` and `_exit_set_pim` from `boundary - 
 `_backfill_set_pim` up to `boundary + 1 us`). That is safe for the same reason as PD-18: both only ever offer
 items by what the device holds (a SoftDelete only for a held item, an Add only for one it lacks), so the
 extra reach finds nothing in an ordinary crossing and exactly the interrupted tie group after a reversal.
-A collection whose held record is untracked is seeded as before and is no worse off. Not covered: a reversal
-whose new cutoff is exactly the interrupted cursor instant (the crossing then looks finished). To reverse:
-drop `_TICK` from the four readers in `eas/commands/sync.py`.
+A collection whose held record is untracked is seeded as before and is no worse off.
+
+Amended (0.1.4): the tick only reaches the interrupted tie group. A narrowing is also the first to meet an
+item the widening sent that is OLDER than where its backfill stopped: an item edited while hidden is a delta
+Change, upgraded to an Add on the first page whatever its date, and the exit pagers (`_exit_set`,
+`_exit_set_pim`) read nothing below the cursor, so after the reversal it was never SoftDeleted (a mail of 40
+days stayed on a FilterType 3 phone; a Calendar event likewise). Decided: when the held record is
+authoritative (`tracked`: the collection's rows were written for the key presented, not seeded from a guess),
+the cursor is no floor for a narrowing: every held item below the new cutoff is SoftDeleted, oldest first,
+paged at WindowSize. The floor stays for a seeded collection, where the record is the boundary's own guess.
+Tasks cannot show it (a completed task has one horizon). To reverse: stop passing `authoritative` from
+`_compute_synthetics`.
+
+Not covered by the tick: a reversal whose new cutoff is exactly the interrupted cursor instant (the crossing
+then looks finished). To reverse the tick: drop `_TICK` from the four readers in `eas/commands/sync.py`.
 
 ## PD-19: the Sync-level WindowSize limits all collections together, served in request order
 

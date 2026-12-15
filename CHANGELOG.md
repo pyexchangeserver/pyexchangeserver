@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* EAS Sync, mail, Calendar and Tasks: narrowing a FilterType back mid-paging no longer leaves an older item on
+  the phone. An item edited while hidden is sent as an Add by the widening's first page and may be older than
+  where its backfill reached; the narrowing only looked for items from that cursor on, so it stayed (24
+  SoftDeletes, and the 40-day-old message kept, where a fresh device has 1). When the server's record of what
+  the device holds is exact, every held item below the new cutoff is now SoftDeleted. See `docs/decisions.md`
+  (PD-20).
+
 ## [0.1.3]
 
 Follow-ups from a second review of the 0.1.2 fixes; every fix has a regression test that failed on 0.1.2.

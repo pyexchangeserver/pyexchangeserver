@@ -1246,3 +1246,41 @@ async def test_calendar_window_reversed_mid_paging_restores_every_event(
     assert adds == dict.fromkeys(dropped, 1)
     assert not gone
     assert await eas_client.sync_poll(fid, key, filter_type=0, window_size=2) is None
+
+
+@pytest.mark.parametrize("touched", [0, 3, 8], ids=["oldest", "mid", "inside"])
+async def test_calendar_narrowing_mid_paging_drops_an_event_the_widening_sent_as_a_changed_add(
+    eas: Fixture, clock: _Clock, touched: int
+) -> None:
+    """FilterType 4 -> 0 with WindowSize 5, the first page holds an edited old event as an Add (a
+    delta Change the phone could not hold, upgraded; it can lie below where the newest-first
+    backfill reached) and four backfill Adds; back to 4 before the next page. Every event the
+    widening sent, that one too, is SoftDeleted exactly once."""
+    factory, client = eas
+    mids = []
+    for n in range(9):  # created oldest first, as calendars fill; ends 10:00 + n hours on 1 May
+        end = datetime(2026, 5, 1, 10, tzinfo=UTC) + timedelta(hours=n)
+        mids.append(_appt(factory, f"old {n}", end - timedelta(hours=1), end))
+    now = _appt(
+        factory, "now", datetime(2026, 6, 14, 9, tzinfo=UTC), datetime(2026, 6, 14, 10, tzinfo=UTC)
+    )
+    fid = _fid(factory, SpecialFolder.CALENDAR)
+    eas_client = _client(client)
+    key, loaded = await _load(eas_client, fid, filter_type=4)
+    held = set(_ids(loaded, "Add"))
+    assert held == {now}
+    with session_scope(factory) as session:
+        item = session.scalar(select(Item).where(Item.mid == int(mids[touched])))
+        assert item is not None
+        touch_item(session, item)
+    page = await eas_client.sync(fid, key, filter_type=0, window_size=5, body_type=1)
+    sent = set(_ids(page, "Add"))
+    assert len(sent) == 5 and mids[touched] in sent and _has_more(page)
+    held |= sent
+    key, adds, gone = await _follow_pim(
+        eas_client, fid, _text(page, "SyncKey"), held, filter_type=4, window_size=5
+    )
+    assert held == {now}
+    assert not adds
+    assert gone == dict.fromkeys(sent, 1)
+    assert await eas_client.sync_poll(fid, key, filter_type=4, window_size=5) is None

@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from pyexchangeserver.delivery import deliver
@@ -856,3 +856,75 @@ async def test_widening_then_narrowing_again_mid_paging_drops_what_was_added(
     assert all(device.removals[mid] == 1 for mid in added)
     assert all(device.removals[mid] == 0 for mid in set(old) - added)
     await _assert_converged(device, client, eas_client, fid, end, filter_type=3, window_size=2)
+
+
+async def _widen_then_narrow_after_a_delta_add(
+    eas: Fixture, *, touched_days: int, untrack: bool = False
+) -> tuple[_Device, EasClient, TestClient, str, str, str, set[str]]:
+    """Messages 9..40 days old (delivered oldest first, as mail arrives) and one from yesterday;
+    the phone holds the recent one at FilterType 3. The ``touched_days``-old message is edited and
+    the phone widens to 0 with WindowSize 25 (the first page: that message as an Add, its change
+    being a delta entry, plus 24 backfill Adds), then, before the next page, narrows back to 3
+    and follows MoreAvailable to the end."""
+    factory, client = eas
+    for days in range(40, 8, -1):
+        _deliver(factory, f"m{days}", days_old=days)
+    recent = _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    device = _Device({recent})
+    _touch(factory, f"m{touched_days}")
+    page = await eas_client.sync(fid, key, filter_type=0, body_type=1, window_size=25)
+    assert device.apply(page) == 25
+    assert _has_more(page)
+    if untrack:
+        with session_scope(factory) as session:
+            session.execute(update(SyncState).values(held_tracked=False))
+    end = await _follow(
+        device, eas_client, fid, _text(page, "SyncKey"), filter_type=3, window_size=25
+    )
+    return device, eas_client, client, fid, end, recent, set(device.adds)
+
+
+@pytest.mark.parametrize("touched_days", [40, 38, 33, 12], ids=lambda days: f"{days}d")
+async def test_narrowing_mid_paging_drops_a_message_the_widening_sent_as_a_changed_add(
+    eas: Fixture, clock: _Clock, touched_days: int
+) -> None:
+    """3 -> 0 (WindowSize 25), then 3 again before the next page. The edited message came on the
+    first page as an Add (a delta Change the device could not hold, upgraded) and may be older than
+    where the backfill reached (the 12-day one is inside that range and always worked): the
+    narrowing must still SoftDelete it, like every other message the widening sent, each once."""
+    (
+        device,
+        eas_client,
+        client,
+        fid,
+        end,
+        recent,
+        added,
+    ) = await _widen_then_narrow_after_a_delta_add(eas, touched_days=touched_days)
+    assert len(added) == 25
+    assert device.held == {recent}
+    assert all(device.adds[mid] == 1 and device.removals[mid] == 1 for mid in added)
+    await _assert_converged(device, client, eas_client, fid, end, filter_type=3, window_size=25)
+
+
+async def test_narrowing_mid_paging_of_an_untracked_collection_still_pages_and_settles(
+    eas: Fixture, clock: _Clock
+) -> None:
+    """A collection whose held record was lost is seeded again and keeps the boundary floor (no
+    better, no worse than before): pages stay within WindowSize, nothing is sent twice and the
+    next poll is quiet."""
+    (
+        device,
+        eas_client,
+        client,
+        fid,
+        end,
+        recent,
+        added,
+    ) = await _widen_then_narrow_after_a_delta_add(eas, touched_days=12, untrack=True)
+    assert all(count <= 1 for count in device.removals.values())
+    quiet = await eas_client.sync_poll(fid, end, filter_type=3, body_type=1, window_size=25)
+    assert quiet is None or (_commands(quiet) is None and not _has_more(quiet))

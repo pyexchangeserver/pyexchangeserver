@@ -1263,11 +1263,17 @@ def _exit_set(
     boundary: datetime | None,
     budget: int,
     held_mids: Select[tuple[int]],
+    *,
+    authoritative: bool = False,
 ) -> tuple[list[int], bool, datetime | None]:
     """Items leaving the window (``[boundary, cutoff)``, or ``< cutoff`` when the
     boundary is absent) → SoftDelete, oldest first, but only what the device holds
     (``held_mids``). Returns (mids, more, reached), where reached is the last emitted
-    date_received when paged, else the cutoff."""
+    date_received when paged, else the cutoff.
+
+    When the held record is ``authoritative`` (PD-20) the boundary is no floor: every held item
+    below the cutoff goes, whatever date the last pager reached (an item a delta Change brought in
+    as an Add can be older than that)."""
     query = (
         select(Item)
         .where(
@@ -1280,7 +1286,7 @@ def _exit_set(
         .order_by(Item.date_received.asc(), Item.mid.asc())
         .limit(budget + 1)
     )
-    if boundary is not None:
+    if boundary is not None and not authoritative:
         query = query.where(Item.date_received >= boundary - _TICK)
     rows = session.scalars(query).all()
     more = len(rows) > budget
@@ -1357,6 +1363,8 @@ def _exit_set_pim(
     budget: int,
     exclude: set[int],
     held_mids: Collection[int],
+    *,
+    authoritative: bool = False,
 ) -> tuple[list[int], bool, datetime | None]:
     """:func:`_exit_set` for a Calendar or Tasks window: the items whose horizon lies in
     ``[boundary, cutoff)`` (below the cutoff when the boundary is absent), oldest first. ``exclude``
@@ -1373,7 +1381,7 @@ def _exit_set_pim(
         for horizon, item in _horizons(session, folder, window)
         if horizon is not None
         and horizon < cutoff
-        and (boundary is None or horizon >= boundary - _TICK)
+        and (boundary is None or authoritative or horizon >= boundary - _TICK)
         and item.mid not in exclude
         and item.mid in held_mids
     )
@@ -1425,6 +1433,7 @@ def _compute_synthetics(
     pim: PimWindow | None,
     state: SyncState,
     held_set: Collection[int],
+    authoritative: bool = False,
 ) -> _Synthetics:
     """Resolve the boundary/cutoff mismatch into SoftDelete or backfill-Add sets.
 
@@ -1439,7 +1448,13 @@ def _compute_synthetics(
         # Shrink / daily roll / newly-applied filter: items age OUT.
         if pim is None:
             mids, more, reached = _exit_set(
-                session, folder, cutoff, boundary, budget, held_subquery(state)
+                session,
+                folder,
+                cutoff,
+                boundary,
+                budget,
+                held_subquery(state),
+                authoritative=authoritative,
             )
         else:
             mids, more, reached = _exit_set_pim(
@@ -1450,6 +1465,7 @@ def _compute_synthetics(
                 budget,
                 {change.mid for change in delta_page},
                 held_set,
+                authoritative=authoritative,
             )
         return _Synthetics(mids, [], set(), more, reached, clear=False)
     # Widen (cutoff < boundary) or filter-off (cutoff None): items re-enter.
@@ -1904,6 +1920,7 @@ def _serialize_collection(
                     pim,
                     state,
                     held_set,
+                    tracked,
                 )
                 if budget > 0:
                     synth = plan
