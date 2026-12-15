@@ -42,6 +42,7 @@ from ...store import (
     ChangeKind,
     Folder,
     Item,
+    ItemDelta,
     Mailbox,
     SpecialFolder,
     SyncClientAdd,
@@ -728,6 +729,23 @@ class _ConflictGuard:
 
     def note_applied(self, item: Item) -> None:
         self.changed[str(item.mid)] = item.change_number
+
+
+def _changed_since_creation(change: ItemDelta, guard: _ConflictGuard) -> bool:
+    """Does a delta entry for an item the device created itself say more than that creation?
+    A deletion does; so does an item whose change number is not the one the device's own Add left
+    (the device was not told of that edit). Without a record of the creation the item's own
+    first number stands in for it; an unclear case counts as changed (the safe direction: the
+    device is sent the current version once more)."""
+    if change.kind in (ChangeKind.DELETE, ChangeKind.SOFT_DELETE):
+        return True
+    item = change.item
+    if item is None:
+        return True
+    known = guard.own.get(str(change.mid))
+    if known is None:
+        known = item.added_to_folder_cn
+    return item.change_number != known
 
 
 def _given_conflict(collection: Element) -> int | None:
@@ -1869,9 +1887,37 @@ def _serialize_collection(
     # Add on the same page (an item that left the folder and came back keeps its mid), and only the
     # Delete is the one the device must not be sent.
     omit: set[int] = set()
+    deleted_in_page = {
+        c.mid for c in delta.item_changes if c.kind in (ChangeKind.DELETE, ChangeKind.SOFT_DELETE)
+    }
+    added_mids = [c.mid for c in delta.item_changes if c.kind is ChangeKind.ADD]
+    own_created: set[int] = set()
+    if tracked and added_mids:
+        own_created = set(
+            ctx.session.scalars(
+                select(SyncClientAdd.server_mid).where(
+                    SyncClientAdd.device_id == ctx.device.id,
+                    SyncClientAdd.collection_key == str(folder.fid),
+                    SyncClientAdd.server_mid.in_(added_mids),
+                )
+            )
+        )
     for change in delta.item_changes:
         if change.kind is ChangeKind.CHANGE and change.mid not in held_set:
             change.kind = ChangeKind.ADD
+        elif (
+            change.kind is ChangeKind.ADD
+            and tracked
+            and change.mid in held_set
+            and change.mid not in deleted_in_page
+            and change.mid in own_created
+        ):
+            # The mirror: an Add for an item the device created itself (it has the content, the
+            # ClientId was answered) is sent as a Change; an Add for a ServerId it already holds
+            # would make it a second copy (PD-21). Not for a ServerId a MoveItems handed it: that
+            # one is held without content and the destination's Add is the delivery ([MS-ASCMD]
+            # R289).
+            change.kind = ChangeKind.CHANGE
         elif (
             tracked
             and change.kind in (ChangeKind.DELETE, ChangeKind.SOFT_DELETE)
@@ -1959,15 +2005,31 @@ def _serialize_collection(
         ctx, collection, folder, data_class, supported, prefs, body_parts, fetch_budget, guard
     )
     echoes = take_echoes(ctx.session)
+    hold_below: int | None = None
     if dedupe_mids:
-        # Double-representation guard: the delta was computed from
-        # the PRESENTED (stale) key's watermark before the client commands ran,
-        # so the item created by the FIRST application rides this replay as a
-        # server Commands>Add while the dedupe hit answers Responses>Add with
-        # the same ServerId — a client materializing both re-creates the exact
-        # duplicate. Filter the dedupe-hit mids; soft-deletes/backfill are
-        # untouched. Accepted residual: a paged delta (MoreAvailable) can still
-        # surface the deduped item on a LATER page of the stale-key window.
+        # Double-representation guard: the delta was computed from the PRESENTED (stale) key's
+        # watermark before the client commands ran, so the item created by the FIRST application
+        # rides this replay as a server Commands>Add while the dedupe hit answers Responses>Add
+        # with the same ServerId -- a client materializing both re-creates the exact duplicate.
+        # The entries for a deduped mid are therefore not sent here (Commands come BEFORE Responses
+        # in the Collection, so the device would be told of the item before it knows its ServerId).
+        # But the entry may also carry what happened to the item after the first application: an
+        # edit (the item is still an Add in the delta, it joined the folder after the key) or a
+        # deletion. The key minted now must not move past that (PD-21): it is held just under it,
+        # and the next Sync, with the mapping in the device's hands, sends the Change or Delete.
+        pending = [
+            c.change_number
+            for c in delta.item_changes
+            if c.mid in dedupe_mids and _changed_since_creation(c, guard)
+        ]
+        if pending:
+            hold_below = min(pending) - 1
+        seen = {c.mid for c in delta.item_changes}
+        if any(m not in seen and _item_by_mid(ctx, folder, m) is None for m in dedupe_mids):
+            # Deleted since, and the from-scratch filter above took the tombstone out of the delta
+            # (a Delete for what the record did not yet say the device holds): hold at the key
+            # presented; the Sync after this one sends the Delete to a device that has the mapping.
+            hold_below = parsed.watermark
         delta.item_changes = [c for c in delta.item_changes if c.mid not in dedupe_mids]
     # What the device itself deleted in this request (a Delete of a ServerId it was handed by
     # MoveItems, say, before it synced the destination). The delta -- and the boundary backfill --
@@ -2035,6 +2097,8 @@ def _serialize_collection(
         new_watermark = current_watermark(ctx.session, mailbox.id)
     else:
         new_watermark = delta.new_watermark
+    if hold_below is not None:
+        new_watermark = min(new_watermark, hold_below)
     new_key = encode_sync_key(epoch, new_watermark)
     advance_sync_state(state, new_key, new_watermark, replay=replay)
     held.record(

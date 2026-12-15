@@ -3,6 +3,27 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-21: a retried Add never hides what happened to the item since; the key stays below it
+
+A phone whose Add response was lost retries it (same SyncKey, same ClientId). The dedupe answers the original
+ServerId with Status 1 and drops the delta entries of that ServerId, so the creation is not sent twice. It
+dropped them all, and the key minted was past them: an edit made on the server (EWS, another device) between the
+commit and the retry, or a deletion, was never sent, and the phone kept a stale copy or a deleted item; a
+Notes Change the phone then made under `Conflict` 1 was accepted over the unseen edit. Decided: only the
+duplicate creation is suppressed. When the item's entry says more than the creation (a Delete, or a change
+number other than the one the device's own Add left, from `own_changes`), the key is minted just under that
+change, and the next Sync sends it. It is not sent in the retry's own answer: the schema puts `Commands` before
+`Responses` in a Collection, so the device would be told of the ServerId before it learnt it. With the key under
+the edit, a stale Change made at it is a Status 7 conflict as for any item the device holds, and a device that
+has received the edit changes it freely. A deleted item whose tombstone the watermark-0 filter removed holds the
+key at the one presented. The mirror of "a Change for an item the device does not hold is an Add" is also added:
+an Add for an item the device created itself (its ClientId is recorded and the record says it holds it) is sent
+as a Change (a GetChanges=0 Add left the key below it and the item came back as a second Add of the same
+ServerId). It applies to tracked collections only, and not to a ServerId a MoveItems handed out: that one is
+held without content and the destination's Add is the delivery ([MS-ASCMD] R289; the held-item tests pin it).
+To reverse: remove `_changed_since_creation` and `hold_below` and the Add-to-Change branch in
+`eas/commands/sync.py`; the retry then drops the entries and the key moves past them, as in 0.1.3.
+
 ## PD-20: a window pager reads one microsecond past its cursor, so a reversal mid-paging reconciles
 
 The window cursor (`window_start`) is where the last pager stopped, and the two pagers stop at different

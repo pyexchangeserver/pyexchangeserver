@@ -16,6 +16,13 @@ All notable changes to this project are recorded here. The format follows
   minutes an occurrence keeps while its alert is off. The occurrence used to report off at the series' 15
   instead of its own 30, and turning it on again armed 15. A request that changes the reminder still replaces
   them. The phone is unaffected (still the empty `<Reminder/>`). See `docs/decisions.md` (PD-13).
+* EAS Sync Add: a retried Add (same SyncKey and ClientId, after a lost response) no longer hides an edit or a
+  deletion made on the server in between. The retry still answers the original ServerId with Status 1 and
+  creates nothing, but the key it mints stays under the change, and the next Sync sends the Change or the
+  Delete (the phone kept a stale copy or a deleted item before, in Mail drafts, Calendar, Contacts, Tasks and
+  Notes). A stale Notes Change under `Conflict` 1 then answers item Status 7 instead of overwriting the edit.
+  An Add the server would send for an item the phone created itself (a GetChanges=0 Add) is now sent as a
+  Change, not as a second Add of the same ServerId. See `docs/decisions.md` (PD-21).
 
 ## [0.1.3]
 

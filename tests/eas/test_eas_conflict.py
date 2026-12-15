@@ -447,3 +447,70 @@ async def test_a_reprime_forgets_the_devices_own_changes(eas: Fixture) -> None:
     phone.key = _text(loaded, "SyncKey")
     _edit_on_server(phone, phone.mid, "from the mac")
     assert _change_status(await phone.change("two", conflict="1")) == "7"
+
+
+async def _phone_adds_then_retries_after_a_server_edit(
+    phone: _Phone, *, watermark_zero: bool
+) -> tuple[str, str]:
+    """The phone's Add (GetChanges on) commits and its response is lost; the server's note is then
+    edited and the Add retried (same key, same ClientId). Returns (ServerId, the key the retry
+    minted)."""
+    if watermark_zero:
+        key = _text(await phone.eas.sync(phone.fid, "0"), "SyncKey")
+    else:
+        await phone.start()
+        key = phone.key
+    lost = await _send(
+        phone, _sync_request(phone, key, conflict="1", command=_add_command("added"))
+    )
+    responses = lost.find("Responses")
+    assert responses is not None and responses.find("Add") is not None
+    mid = _text(responses.find("Add"), "ServerId")  # (the phone never sees it)
+    _edit_on_server(phone, mid, "from the mac")
+    retried = await _send(
+        phone, _sync_request(phone, key, conflict="1", command=_add_command("added"))
+    )
+    retry_responses = retried.find("Responses")
+    assert retry_responses is not None and retry_responses.find("Add") is not None
+    assert _text(retry_responses.find("Add"), "ServerId") == mid
+    assert _served_subjects(retried) == []  # (Commands come before Responses: not in this answer)
+    return mid, _text(retried, "SyncKey")
+
+
+@_WATERMARKS
+async def test_a_stale_change_after_a_retried_add_does_not_overwrite_the_unseen_edit(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    """The retry answered the ServerId but could not carry the edit: the key it minted is below the
+    edit, so a Change to the note made at that key is stale (Status 7) and the edit comes down."""
+    phone = _Phone(*eas)
+    mid, key = await _phone_adds_then_retries_after_a_server_edit(
+        phone, watermark_zero=watermark_zero
+    )
+    result = await _send(
+        phone, _sync_request(phone, key, conflict="1", command=_change_command(mid, "phone"))
+    )
+    assert _change_status(result) == "7"
+    assert _subject_of(phone, mid) == "from the mac"
+    assert _served_subjects(result) == ["from the mac"]
+
+
+@_WATERMARKS
+async def test_a_change_after_the_retried_add_and_the_edit_were_delivered_is_applied(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    """Once the device has the edit, its next Change is a new edit of what it holds."""
+    phone = _Phone(*eas)
+    mid, key = await _phone_adds_then_retries_after_a_server_edit(
+        phone, watermark_zero=watermark_zero
+    )
+    delivered = await _send(phone, _sync_request(phone, key, conflict="1"))
+    assert _served_subjects(delivered) == ["from the mac"]
+    result = await _send(
+        phone,
+        _sync_request(
+            phone, _text(delivered, "SyncKey"), conflict="1", command=_change_command(mid, "phone")
+        ),
+    )
+    assert _change_status(result) is None
+    assert _subject_of(phone, mid) == "phone"
