@@ -13,6 +13,7 @@ cursors, and the daily-roll advance are all deterministic.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -664,3 +665,128 @@ async def test_a_page_full_of_delta_changes_with_nothing_owed_has_no_more(
     page = await eas_client.sync(fid, key, filter_type=3, body_type=1, window_size=2)
     assert len(_added_ids(page)) == 2
     assert not _has_more(page)
+
+
+# --------------------------------------------------------------------------- #
+# a device model: follow every page to the end, compare with a fresh sync
+# --------------------------------------------------------------------------- #
+
+
+class _Device:
+    """What a phone holds: the ServerIds of every Add, less those of every Delete or SoftDelete,
+    with a count of each command so that "exactly once" can be asserted."""
+
+    def __init__(self, held: set[str]) -> None:
+        self.held = set(held)
+        self.adds: Counter[str] = Counter()
+        self.removals: Counter[str] = Counter()
+
+    def apply(self, page: Element | None) -> int:
+        """Apply a page's commands; returns how many it carried."""
+        commands = _commands(page)
+        if commands is None:
+            return 0
+        for cmd in commands.children:
+            server_id = _text(cmd, "ServerId")
+            if cmd.tag == "Add":
+                self.held.add(server_id)
+                self.adds[server_id] += 1
+            elif cmd.tag in ("SoftDelete", "Delete"):
+                self.held.discard(server_id)
+                self.removals[server_id] += 1
+        return len(commands.children)
+
+
+async def _follow(
+    device: _Device,
+    eas_client: EasClient,
+    fid: str,
+    key: str,
+    *,
+    filter_type: int,
+    window_size: int,
+    first: Element | None = None,
+) -> str:
+    """Follow MoreAvailable to the end (``first`` is a page already received, else poll from
+    ``key``); every page holds at most ``window_size`` commands. Returns the last SyncKey."""
+    page = first
+    for _ in range(40):
+        if page is None:
+            page = await eas_client.sync_poll(
+                fid, key, filter_type=filter_type, body_type=1, window_size=window_size
+            )
+        if page is None:
+            return key
+        assert device.apply(page) <= window_size
+        key = _text(page, "SyncKey")
+        if not _has_more(page):
+            return key
+        page = None
+    raise AssertionError("MoreAvailable never ended")
+
+
+async def _assert_converged(
+    device: _Device,
+    client: TestClient,
+    eas_client: EasClient,
+    fid: str,
+    key: str,
+    *,
+    filter_type: int,
+    window_size: int,
+) -> None:
+    """The device holds what a fresh device syncing under ``filter_type`` is given, and the next
+    poll is quiet."""
+    fresh = _Device(set())
+    other = EasClient(client, username="alice@example.com", password="pw", device_id="FreshDev")
+    start = _text(await other.sync(fid, "0"), "SyncKey")
+    await _follow(fresh, other, fid, start, filter_type=filter_type, window_size=512)
+    assert device.held == fresh.held
+    quiet = await eas_client.sync_poll(
+        fid, key, filter_type=filter_type, body_type=1, window_size=window_size
+    )
+    assert quiet is None or (_commands(quiet) is None and not _has_more(quiet))
+
+
+@pytest.mark.parametrize("arrivals", [24, 25, 26])
+async def test_a_lost_widen_response_still_owes_its_adds_when_new_mail_fills_the_retry_page(
+    eas: Fixture, clock: _Clock, arrivals: int
+) -> None:
+    """3 -> 0 and the response is lost; ``arrivals`` messages come in; the device presents the old
+    key again with WindowSize 25. At 25 and 26 the new mail alone fills the page, and the Adds the
+    widen owes used to be forgotten (the lost response had moved the cursor to the new cutoff)."""
+    factory, client = eas
+    old = [_deliver(factory, f"old{n}", days_old=10 + n) for n in range(3)]
+    recent = _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    device = _Device({recent})
+    lost = await eas_client.sync(fid, key, filter_type=0, body_type=1, window_size=25)
+    assert set(_added_ids(lost)) == set(old)  # (the response the device never got)
+    new = [_deliver(factory, f"new{n}", days_old=0.1) for n in range(arrivals)]
+    end = await _follow(device, eas_client, fid, key, filter_type=0, window_size=25)
+    assert all(device.adds[mid] == 1 for mid in old + new)
+    assert not device.removals
+    await _assert_converged(device, client, eas_client, fid, end, filter_type=0, window_size=25)
+
+
+@pytest.mark.parametrize("arrivals", [24, 25, 26])
+async def test_a_lost_narrow_response_still_owes_its_softdeletes_when_new_mail_fills_the_page(
+    eas: Fixture, clock: _Clock, arrivals: int
+) -> None:
+    """0 -> 3, the same, for the SoftDeletes the narrowing owes."""
+    factory, client = eas
+    old = [_deliver(factory, f"old{n}", days_old=10 + n) for n in range(3)]
+    recent = _deliver(factory, "recent", days_old=1)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid)
+    device = _Device(set(old) | {recent})
+    lost = await eas_client.sync(fid, key, filter_type=3, body_type=1, window_size=25)
+    assert _soft_deleted(lost) == set(old)
+    new = [_deliver(factory, f"new{n}", days_old=0.1) for n in range(arrivals)]
+    end = await _follow(device, eas_client, fid, key, filter_type=3, window_size=25)
+    assert all(device.removals[mid] == 1 for mid in old)
+    assert all(device.adds[mid] == 1 for mid in new)
+    await _assert_converged(device, client, eas_client, fid, end, filter_type=3, window_size=25)

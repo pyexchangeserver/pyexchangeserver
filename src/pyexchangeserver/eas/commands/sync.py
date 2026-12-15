@@ -1479,11 +1479,17 @@ def _apply_quiet_cursor(options: dict[str, object], synth: _Synthetics) -> None:
 
 
 def _apply_ack_cursor(
-    options: dict[str, object], synth: _Synthetics | None, old_window_start: object
+    options: dict[str, object],
+    synth: _Synthetics | None,
+    old_window_start: object,
+    presented_boundary: datetime | None,
 ) -> None:
     """Ack-path cursor rotation, in lockstep with ``advance_sync_state`` (which
     sets prev_sync_key := sync_key, or keeps it when the request replays it): window_start := the
-    boundary reached (unchanged when no boundary was worked out: ``synth`` None), and
+    boundary reached or, when no boundary was worked out this cycle (``synth`` None: the delta
+    filled the page, GetChanges=0, a spent limit), the boundary of the key the device PRESENTED --
+    not whatever ``window_start`` holds, which after a lost response is that response's value and
+    would hide what it owed from the replay's successor. And
     prev_window_start := ``old_window_start``, the twin of the key that is the previous one after
     this ack. The twin outlives a drained backfill (``clear``): the response may be lost, and the
     device then presents the previous key again and must be sent the same Adds."""
@@ -1491,6 +1497,8 @@ def _apply_ack_cursor(
         options.pop("window_start", None)
     elif synth is not None:
         _set_cursor(options, "window_start", synth.reached)
+    else:
+        _set_cursor(options, "window_start", presented_boundary)
     if isinstance(old_window_start, str):
         options["prev_window_start"] = old_window_start
     elif "window_start" in options:
@@ -1841,6 +1849,7 @@ def _serialize_collection(
     old_window_start = options.get(
         "prev_window_start" if replay and "prev_window_start" in options else "window_start"
     )
+    presented_boundary = _resolve_boundary(state, options, presented)
     synth: _Synthetics | None = None
     if (is_email or pim is not None) and not get_changes_false:
         if parsed.watermark == 0:
@@ -1854,7 +1863,7 @@ def _serialize_collection(
                 store_options(state, options)
         elif not delta.more_available:
             budget = 0 if starved else window - len(delta.item_changes)
-            boundary = _resolve_boundary(state, options, presented)
+            boundary = presented_boundary
             if boundary != cutoff:
                 # A page the delta alone fills has no room for what the window movement owes:
                 # that is then worked out for one item (nothing is sent, the cursors stay) so
@@ -2026,7 +2035,7 @@ def _serialize_collection(
     # Rotate the window cursors in lockstep with the SyncKey, now that a Collection ack is
     # actually produced (also when no boundary was worked out: the twin follows the key).
     if (is_email or pim is not None) and parsed.watermark != 0:
-        _apply_ack_cursor(options, synth, old_window_start)
+        _apply_ack_cursor(options, synth, old_window_start, presented_boundary)
         store_options(state, options)
 
     result = _collection_result(collection_id, new_key, "1")

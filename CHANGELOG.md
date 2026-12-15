@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* EAS Sync, mail: a FilterType change whose response was lost no longer loses what it owed. When the
+  device retried with its previous SyncKey and the new mail alone filled the page (25 arrivals at
+  WindowSize 25), the key minted carried the cursor of the lost response, so the Adds (widening) or
+  SoftDeletes (narrowing) the change owed were forgotten for good. The key now carries the boundary of the
+  key the device presented.
+
 ## [0.1.2]
 
 Fixes from a read-only audit of 0.1.1's synchronization paths; every one has a regression test that failed
