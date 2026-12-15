@@ -1163,6 +1163,10 @@ _CURSOR_FMT_US = "%Y%m%dT%H%M%S.%fZ"
 NO_BOUNDARY = "none"
 
 
+#: The reach of a window pager past the cursor it was given (see :func:`_exit_set`).
+_TICK = timedelta(microseconds=1)
+
+
 def _format_cursor(moment: datetime) -> str:
     moment = moment.astimezone(UTC)
     return moment.strftime(_CURSOR_FMT_US if moment.microsecond else _CURSOR_FMT)
@@ -1256,7 +1260,7 @@ def _exit_set(
         .limit(budget + 1)
     )
     if boundary is not None:
-        query = query.where(Item.date_received >= boundary)
+        query = query.where(Item.date_received >= boundary - _TICK)
     rows = session.scalars(query).all()
     more = len(rows) > budget
     emitted = rows[:budget]
@@ -1289,7 +1293,7 @@ def _backfill_set(
             Item.folder_id == folder.id,
             Item.is_associated.is_(False),
             Item.date_received.isnot(None),
-            Item.date_received < boundary,
+            Item.date_received < boundary + _TICK,
             Item.mid.notin_(held_mids),
         )
         .order_by(Item.date_received.desc(), Item.mid.asc())
@@ -1348,7 +1352,7 @@ def _exit_set_pim(
         for horizon, item in _horizons(session, folder, window)
         if horizon is not None
         and horizon < cutoff
-        and (boundary is None or horizon >= boundary)
+        and (boundary is None or horizon >= boundary - _TICK)
         and item.mid not in exclude
         and item.mid in held_mids
     )
@@ -1377,7 +1381,7 @@ def _backfill_set_pim(
         (horizon, item)
         for horizon, item in _horizons(session, folder, window)
         if horizon is not None
-        and horizon < boundary
+        and horizon < boundary + _TICK
         and (cutoff is None or horizon >= cutoff)
         and item.mid not in exclude
         and item.mid not in held_mids

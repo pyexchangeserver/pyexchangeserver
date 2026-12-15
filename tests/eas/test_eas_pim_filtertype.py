@@ -1119,3 +1119,130 @@ def test_a_horizon_without_a_zone_reads_as_utc() -> None:
 
     read = _guarded(lambda _item: datetime(2026, 1, 1, 12))
     assert read(Item()) == datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+async def _follow_pim(
+    eas_client: EasClient,
+    fid: str,
+    key: str,
+    held: set[str],
+    *,
+    filter_type: int,
+    window_size: int,
+) -> tuple[str, dict[str, int], dict[str, int]]:
+    """Follow MoreAvailable to the end, keeping ``held`` as the phone does; every page is at most
+    ``window_size`` commands. Returns the last key and the Add and SoftDelete counts."""
+    adds: dict[str, int] = {}
+    gone: dict[str, int] = {}
+    for _ in range(40):
+        page = await eas_client.sync_poll(
+            fid, key, filter_type=filter_type, window_size=window_size, body_type=1
+        )
+        if page is None:
+            return key, adds, gone
+        assert len(_ids(page, "Add")) + len(_ids(page, "SoftDelete")) <= window_size
+        for mid in _ids(page, "Add"):
+            held.add(mid)
+            adds[mid] = adds.get(mid, 0) + 1
+        for mid in _ids(page, "SoftDelete"):
+            held.discard(mid)
+            gone[mid] = gone.get(mid, 0) + 1
+        key = _text(page, "SyncKey")
+        if not _has_more(page):
+            return key, adds, gone
+    raise AssertionError("MoreAvailable never ended")
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_tasks_filter_8_reversed_mid_paging_restores_every_completed_task(
+    eas: Fixture, clock: _Clock, pages: int
+) -> None:
+    """Thirteen completed tasks share one horizon. "Incomplete only" is switched on with
+    WindowSize 2, ``pages`` pages of SoftDeletes arrive, and the phone goes back to everything:
+    all fourteen tasks are held again, each dropped one Added back exactly once."""
+    factory, client = eas
+    done = {_task(factory, f"done{n}", complete=True) for n in range(13)}
+    opened = _task(factory, "open", complete=False)
+    fid = _fid(factory, SpecialFolder.TASKS)
+    eas_client = _client(client)
+    key, loaded = await _load(eas_client, fid, filter_type=0)
+    held = set(_ids(loaded, "Add"))
+    assert held == done | {opened}
+    dropped: set[str] = set()
+    for _ in range(pages):
+        page = await eas_client.sync(fid, key, filter_type=8, window_size=2)
+        assert len(_ids(page, "SoftDelete")) == 2
+        assert _has_more(page)
+        dropped |= set(_ids(page, "SoftDelete"))
+        held -= set(_ids(page, "SoftDelete"))
+        key = _text(page, "SyncKey")
+    key, adds, gone = await _follow_pim(eas_client, fid, key, held, filter_type=0, window_size=2)
+    assert held == done | {opened}
+    assert adds == dict.fromkeys(dropped, 1)  # each exactly once, nothing else
+    assert not gone
+    assert await eas_client.sync_poll(fid, key, filter_type=0, window_size=2) is None
+    other = EasClient(client, username="alice@example.com", password="pw", device_id="FreshDev")
+    _fresh_key, fresh = await _load(other, fid, filter_type=0)
+    assert set(_ids(fresh, "Add")) == held
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_tasks_widened_then_filter_8_again_mid_paging_drops_what_was_added(
+    eas: Fixture, clock: _Clock, pages: int
+) -> None:
+    """The other direction: 8 -> 0 with WindowSize 2, back to 8 after ``pages`` pages of Adds."""
+    factory, client = eas
+    for n in range(13):
+        _task(factory, f"done{n}", complete=True)
+    opened = _task(factory, "open", complete=False)
+    fid = _fid(factory, SpecialFolder.TASKS)
+    eas_client = _client(client)
+    key, loaded = await _load(eas_client, fid, filter_type=8)
+    held = set(_ids(loaded, "Add"))
+    assert held == {opened}
+    added: set[str] = set()
+    for _ in range(pages):
+        page = await eas_client.sync(fid, key, filter_type=0, window_size=2, body_type=1)
+        assert len(_ids(page, "Add")) == 2
+        assert _has_more(page)
+        added |= set(_ids(page, "Add"))
+        held |= set(_ids(page, "Add"))
+        key = _text(page, "SyncKey")
+    key, adds, gone = await _follow_pim(eas_client, fid, key, held, filter_type=8, window_size=2)
+    assert held == {opened}
+    assert gone == dict.fromkeys(added, 1)
+    assert not adds
+    assert await eas_client.sync_poll(fid, key, filter_type=8, window_size=2) is None
+
+
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_calendar_window_reversed_mid_paging_restores_every_event(
+    eas: Fixture, clock: _Clock, pages: int
+) -> None:
+    """The same for a Calendar window: FilterType 4 -> 0 after ``pages`` pages of SoftDeletes; a
+    run of three events ends at one instant, the rest an hour apart."""
+    factory, client = eas
+    for n in range(9):
+        end = datetime(2026, 5, 1, 10, tzinfo=UTC) + timedelta(hours=0 if n < 3 else n)
+        _appt(factory, f"old {n}", end - timedelta(hours=1), end)
+    _appt(
+        factory, "now", datetime(2026, 6, 14, 9, tzinfo=UTC), datetime(2026, 6, 14, 10, tzinfo=UTC)
+    )
+    fid = _fid(factory, SpecialFolder.CALENDAR)
+    eas_client = _client(client)
+    key, loaded = await _load(eas_client, fid, filter_type=0)
+    held = set(_ids(loaded, "Add"))
+    assert len(held) == 10
+    dropped: set[str] = set()
+    for _ in range(pages):
+        page = await eas_client.sync(fid, key, filter_type=4, window_size=2)
+        assert len(_ids(page, "SoftDelete")) == 2
+        assert _has_more(page)
+        dropped |= set(_ids(page, "SoftDelete"))
+        held -= set(_ids(page, "SoftDelete"))
+        key = _text(page, "SyncKey")
+    key, adds, gone = await _follow_pim(eas_client, fid, key, held, filter_type=0, window_size=2)
+    assert len(held) == 10
+    assert adds == dict.fromkeys(dropped, 1)
+    assert not gone
+    assert await eas_client.sync_poll(fid, key, filter_type=0, window_size=2) is None

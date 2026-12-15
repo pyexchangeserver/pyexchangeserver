@@ -3,6 +3,23 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-20: a window pager reads one microsecond past its cursor, so a reversal mid-paging reconciles
+
+The window cursor (`window_start`) is where the last pager stopped, and the two pagers stop at different
+places around the same instant: narrowing (SoftDeletes, oldest first) stops AT the last date it sent, and
+widening (Adds, newest first) stops one microsecond ABOVE the oldest date it sent (PD-18). A device that turned
+the filter back while a pager was still paging (3 -> 0 after two pages of an 8 -> 0, or the mail equivalent)
+met the other pager reading strictly beyond that cursor: the item or the run of equal dates it had just been
+sent, or dropped, at the cursor was never offered again, so a Tasks folder of 13 completed tasks ended on the
+phone with 11 and the server owing nothing. Decided: each pager reads one microsecond past the cursor on the
+side the other one stopped on (`_exit_set` and `_exit_set_pim` from `boundary - 1 us`, `_backfill_set` and
+`_backfill_set_pim` up to `boundary + 1 us`). That is safe for the same reason as PD-18: both only ever offer
+items by what the device holds (a SoftDelete only for a held item, an Add only for one it lacks), so the
+extra reach finds nothing in an ordinary crossing and exactly the interrupted tie group after a reversal.
+A collection whose held record is untracked is seeded as before and is no worse off. Not covered: a reversal
+whose new cutoff is exactly the interrupted cursor instant (the crossing then looks finished). To reverse:
+drop `_TICK` from the four readers in `eas/commands/sync.py`.
+
 ## PD-19: the Sync-level WindowSize limits all collections together, served in request order
 
 [MS-ASCMD] makes the `WindowSize` that is a child of `Sync` a limit on the changes of ALL the collections,

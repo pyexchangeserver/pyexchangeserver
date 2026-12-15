@@ -790,3 +790,69 @@ async def test_a_lost_narrow_response_still_owes_its_softdeletes_when_new_mail_f
     assert all(device.removals[mid] == 1 for mid in old)
     assert all(device.adds[mid] == 1 for mid in new)
     await _assert_converged(device, client, eas_client, fid, end, filter_type=3, window_size=25)
+
+
+def _seed_old_and_recent(
+    factory: sessionmaker[Session], *, tied: bool
+) -> tuple[list[str], list[str]]:
+    """Seven messages older than the FilterType 3 window (one received instant when ``tied``, else
+    a day apart) and two inside it."""
+    old = [_deliver(factory, f"old{n}", days_old=10 + (0 if tied else n)) for n in range(7)]
+    recent = [_deliver(factory, f"recent{n}", days_old=1 + n * 0.1) for n in range(2)]
+    return old, recent
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["distinct", "tied"])
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_narrowing_then_widening_again_mid_paging_restores_what_was_dropped(
+    eas: Fixture, clock: _Clock, tied: bool, pages: int
+) -> None:
+    """0 -> 3 with WindowSize 2, then back to 0 after ``pages`` pages of SoftDeletes: the device
+    must end up holding every message again. The message the narrowing pager stopped at (and, in a
+    run of equal dates, the whole run) was sent as a SoftDelete and the widening read only what
+    lay below that cursor."""
+    factory, client = eas
+    old, recent = _seed_old_and_recent(factory, tied=tied)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid)
+    device = _Device(set(old) | set(recent))
+    for _ in range(pages):
+        page = await eas_client.sync(fid, key, filter_type=3, body_type=1, window_size=2)
+        assert device.apply(page) == 2
+        assert _has_more(page)
+        key = _text(page, "SyncKey")
+    dropped = {mid for mid, count in device.removals.items() if count}
+    end = await _follow(device, eas_client, fid, key, filter_type=0, window_size=2)
+    assert device.held == set(old) | set(recent)
+    assert all(device.adds[mid] == 1 for mid in dropped)  # each one back exactly once
+    assert all(device.adds[mid] == 0 for mid in set(old) - dropped)  # and no other Add
+    assert all(device.removals[mid] <= 1 for mid in old)
+    await _assert_converged(device, client, eas_client, fid, end, filter_type=0, window_size=2)
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["distinct", "tied"])
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_widening_then_narrowing_again_mid_paging_drops_what_was_added(
+    eas: Fixture, clock: _Clock, tied: bool, pages: int
+) -> None:
+    """3 -> 0 with WindowSize 2, then back to 3 after ``pages`` pages of Adds: what the widening
+    pager had already sent (the oldest of its last page, the whole run of equal dates) is
+    SoftDeleted again, each exactly once."""
+    factory, client = eas
+    old, recent = _seed_old_and_recent(factory, tied=tied)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    device = _Device(set(recent))
+    for _ in range(pages):
+        page = await eas_client.sync(fid, key, filter_type=0, body_type=1, window_size=2)
+        assert device.apply(page) == 2
+        assert _has_more(page)
+        key = _text(page, "SyncKey")
+    added = {mid for mid, count in device.adds.items() if count}
+    end = await _follow(device, eas_client, fid, key, filter_type=3, window_size=2)
+    assert device.held == set(recent)
+    assert all(device.removals[mid] == 1 for mid in added)
+    assert all(device.removals[mid] == 0 for mid in set(old) - added)
+    await _assert_converged(device, client, eas_client, fid, end, filter_type=3, window_size=2)

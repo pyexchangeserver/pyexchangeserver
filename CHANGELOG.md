@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+* EAS Sync, mail, Calendar and Tasks: turning a FilterType back while its backfill or SoftDelete paging is
+  still going no longer loses the items the first pager had already sent at its cursor (13 completed tasks
+  went to 11 on the phone and the server owed nothing; for mail, and for a run of equal dates, the same).
+  A reversal now reconciles against what the device holds. See `docs/decisions.md` (PD-20).
 * EAS Sync, mail: a FilterType change whose response was lost no longer loses what it owed. When the
   device retried with its previous SyncKey and the new mail alone filled the page (25 arrivals at
   WindowSize 25), the key minted carried the cursor of the lost response, so the Adds (widening) or
