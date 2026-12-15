@@ -1085,6 +1085,25 @@ def _contact_display_name_write(updates: Element) -> str | None:
     return value
 
 
+def _settle_kept_reminder(
+    edits: dict[str, object], item: Item, entry: Mapping[str, object] | None
+) -> None:
+    """The exception entry gets the EWS-only kept minutes (PD-13 per occurrence) only while its
+    alert is off AND it has minutes of its own: ones the series has too are the series' to follow.
+    A stale one an earlier off left is emptied; otherwise the entry is stored exactly as before."""
+    tag = fieldmaps.OCCURRENCE_REMINDER_KEPT_TAG
+    kept = edits.pop(tag, None)
+    series = {
+        p.value_text
+        for p in item.properties
+        if p.prop_key in (fieldmaps.CALENDAR_REMINDER_KEY, fieldmaps.CALENDAR_REMINDER_KEPT_KEY)
+    }
+    if edits.get("Reminder") == "" and isinstance(kept, str) and kept and kept not in series:
+        edits[tag] = kept
+    elif entry is not None and entry.get(tag):
+        edits[tag] = ""
+
+
 def _apply_occurrence_change(
     ctx: EwsContext,
     ref: Reference,
@@ -1112,6 +1131,7 @@ def _apply_occurrence_change(
         )
     send = _SENDS.get(ctx.request.get("SendMeetingInvitationsOrCancellations") or "")
     edits = entry_edits(columns, properties)
+    _settle_kept_reminder(edits, item, view.entry)
     window_error = edit_window_error(series, view, edits)
     if window_error is not None:
         return response_message("UpdateItem", "Error", window_error, "<m:Items/>")
@@ -1184,7 +1204,20 @@ def _apply_item_change(ctx: EwsContext, change: Element) -> Steps[str]:
         code = exc.code if isinstance(exc, _CodedFieldError) else "ErrorInvalidPropertySet"
         return response_message("UpdateItem", "Error", code, "<m:Items/>")
     if item.message_class == "IPM.Appointment":
-        fieldmaps.settle_calendar_reminder(properties, stored)
+        held = stored
+        if ref.occurrence is not None:
+            # What the occurrence holds, its own entry over the series' (PD-13 per occurrence).
+            armed, kept = fieldmaps.occurrence_reminder(
+                ref.occurrence.entry,
+                stored.get(fieldmaps.CALENDAR_REMINDER_KEY) or None,
+                stored.get(fieldmaps.CALENDAR_REMINDER_KEPT_KEY) or None,
+            )
+            held = {
+                **stored,
+                fieldmaps.CALENDAR_REMINDER_KEY: armed,
+                fieldmaps.CALENDAR_REMINDER_KEPT_KEY: kept,
+            }
+        fieldmaps.settle_calendar_reminder(properties, held)
         # The times an all-day event stores are dates, whatever instants the client wrote them as
         # (and before the window below is judged, so it compares dates with dates).
         _all_day_properties(

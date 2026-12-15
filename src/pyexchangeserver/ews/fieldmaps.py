@@ -1180,6 +1180,31 @@ def settle_calendar_reminder(
         changes[CALENDAR_REMINDER_KEPT_KEY] = minutes or None
 
 
+#: The tag of an occurrence's exception entry that keeps the minutes of its reminder while the
+#: reminder is off (PD-13, per occurrence). EWS-only: the EAS Exception serializer has a fixed
+#: list of tags and never serves it.
+OCCURRENCE_REMINDER_KEPT_TAG = "ReminderKept"
+
+
+def occurrence_reminder(
+    entry: Mapping[str, object] | None, series_armed: str | None, series_kept: str | None
+) -> tuple[str | None, str | None]:
+    """The reminder of one occurrence as ``(armed minutes, kept minutes)``, like the two stored keys
+    of an item (:data:`CALENDAR_REMINDER_KEY`, :data:`CALENDAR_REMINDER_KEPT_KEY`).
+
+    An entry without a ``Reminder`` inherits the series'. ``Reminder`` with minutes is the
+    occurrence's own alert. ``Reminder`` empty is the occurrence's alert OFF (the empty
+    ``<Reminder/>`` of [MS-ASCAL] 2.2.2.38, what EAS serves): it keeps its own minutes, else the
+    series' (armed or kept), for the day it is turned on again."""
+    own = entry.get("Reminder") if entry else None
+    if not isinstance(own, str):
+        return series_armed, series_kept
+    if own:
+        return own, None
+    kept = entry.get(OCCURRENCE_REMINDER_KEPT_TAG) if entry else None
+    return None, (kept if isinstance(kept, str) and kept else None) or series_armed or series_kept
+
+
 def _categories_write(key: str) -> WriteMap:
     """``item:Categories`` onto a class's stored category list (see :func:`categories_key`)."""
     return WriteMap((key,), element_transform=strings_json)

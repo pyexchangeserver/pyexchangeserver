@@ -11,11 +11,18 @@ from __future__ import annotations
 
 import pytest
 
+from pyexchangeserver.eas.wbxml import Element
 from scenarios.devices import (
+    EwsItem,
     World,
     delete_field,
     eas_fields,
+    mac_edit_occurrence,
+    mac_occurrence,
     mac_update_ok,
+    occurrence_edit,
+    occurrence_item,
+    recurring_event,
     set_field,
 )
 
@@ -133,3 +140,115 @@ async def test_deleting_the_reminder_clears_the_minutes_too(world: World) -> Non
     event = await world.mac.item("calendar", "Dentist")
     assert event.fields["ReminderIsSet"] == "false"
     assert "ReminderMinutesBeforeStart" not in event.fields
+
+
+# --- one occurrence of a series (PD-13 per occurrence) ----------------------------------------- #
+
+_WEEKLY = {"Type": "1", "Interval": "1", "DayOfWeek": "2", "FirstDayOfWeek": "0"}  # Mondays
+_SECOND = "2026-07-20T09:00:00.000Z"  # the 2nd Monday's InstanceId; the Mac's InstanceIndex is 2
+_SECOND_KEY = "20260720T090000Z"
+
+
+async def _series_at_15(world: World) -> EwsItem:
+    """A weekly series whose reminder is 15 minutes, on the iPhone and the Mac."""
+    data = recurring_event(
+        "Standup",
+        "20260713T090000Z",
+        "20260713T093000Z",
+        uid="rem-off-series",
+        recurrence=_WEEKLY,
+    )
+    data.add(Element("Calendar", "Reminder", text="15"))
+    await world.iphone.add("Calendar", data)
+    await world.iphone.resync("Calendar")
+    return await world.mac.item("calendar", "Standup")
+
+
+async def _occurrence(world: World, series: EwsItem, index: int) -> tuple[str, str | None]:
+    fields = occurrence_item(await mac_occurrence(world.mac, series, index)).fields
+    return fields["ReminderIsSet"], fields.get("ReminderMinutesBeforeStart")
+
+
+async def _edit_second(world: World, series: EwsItem, *updates: str) -> None:
+    message = await mac_edit_occurrence(world.mac, series, 2, *updates)
+    assert message.get("ResponseClass") == "Success"
+
+
+async def _exception_on_the_phone(world: World) -> dict[str, str] | None:
+    (phone,) = (await world.iphone.resync("Calendar")).added
+    exception = phone.exception(_SECOND)
+    assert phone.get("Reminder") == "15"  # the series keeps its alert whatever an occurrence does
+    return exception
+
+
+async def test_an_occurrence_whose_reminder_is_turned_off_stays_off_and_keeps_its_minutes(
+    world: World,
+) -> None:
+    series = await _series_at_15(world)
+    await _edit_second(world, series, _is_set("true"), _minutes("30"))
+    assert await _occurrence(world, series, 2) == ("true", "30")
+
+    await _edit_second(world, series, _is_set("false"))
+
+    assert await _occurrence(world, series, 2) == ("false", "30")
+    # The series and the occurrences around it are untouched.
+    assert await _occurrence(world, series, 1) == ("true", "15")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+    assert (await world.mac.item("calendar", "Standup")).fields["ReminderIsSet"] == "true"
+    # The iPhone is told "no alert" for that occurrence: an empty Reminder, and never the kept 30.
+    exception = await _exception_on_the_phone(world)
+    assert exception is not None and exception["Reminder"] == ""
+    assert "ReminderKept" not in exception
+
+    await _edit_second(world, series, _is_set("true"))  # turning it on restores its own minutes
+    assert await _occurrence(world, series, 2) == ("true", "30")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+
+
+async def test_an_occurrence_with_no_minutes_of_its_own_turns_on_again_at_the_series(
+    world: World,
+) -> None:
+    series = await _series_at_15(world)
+    await _edit_second(world, series, _is_set("false"))
+    assert await _occurrence(world, series, 2) == ("false", "15")
+    assert await _occurrence(world, series, 1) == ("true", "15")
+
+    await _edit_second(world, series, _is_set("true"))
+
+    assert await _occurrence(world, series, 2) == ("true", "15")
+
+
+@pytest.mark.parametrize("minutes_first", [False, True])
+async def test_one_update_of_an_occurrence_with_the_flag_and_minutes_is_order_free(
+    world: World, minutes_first: bool
+) -> None:
+    series = await _series_at_15(world)
+    pair = [_is_set("false"), _minutes("30")]
+
+    await _edit_second(world, series, *(reversed(pair) if minutes_first else pair))
+
+    assert await _occurrence(world, series, 2) == ("false", "30")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+    exception = await _exception_on_the_phone(world)
+    assert exception is not None and exception["Reminder"] == ""
+    await _edit_second(world, series, _is_set("true"))
+    assert await _occurrence(world, series, 2) == ("true", "30")
+
+
+async def test_the_iphone_turns_an_occurrences_alert_off_and_on_again(world: World) -> None:
+    series = await _series_at_15(world)
+    (phone,) = (await world.iphone.resync("Calendar")).added
+
+    await world.iphone.change("Calendar", phone.server_id, occurrence_edit(_SECOND, Reminder=""))
+
+    assert await _occurrence(world, series, 2) == ("false", "15")
+    assert await _occurrence(world, series, 1) == ("true", "15")
+    exception = await _exception_on_the_phone(world)
+    assert exception is not None and exception["Reminder"] == ""
+
+    (phone,) = (await world.iphone.resync("Calendar")).added
+    await world.iphone.change("Calendar", phone.server_id, occurrence_edit(_SECOND, Reminder="20"))
+    assert await _occurrence(world, series, 2) == ("true", "20")
+    assert await _occurrence(world, series, 3) == ("true", "15")
+    exception = await _exception_on_the_phone(world)
+    assert exception is not None and exception["Reminder"] == "20"

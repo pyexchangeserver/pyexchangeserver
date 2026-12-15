@@ -20,6 +20,11 @@ All notable changes to this project are recorded here. The format follows
   `Conflict` 1 answers item Status 7 and the server's version comes down, instead of overwriting the
   server's edit. A `Conflict` stated only in the SyncKey 0 Sync is remembered for the Syncs after it, and kept
   over a re-prime that does not state one. See `docs/decisions.md` (PD-17).
+* EWS calendar: turning the reminder off on one occurrence of a series (`ReminderIsSet` false on the
+  occurrence) now takes effect: `GetItem` reported it still armed at the series' minutes, and turning it on
+  again lost the occurrence's own minutes. The occurrence keeps its minutes while off, as an item does, in
+  either order of `ReminderIsSet` and `ReminderMinutesBeforeStart`; the series and the other occurrences keep
+  their alert, and the phone is told the same empty `Reminder` as before. See `docs/decisions.md` (PD-13).
 
 ## [0.1.2]
 

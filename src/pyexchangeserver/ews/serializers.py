@@ -1174,7 +1174,6 @@ def _calendar_values(item: Item, occurrence: OccurrenceView | None = None) -> di
 _OCCURRENCE_OVERRIDES = {
     "BusyStatus": "eas:Calendar:BusyStatus",
     "AllDayEvent": fieldmaps.CALENDAR_ALL_DAY,
-    "Reminder": "eas:Calendar:Reminder",
     "Sensitivity": "eas:Calendar:Sensitivity",
 }
 
@@ -1191,6 +1190,14 @@ def _occurrence_values(values: dict[str, str | None], view: OccurrenceView) -> N
     for tag, key in _OCCURRENCE_OVERRIDES.items():
         if text := _entry_text(view.entry, tag):
             values[key] = text
+    # The reminder: an empty one is the occurrence's alert OFF, not "inherit" (PD-13).
+    armed, kept = fieldmaps.occurrence_reminder(
+        view.entry,
+        values.get(fieldmaps.CALENDAR_REMINDER_KEY) or None,
+        values.get(fieldmaps.CALENDAR_REMINDER_KEPT_KEY) or None,
+    )
+    values[fieldmaps.CALENDAR_REMINDER_KEY] = armed
+    values[fieldmaps.CALENDAR_REMINDER_KEPT_KEY] = kept
 
 
 def _occurrence_body(view: OccurrenceView | None) -> tuple[str, bool] | None:

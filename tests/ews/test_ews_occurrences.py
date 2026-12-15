@@ -16,6 +16,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from xml.etree.ElementTree import Element
 from xml.sax.saxutils import quoteattr
 
@@ -955,3 +956,67 @@ async def test_an_append_on_an_occurrence_extends_the_notes_that_occurrence_has(
     assert entry == {"Body": {"Data": "Series +room +coffee", "Type": 1}}
     (series,) = await _get(client, f'<t:ItemId Id="{master_id}"/>')
     assert _text(_calendar_item(series), "Body") == "Series"  # the series' own notes stand
+
+
+def _reminder_updates(is_set: str | None, minutes: str | None) -> list[str]:
+    out = []
+    if is_set is not None:
+        out.append(
+            '<t:SetItemField><t:FieldURI FieldURI="item:ReminderIsSet"/><t:CalendarItem>'
+            f"<t:ReminderIsSet>{is_set}</t:ReminderIsSet></t:CalendarItem></t:SetItemField>"
+        )
+    if minutes is not None:
+        out.append(
+            '<t:SetItemField><t:FieldURI FieldURI="item:ReminderMinutesBeforeStart"/>'
+            "<t:CalendarItem>"
+            f"<t:ReminderMinutesBeforeStart>{minutes}</t:ReminderMinutesBeforeStart>"
+            "</t:CalendarItem></t:SetItemField>"
+        )
+    return out
+
+
+async def test_an_occurrences_reminder_off_stores_kept_minutes_only_when_they_are_its_own(
+    ews: Fixture,
+) -> None:
+    """The exception entry gets the EWS-only ``ReminderKept`` only while the alert is off and the
+    occurrence has minutes of its own; every other write stores the entry exactly as before."""
+    factory, client = ews
+    mailbox_id, mid = _seed(factory, "Standup", "20260706T090000Z", "20260706T093000Z")
+    with session_scope(factory) as store:
+        item = store.scalar(select(Item).where(Item.mid == mid))
+        assert item is not None
+        item.properties.append(
+            ItemProperty(prop_key="eas:Calendar:Reminder", prop_type=0x1F, value_text="15")
+        )
+    master_id = encode_item_id(mailbox_id, mid)
+    second = occurrence_ref(master_id, 2)
+
+    async def entry() -> dict[str, Any]:
+        stored = _stored_exceptions(factory, mid)
+        (value,) = stored.values()
+        assert isinstance(value, dict)
+        return {str(k): v for k, v in value.items()}
+
+    async def update(is_set: str | None, minutes: str | None) -> None:
+        message = await _update(
+            client, second, *_reminder_updates(is_set, minutes), master_id=master_id
+        )
+        assert _code(message) == "NoError"
+
+    await update(None, "30")  # an own alert: as it was stored before this field existed
+    assert await entry() == {"Reminder": "30"}
+    await update("false", None)  # off, with own minutes: they are kept
+    assert await entry() == {"Reminder": "", "ReminderKept": "30"}
+    await update("true", None)  # on again: its own 30
+    assert (await entry())["Reminder"] == "30"
+    (message,) = await _get(client, second)
+    node = _calendar_item(message)
+    assert (_text(node, "ReminderIsSet"), _text(node, "ReminderMinutesBeforeStart")) == (
+        "true",
+        "30",
+    )
+    await update("true", "15")  # the series' own minutes are not the occurrence's to keep
+    await update("false", None)
+    assert await entry() == {"Reminder": "", "ReminderKept": ""}  # (the stale 30 is emptied)
+    (message,) = await _get(client, occurrence_ref(master_id, 3))
+    assert _text(_calendar_item(message), "ReminderMinutesBeforeStart") == "15"

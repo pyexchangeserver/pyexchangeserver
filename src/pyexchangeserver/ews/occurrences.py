@@ -376,6 +376,7 @@ _ENTRY_TAG_BY_KEY = {
     fieldmaps.CALENDAR_ALL_DAY: "AllDayEvent",
     "eas:Calendar:BusyStatus": "BusyStatus",
     "eas:Calendar:Reminder": "Reminder",
+    fieldmaps.CALENDAR_REMINDER_KEPT_KEY: fieldmaps.OCCURRENCE_REMINDER_KEPT_TAG,
     "eas:Calendar:Sensitivity": "Sensitivity",
     SCALAR_LOCATION_KEY: "Location",
 }
@@ -400,8 +401,8 @@ def entry_edits(
         tag = _ENTRY_TAG_BY_KEY.get(key)
         if tag is not None:
             edits[tag] = value or ""
-        elif key not in (fieldmaps.LOCATION_KEY, fieldmaps.CALENDAR_REMINDER_KEPT_KEY):
-            # (the structured twin of the scalar Location; the minutes a reminder keeps while off)
+        elif key != fieldmaps.LOCATION_KEY:
+            # (the structured twin of the scalar Location)
             logger.warning(
                 "EWS UpdateItem on one occurrence left out a series-level property (key=%s)",
                 sanitize(key, 80),

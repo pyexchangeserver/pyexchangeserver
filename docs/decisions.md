@@ -168,6 +168,18 @@ sees the extra row: an item whose reminder is off has no `Reminder`. Tasks and t
 their own, separate keys (`ReminderSet`, `ReminderTime`) and are unchanged. A reminder an EAS Change turns
 off leaves any kept minutes as they were. To reverse: map both fields back onto the one key.
 
+**Per occurrence.** An exception entry already said "alert off" as an empty `Reminder` (the empty `<Reminder/>`
+EAS serves, [MS-ASCAL] 2.2.2.38), but the EWS reading treated an empty value as "inherit the series'", so
+`ReminderIsSet=false` on one occurrence came back armed at the series' minutes and its own minutes were lost.
+Decided: an empty `Reminder` in an entry is OFF (`fieldmaps.occurrence_reminder`, read by the EWS serializer and
+by the UpdateItem settle, which therefore folds the pair for an occurrence exactly as for an item, in either
+order). The minutes the occurrence keeps while off live in an EWS-only entry field, `ReminderKept`, which the EAS
+Exception serializer's fixed tag list never serves. It is written only while the alert is off and the occurrence
+has minutes of its own (not the series' own, which it follows); a stale one is emptied; every other write stores
+the entry exactly as before. Turning it on again restores its own minutes, else the series'. An EAS Change that
+turns an occurrence's alert off or on writes `Reminder` as before. To reverse: read an empty `Reminder` as
+"inherit" again in `_occurrence_values` and stop writing `ReminderKept`.
+
 ## PD-12: a finished task occurrence names the task it was filed from
 
 Completing one occurrence of a repeating task files a finished copy (`DeadOccur`) and moves the task on.
