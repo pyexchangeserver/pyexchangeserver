@@ -74,11 +74,25 @@ them failed exactly so). The last `Conflict` a collection was given is remembere
 the key below what its Commands changed, and a replayed request presents the key from before them. The
 collection keeps, in the same cached options (`own_changes`, no schema change), the change number each of the
 device's recent Changes left on its item, only while a key the device may present is below that number, and at
-most 500; the server's echo of a Change counts as the device's. Only an item the key already covers (it joined
-the folder at or before the key) can conflict. Any other change past the key counts, whoever made it; there is
+most 500; the server's echo of a Change counts as the device's, and so does the device's own Add (the change
+number the Add left on the item): a phone that Adds a note with GetChanges=0 holds a key below it, and a stale
+Change to that note after a Mac edit is a conflict like any other. An item the device has no recorded version of
+can conflict only if the key already covers it (it joined the folder at or before the key); a newer one is not
+something the device can hold a version of. Any other change past the key counts, whoever made it; there is
 no field-level merge.
 
+The `Conflict` a request states is read before the SyncKey 0 (priming) return, as FilterType is, so one stated
+only when the collection is primed governs the Syncs after it. A re-prime keeps the remembered `Conflict` unless
+it states another, and drops `own_changes` (the device holds nothing then).
+
+**Known limit.** An item the device is handed by MoveItems into this folder is held from that moment, but the
+held record (`sync_held`) carries ids, not change numbers, so a Change to it before the device has synced it
+is judged as "no recorded version" (client wins while the item is newer than the key). Covering it would need a
+column on `sync_held`; not built.
+
 To reverse (spec default): in `_conflict_guard` (`eas/commands/sync.py`) make a collection never told count as 1.
+To reverse the Add rule: drop the `note_applied` call in `_apply_client_add` (and the `known is None` branch of
+`_ConflictGuard.server_changed` goes back to the unconditional `added_to_folder_cn > watermark` skip).
 
 ## PD-16: a delta page ends before a group of equal change numbers that would straddle its limit
 

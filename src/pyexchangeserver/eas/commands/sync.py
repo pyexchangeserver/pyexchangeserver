@@ -716,26 +716,22 @@ class _ConflictGuard:
     changed: dict[str, int] = field(default_factory=dict)  # this request's applied Changes
 
     def server_changed(self, item: Item) -> bool:
-        # An item that joined the folder after the key is one the device cannot hold a version
-        # of (a test that Changes what it never synced, a Change replayed past its own Add): there
-        # is nothing of the device's to conflict with.
-        if (
-            not self.server_wins
-            or item.change_number <= self.watermark
-            or item.added_to_folder_cn > self.watermark
-        ):
+        if not self.server_wins or item.change_number <= self.watermark:
             return False
         mid = str(item.mid)
-        return self.changed.get(mid, self.own.get(mid)) != item.change_number
+        known = self.changed.get(mid, self.own.get(mid))
+        if known is None:
+            # An item the device has no recorded version of: one that joined the folder after the
+            # key was handed out (a test that Changes what it never synced) is not a conflict.
+            return item.added_to_folder_cn <= self.watermark
+        return known != item.change_number
 
     def note_applied(self, item: Item) -> None:
         self.changed[str(item.mid)] = item.change_number
 
 
-def _conflict_guard(
-    collection: Element, options: dict[str, object], watermark: int
-) -> _ConflictGuard:
-    """The guard for this request; a Conflict it carries is remembered in ``options``."""
+def _given_conflict(collection: Element) -> int | None:
+    """The ``Conflict`` the request's Options state (0 = client wins, 1 = server wins), if any."""
     given = next(
         (
             c.text
@@ -745,8 +741,30 @@ def _conflict_guard(
         ),
         None,
     )
+    return None if given is None else (0 if given == "0" else 1)
+
+
+def _remember_conflict(collection: Element, state: SyncState, *, priming: bool) -> None:
+    """Cache the Conflict a request states, before the priming return (as FilterType is): an
+    Options block sent with SyncKey 0 governs the Syncs after it. A re-prime keeps what was
+    remembered unless it states another; the device holds nothing then, so the record of its own
+    changes goes."""
+    options = load_options(state)
+    given = _given_conflict(collection)
     if given is not None:
-        options["conflict"] = 0 if given == "0" else 1
+        options["conflict"] = given
+    if priming:
+        options.pop("own_changes", None)
+    store_options(state, options)
+
+
+def _conflict_guard(
+    collection: Element, options: dict[str, object], watermark: int
+) -> _ConflictGuard:
+    """The guard for this request; a Conflict it carries is remembered in ``options``."""
+    given = _given_conflict(collection)
+    if given is not None:
+        options["conflict"] = given
     remembered = options.get("conflict")
     raw = options.get("own_changes")
     own = (
@@ -800,7 +818,7 @@ def _apply_client_commands(
     dedupe_mids: set[int] = set()
     for cmd in commands.children:
         if cmd.tag == "Add":
-            if _apply_client_add(ctx, folder, cmd, data_class, responses, dedupe_mids):
+            if _apply_client_add(ctx, folder, cmd, data_class, responses, dedupe_mids, conflict):
                 applied = True
             continue
         sid_el = cmd.find("ServerId")
@@ -1007,6 +1025,7 @@ def _apply_client_add(
     data_class: DataClass | None,
     responses: Element,
     dedupe_mids: set[int],
+    conflict: _ConflictGuard | None = None,
 ) -> bool:
     """Create an item from a client Add; append a Responses>Add. Returns applied?.
 
@@ -1127,6 +1146,8 @@ def _apply_client_add(
         return False
     add_resp.add(Element(AIRSYNC, "ServerId", text=str(item.mid)))
     add_resp.add(Element(AIRSYNC, "Status", text="1"))
+    if conflict is not None:
+        conflict.note_applied(item)  # the version the device now holds (see _ConflictGuard)
     if drafts_get_ids:
         # A new draft: its ConversationId / ConversationIndex, and the ApplicationData maps each
         # attachment's ClientId to its server FileReference ([MS-ASEMAIL] 4.4; ApplicationData is
@@ -1717,6 +1738,7 @@ def _serialize_collection(
     # the priming return too, so an Options block sent with SyncKey 0 governs the Syncs after it.
     prefs = _body_preferences(collection, state)
     body_parts = _body_part_preferences(collection, state)
+    _remember_conflict(collection, state, priming=is_priming(presented))
 
     if is_priming(presented):
         get_changes = collection.find("GetChanges")

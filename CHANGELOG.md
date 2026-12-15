@@ -15,6 +15,11 @@ All notable changes to this project are recorded here. The format follows
   WindowSize 25), the key minted carried the cursor of the lost response, so the Adds (widening) or
   SoftDeletes (narrowing) the change owed were forgotten for good. The key now carries the boundary of the
   key the device presented.
+* EAS Sync `Conflict`: a note, event or contact the phone Added itself (with GetChanges=0, so its key stays
+  below the Add) is a version the phone holds: when the server then changes it, the phone's stale Change under
+  `Conflict` 1 answers item Status 7 and the server's version comes down, instead of overwriting the
+  server's edit. A `Conflict` stated only in the SyncKey 0 Sync is remembered for the Syncs after it, and kept
+  over a re-prime that does not state one. See `docs/decisions.md` (PD-17).
 
 ## [0.1.2]
 

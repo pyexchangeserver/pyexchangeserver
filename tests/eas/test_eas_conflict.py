@@ -223,3 +223,227 @@ async def test_a_replayed_request_is_not_a_conflict_with_its_own_first_applicati
     again = await phone.change("one", conflict="1")  # the key it still holds
     assert _change_status(again) is None
     assert phone.subject() == "one"
+
+
+# --- the device's own Add, and a Conflict stated only when the collection is primed ----------- #
+
+
+def _sync_request(
+    phone: _Phone,
+    key: str,
+    *,
+    conflict: str | None = None,
+    get_changes: bool = True,
+    command: Element | None = None,
+) -> Element:
+    request = Element("AirSync", "Sync")
+    collection = request.add(Element("AirSync", "Collections")).add(
+        Element("AirSync", "Collection")
+    )
+    collection.add(Element("AirSync", "SyncKey", text=key))
+    collection.add(Element("AirSync", "CollectionId", text=phone.fid))
+    if not get_changes:
+        collection.add(Element("AirSync", "GetChanges", text="0"))
+    if conflict is not None:
+        options = collection.add(Element("AirSync", "Options"))
+        options.add(Element("AirSync", "Conflict", text=conflict))
+    if command is not None:
+        collection.add(Element("AirSync", "Commands")).add(command)
+    return request
+
+
+def _add_command(subject: str) -> Element:
+    add = Element("AirSync", "Add")
+    add.add(Element("AirSync", "ClientId", text="phone-1"))
+    add.add(Element("AirSync", "ApplicationData")).add(Element("Notes", "Subject", text=subject))
+    return add
+
+
+def _change_command(mid: str, subject: str) -> Element:
+    change = Element("AirSync", "Change")
+    change.add(Element("AirSync", "ServerId", text=mid))
+    change.add(Element("AirSync", "ApplicationData")).add(Element("Notes", "Subject", text=subject))
+    return change
+
+
+async def _send(phone: _Phone, request: Element) -> Element:
+    response = await phone.eas.send("Sync", request)
+    assert response is not None
+    collections = response.find("Collections")
+    assert collections is not None
+    collection = collections.find("Collection")
+    assert collection is not None
+    return collection
+
+
+def _subject_of(phone: _Phone, mid: str) -> str:
+    with session_scope(phone.factory) as session:
+        item = session.scalar(select(Item).where(Item.mid == int(mid)))
+        assert item is not None
+        return item.subject or ""
+
+
+def _edit_on_server(phone: _Phone, mid: str, subject: str) -> None:
+    with session_scope(phone.factory) as session:
+        item = session.scalar(select(Item).where(Item.mid == int(mid)))
+        assert item is not None
+        item.subject = subject
+        touch_item(session, item)
+
+
+async def _phone_adds_a_note(
+    phone: _Phone, *, watermark_zero: bool, conflict: str | None = "1"
+) -> tuple[str, str, str]:
+    """The phone Adds a note with GetChanges=0 (its key's watermark stays below the Add):
+    returns (the note's ServerId, the key it holds after, the key it presented)."""
+    if watermark_zero:
+        key = _text(await phone.eas.sync(phone.fid, "0"), "SyncKey")
+    else:
+        await phone.start()  # the key of a collection that already held a note
+        key = phone.key
+    added = await _send(
+        phone,
+        _sync_request(
+            phone, key, conflict=conflict, get_changes=False, command=_add_command("added")
+        ),
+    )
+    responses = added.find("Responses")
+    assert responses is not None
+    add = responses.find("Add")
+    assert add is not None
+    return _text(add, "ServerId"), _text(added, "SyncKey"), key
+
+
+_WATERMARKS = pytest.mark.parametrize("watermark_zero", [True, False], ids=["wm0", "wmN"])
+
+
+@_WATERMARKS
+async def test_a_stale_change_to_a_note_the_device_added_after_a_server_edit_conflicts(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    """The device's own Add is a version it holds: the key is still below it (GetChanges=0)."""
+    phone = _Phone(*eas)
+    mid, key, _ = await _phone_adds_a_note(phone, watermark_zero=watermark_zero)
+    _edit_on_server(phone, mid, "from the mac")
+    result = await _send(
+        phone, _sync_request(phone, key, conflict="1", command=_change_command(mid, "phone"))
+    )
+    assert _change_status(result) == "7"
+    assert _subject_of(phone, mid) == "from the mac"
+    # The server's version reaches the phone: its key is below the note, so as an Add.
+    commands = result.find("Commands")
+    assert commands is not None
+    served = [
+        _text(cmd.find("ApplicationData"), "Subject")
+        for cmd in commands.children
+        if cmd.tag in ("Add", "Change")
+    ]
+    assert "from the mac" in served  # (from watermark 0 the phone is also sent the rest)
+
+
+@_WATERMARKS
+async def test_a_change_to_a_note_the_device_added_is_applied_when_nobody_edited_it(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    phone = _Phone(*eas)
+    mid, key, _ = await _phone_adds_a_note(phone, watermark_zero=watermark_zero)
+    result = await _send(
+        phone, _sync_request(phone, key, conflict="1", command=_change_command(mid, "phone"))
+    )
+    assert _change_status(result) is None
+    assert _subject_of(phone, mid) == "phone"
+
+
+@_WATERMARKS
+async def test_a_replayed_change_to_a_note_the_device_added_is_not_a_conflict(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    phone = _Phone(*eas)
+    mid, key, _ = await _phone_adds_a_note(phone, watermark_zero=watermark_zero)
+    request = _sync_request(phone, key, conflict="1", command=_change_command(mid, "one"))
+    assert _change_status(await _send(phone, request)) is None
+    again = await _send(  # the response was lost: the same key again
+        phone, _sync_request(phone, key, conflict="1", command=_change_command(mid, "one"))
+    )
+    assert _change_status(again) is None
+    assert _subject_of(phone, mid) == "one"
+
+
+@_WATERMARKS
+async def test_a_replayed_add_answers_the_same_server_id(
+    eas: Fixture, watermark_zero: bool
+) -> None:
+    phone = _Phone(*eas)
+    mid, _, before = await _phone_adds_a_note(phone, watermark_zero=watermark_zero)
+    again = await _send(
+        phone,
+        _sync_request(
+            phone, before, conflict="1", get_changes=False, command=_add_command("added")
+        ),
+    )
+    responses = again.find("Responses")
+    assert responses is not None and responses.find("Add") is not None
+    assert _text(responses.find("Add"), "ServerId") == mid
+
+
+@pytest.mark.parametrize("conflict", ["0", None])
+@_WATERMARKS
+async def test_the_client_wins_against_a_note_it_added_unless_the_server_wins_was_stated(
+    eas: Fixture, watermark_zero: bool, conflict: str | None
+) -> None:
+    phone = _Phone(*eas)
+    mid, key, _ = await _phone_adds_a_note(phone, watermark_zero=watermark_zero, conflict=conflict)
+    _edit_on_server(phone, mid, "from the mac")
+    result = await _send(
+        phone, _sync_request(phone, key, conflict=conflict, command=_change_command(mid, "phone"))
+    )
+    assert _change_status(result) is None
+    assert _subject_of(phone, mid) == "phone"
+
+
+@pytest.mark.parametrize(
+    ("stated", "status", "winner"), [("1", "7", "from the mac"), ("0", None, "from the phone")]
+)
+async def test_a_conflict_stated_only_when_the_collection_is_primed_is_remembered(
+    eas: Fixture, stated: str, status: str | None, winner: str
+) -> None:
+    phone = _Phone(*eas)
+    primed = await _send(phone, _sync_request(phone, "0", conflict=stated))
+    loaded = await phone.eas.sync(phone.fid, _text(primed, "SyncKey"), body_type=1)
+    phone.key = _text(loaded, "SyncKey")
+    _edit_on_server(phone, phone.mid, "from the mac")
+    result = await phone.change("from the phone", conflict=None)
+    assert _change_status(result) == status
+    assert phone.subject() == winner
+
+
+async def test_a_reprime_keeps_the_conflict_it_does_not_restate_and_takes_a_new_one(
+    eas: Fixture,
+) -> None:
+    phone = _Phone(*eas)
+    await _send(phone, _sync_request(phone, "0", conflict="1"))
+    primed_again = await _send(phone, _sync_request(phone, "0"))  # says nothing: 1 stands
+    loaded = await phone.eas.sync(phone.fid, _text(primed_again, "SyncKey"), body_type=1)
+    phone.key = _text(loaded, "SyncKey")
+    _edit_on_server(phone, phone.mid, "from the mac")
+    assert _change_status(await phone.change("one", conflict=None)) == "7"
+
+    reprimed = await _send(phone, _sync_request(phone, "0", conflict="0"))  # now it says 0
+    loaded = await phone.eas.sync(phone.fid, _text(reprimed, "SyncKey"), body_type=1)
+    phone.key = _text(loaded, "SyncKey")
+    _edit_on_server(phone, phone.mid, "from the mac again")
+    assert _change_status(await phone.change("two", conflict=None)) is None
+    assert phone.subject() == "two"
+
+
+async def test_a_reprime_forgets_the_devices_own_changes(eas: Fixture) -> None:
+    """After SyncKey 0 the device holds nothing: what it changed before is not its version."""
+    phone = _Phone(*eas)
+    await phone.start()
+    first = await phone.change("one", conflict="1", get_changes=False)
+    assert _change_status(first) is None
+    primed = await _send(phone, _sync_request(phone, "0"))
+    loaded = await phone.eas.sync(phone.fid, _text(primed, "SyncKey"), body_type=1)
+    phone.key = _text(loaded, "SyncKey")
+    _edit_on_server(phone, phone.mid, "from the mac")
+    assert _change_status(await phone.change("two", conflict="1")) == "7"
