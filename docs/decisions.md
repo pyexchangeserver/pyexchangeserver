@@ -15,7 +15,9 @@ is pending (found by asking the store for one change); the answer moves its Sync
 (as GetChanges=0 does), so the next request resumes it. A request that has one Collection (the phone's shape,
 with its own WindowSize and none on Sync) behaves as before, as does one Collection under a Sync-level value
 alone. A device that always lists the same busy collection first can starve the later ones for as long as that
-one has changes; it only ever gets them in the same request, never lost. To reverse: make `_ChangeLimit.window`
+one has changes; it only ever gets them in the same request, never lost. A group of changes sharing one change
+number at the start of a collection's page is not split (PD-16), so when less is left than that group the request
+carries more than the Sync-level value (see the known limit there). To reverse: make `_ChangeLimit.window`
 ignore `left`.
 
 ## PD-18: a Calendar or Tasks window page is exactly WindowSize items; a run of equal horizons is cut anywhere
@@ -73,6 +75,15 @@ group that starts the page and is itself longer than `max_count` is taken whole.
 number for the new row, would have broken the pairing of the Moved event and the Add-versus-Change decision for
 the new id. To reverse: drop the group handling in `store/sync.py` and give the row its own number in
 `move_item`, re-pairing in `store/notifications.py`.
+
+**Known limit.** That one exception makes a page longer than asked when the limit is smaller than the group: a
+move within the folder (a Delete and an Add under one change number) asked for with a limit of one comes back
+as two changes, in EAS (`WindowSize`) and EWS (`MaxChangesReturned`) alike, and under a Sync-level `WindowSize`
+(PD-19) a collection left with one change gets the pair, so a limit of two across two collections can return
+three. Both changes are kept together on purpose: splitting the group loses one of them for good. Meeting the
+limit exactly needs a page cursor inside one change number (a change number and an id), which changes the
+SyncKey and the EWS sync state; that is deferred until a client is seen asking for pages this small. The tests
+at EAS `WindowSize` 25 and EWS 50 and 512 keep the pair from being split.
 
 ## PD-15: a folder subtree that crosses the IPM boundary is a Delete or an Add of every folder in it
 
