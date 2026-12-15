@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3]
+
+Follow-ups from a second review of the 0.1.2 fixes; every fix has a regression test that failed on 0.1.2.
+
 * EAS Sync, mail, Calendar and Tasks: turning a FilterType back while its backfill or SoftDelete paging is
   still going no longer loses the items the first pager had already sent at its cursor (13 completed tasks
   went to 11 on the phone and the server owed nothing; for mail, and for a run of equal dates, the same).
@@ -25,6 +29,10 @@ All notable changes to this project are recorded here. The format follows
   again lost the occurrence's own minutes. The occurrence keeps its minutes while off, as an item does, in
   either order of `ReminderIsSet` and `ReminderMinutesBeforeStart`; the series and the other occurrences keep
   their alert, and the phone is told the same empty `Reminder` as before. See `docs/decisions.md` (PD-13).
+* Documented a known limit of EAS and EWS paging (`docs/decisions.md`, PD-16 and PD-19): a move within a folder
+  gives its Delete and Add one change number and they are never split across pages, so a limit smaller than
+  that pair (a WindowSize or MaxChangesReturned of 1, or a Sync-level WindowSize with one change left) returns
+  both. Unchanged behaviour; a cursor inside one change number is deferred.
 
 ## [0.1.2]
 
