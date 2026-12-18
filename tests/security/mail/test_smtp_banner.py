@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import aiosmtpd
+import aiosmtplib
 import pytest
 import trustme
 from aiohttp import web
@@ -132,6 +133,49 @@ async def _greeting_and_ehlo(served: Served, listener: str) -> tuple[str, list[s
 def _mentions(text: str, name: str) -> bool:
     """``name`` as a word of ``text``, not inside a longer one (``smtp`` is not in ``ESMTP``)."""
     return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE) is not None
+
+
+@pytest.mark.parametrize("limits", ["0", "1"])
+@pytest.mark.parametrize("mx_auth", [None, "1", "invalid"])
+async def test_mx_auth_requires_opt_in_after_starttls(
+    limits: str, mx_auth: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {"SMTP_LIMITS": limits}
+    if mx_auth is not None:
+        env["SMTP_MX_AUTH"] = mx_auth
+    async with _served(tmp_path, monkeypatch, env=env) as served:
+        for role in ("25", "587"):
+            async with aiosmtplib.SMTP(
+                hostname=HOST,
+                port=served.ports[role],
+                tls_context=served.client_ctx,
+                start_tls=False,
+            ) as client:
+                await client.ehlo()
+                assert client.supports_extension("starttls")
+                assert not client.supports_extension("auth")
+                await client.starttls()
+                await client.ehlo()
+                enabled = role == "587" or mx_auth == "1"
+                assert client.supports_extension("auth") is enabled
+                if not enabled:
+                    assert "AUTH" not in (await client.help()).split()
+                    for mechanism in (b"LOGIN", b"PLAIN"):
+                        assert (await client.execute_command(b"AUTH", mechanism)).code == 500
+
+
+async def test_mx_auth_opt_in_needs_a_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {"SMTP_MX_AUTH": "1", "TLS_CERT": "", "TLS_KEY": ""}
+    async with (
+        _served(tmp_path, monkeypatch, env=env) as served,
+        aiosmtplib.SMTP(hostname=HOST, port=served.ports["25"]) as client,
+    ):
+        await client.ehlo()
+        assert not client.supports_extension("starttls")
+        assert not client.supports_extension("auth")
+        assert (await client.execute_command(b"AUTH", b"LOGIN")).code == 500
 
 
 def _machine_leaks(lines: list[str], carried: str) -> list[str]:

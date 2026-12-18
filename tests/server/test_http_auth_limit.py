@@ -249,6 +249,56 @@ def test_peer_that_is_not_an_ip_has_no_client_ip() -> None:
 # --- config -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "host,proxies",
+    [
+        ("0.0.0.0", ""),
+        ("::", "10.0.0.1"),
+        ("127.0.0.1,0.0.0.0", "10.0.0.1"),
+        ("10.0.0.2", ""),
+        ("10.0.0.2", "invalid"),
+    ],
+)
+def test_main_refuses_unsafe_exchange_http_binds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: str,
+    proxies: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("PYEXCHANGE_DATABASE_URL", f"sqlite+pysqlite:///{tmp_path / 'server.db'}")
+    monkeypatch.setenv("PYEXCHANGE_HTTP_HOST", host)
+    monkeypatch.setenv("PYEXCHANGE_TRUSTED_PROXIES", proxies)
+    monkeypatch.setattr(server_main, "_configure_logging", lambda _config: None)
+    monkeypatch.setattr(server_main.web, "run_app", lambda *_a, **_kw: pytest.fail("started"))
+    with pytest.raises(SystemExit) as refused:
+        server_main.main([])
+    assert refused.value.code == 2
+    assert "PYEXCHANGE_HTTP_HOST" in caplog.text and "PYEXCHANGE_TLS_CERT" in caplog.text
+
+
+def test_only_the_private_listener_is_eligible_for_plain_http_behind_a_proxy() -> None:
+    config = Config(
+        http_host=("10.0.0.2",),
+        trusted_proxies=("10.0.0.1/32",),
+        web_port=8444,
+        web_host=("0.0.0.0",),
+    )
+    (error,) = config.listener_startup_errors()
+    assert "PYEXCHANGE_WEB_HOST" in error
+
+
+def test_standalone_https_uses_the_socket_peer_and_requires_rate_limiting() -> None:
+    tls = {"HTTP_HOST": "0.0.0.0", "TLS_CERT": "/c", "TLS_KEY": "/k"}
+    config = Config.from_env(tls)
+    assert config.listener_startup_errors() == ()
+    guard = HttpAuthGuard.from_config(config, AuthRateLimiter())
+    assert guard.client_address(_request(CLIENT_A, X_Real_IP=CLIENT_B)) == CLIENT_A
+    unsafe = Config.from_env({**tls, "AUTH_LIMIT": "0"})
+    (error,) = unsafe.listener_startup_errors()
+    assert "PYEXCHANGE_AUTH_LIMIT" in error
+
+
 def test_config_default_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PYEXCHANGE_TRUSTED_PROXIES", raising=False)
     c = Config.from_env()

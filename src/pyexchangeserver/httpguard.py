@@ -15,9 +15,8 @@ that connects to the listener arrives from that same address and is no proxy, so
 the listener's own address is not believed either, whatever the range says.
 Loopback is the exception: a proxy on the same host reaches the listener over it.
 
-With no trusted proxy configured (the default) :class:`HttpAuthGuard` is inert: no IP is
-derived, nothing is counted, nothing is blocked, and a request is processed
-byte-for-byte as before.
+Direct TLS and standalone network listeners use the socket peer. Local development on
+loopback without a proxy has no client IP to distinguish and leaves the guard inert.
 
 Policy (see :meth:`HttpAuthGuard.attempt`)
 ------------------------------------------
@@ -201,11 +200,13 @@ class HttpAuthGuard:
 
     @classmethod
     def from_config(cls, config: Config, limiter: AuthRateLimiter) -> HttpAuthGuard:
-        return cls(limiter, parse_trusted_proxies(config.trusted_proxies), direct=config.direct_tls)
+        return cls(
+            limiter, parse_trusted_proxies(config.trusted_proxies), direct=config.direct_client_ip
+        )
 
     @property
     def enabled(self) -> bool:
-        """True iff a trusted proxy is configured (the feature is on)."""
+        """True when the listener can derive a client IP or use its socket peer."""
         return self._direct or bool(self._trusted)
 
     def client_address(self, request: web.Request) -> str | None:

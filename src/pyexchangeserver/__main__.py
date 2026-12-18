@@ -15,6 +15,8 @@ import logging
 import socket
 import ssl
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -238,11 +240,13 @@ def _inbound_smtp_factory(
     ``data_size_limit``, and the ``SIZE`` the EHLO advertises), whether the session authenticated or
     not: one listener, one limit. The submission ports take 48 MiB.
     """
-    if handler.guard is None:
-        # With no authenticator there is no password check to move off the event loop: aiosmtpd's
-        # own SMTP, but for its DATA stage, which is every listener's.
+    if handler.guard is not None:
+        smtp_class = partial(GuardedSMTP, guard=handler.guard)
+    else:
         smtp_class = DataStageSMTP if authenticator is None else ThreadedAuthSMTP
-        return lambda: smtp_class(
+
+    def make_protocol() -> SMTP:
+        protocol = smtp_class(
             handler,
             tls_context=tls_context,
             authenticator=authenticator,
@@ -250,16 +254,13 @@ def _inbound_smtp_factory(
             ident=SMTP_IDENT,
             data_size_limit=MX_DATA_SIZE_LIMIT,
         )
-    guard = handler.guard
-    return lambda: GuardedSMTP(
-        handler,
-        guard=guard,
-        tls_context=tls_context,
-        authenticator=authenticator,
-        hostname=hostname,
-        ident=SMTP_IDENT,
-        data_size_limit=MX_DATA_SIZE_LIMIT,
-    )
+        if authenticator is None:
+            # aiosmtpd still accepts AUTH without an authenticator. Remove it from both the
+            # command dispatcher and HELP. The EHLO hook suppresses the separate extension.
+            protocol._smtp_methods.pop("AUTH", None)
+        return protocol
+
+    return make_protocol
 
 
 def _load_dkim_signer(domain: str, selector: str, key_path: Path) -> DkimSigner | None:
@@ -464,7 +465,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if setup_wanted(config, factory):
         from .setup.runner import run_setup
 
-        return run_setup(config, factory)
+        return run_setup(replace(config, http_host=config.setup_host), factory)
+    listener_errors = config.listener_startup_errors()
+    if listener_errors:
+        for message in listener_errors:
+            logger.error("refusing to start: %s", message)
+        raise SystemExit(2)
     # A row of mail_domain for every domain in use (idempotent; the env DKIM settings only seed it).
     with session_scope(factory) as domain_session:
         sync_domains(domain_session, config)
@@ -488,14 +494,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     # ONE failure limiter for every credential-accepting surface: SMTP and MSA (their
     # listeners are bound in `on_startup` below) and, behind the trusted reverse proxy,
     # EAS / EWS / Autodiscover -- so switching protocol never yields a fresh budget.
-    # The HTTP guard is inert unless PYEXCHANGE_TRUSTED_PROXIES is set (see httpguard).
+    # The HTTP guard also keys standalone TLS listeners on the socket peer.
     auth_limiter = AuthRateLimiter.from_config(config)
     guard = HttpAuthGuard.from_config(config, auth_limiter)
     if guard.enabled:
         logging.getLogger("pyexchangeserver").info(
             "EAS/EWS/Autodiscover client IPs %s (auth-failure limiting %s)",
-            "are the socket's peer (direct mode)"
-            if not config.trusted_proxies
+            "are the socket's peer"
+            if config.direct_client_ip
             else "derived behind trusted proxies " + ", ".join(config.trusted_proxies),
             "on" if config.auth_limit_enabled else "off: PYEXCHANGE_AUTH_LIMIT",
         )
@@ -576,6 +582,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # authenticator below, the MSA's own, and both handlers' MAIL FROM gate), so they go
         # through the read-only engine and never ask for the write lock.
         smtp_auth_cache = AuthCache()
+        mx_authenticator = None
+        if config.smtp_mx_auth and ssl_ctx is not None:
+            mx_authenticator = SmtpAuthenticator(
+                read_factory, auth_cache=smtp_auth_cache, limiter=auth_limiter
+            )
         # Each `*_host` is a tuple (see `Config.smtp_host`) bound one host at a
         # time via `_bind_per_host` so a single unavailable host (e.g. no IPv6
         # route on this box) degrades to a WARNING instead of taking the whole
@@ -595,9 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _inbound_smtp_factory(
                     handler,
                     ssl_ctx,
-                    SmtpAuthenticator(
-                        read_factory, auth_cache=smtp_auth_cache, limiter=auth_limiter
-                    ),
+                    mx_authenticator,
                     hostname=config.helo_name,
                 ),
                 host=host,
@@ -793,7 +802,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # aiohttp's `web.run_app`/`AppRunner` natively accept `host` as an iterable
     # of strings — it opens one `TCPSite` (one `loop.create_server` call) per
     # host, same "one socket per host" shape `_bind_per_host` uses above, so
-    # `config.http_host` (a tuple, single-value default unchanged) needs no
+    # `config.http_host` (a tuple) needs no
     # extra plumbing here to get dual-stack. What aiohttp does NOT do is
     # tolerate a partial failure: `_run_app` starts each `TCPSite` in a plain
     # loop with no per-site try/except, so one bad host raises and aborts

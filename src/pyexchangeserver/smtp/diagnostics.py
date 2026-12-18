@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable
 from types import TracebackType
 from typing import Any
 
-from aiosmtpd.smtp import SMTP, AuthResult, TLSSetupException
+from aiosmtpd.smtp import SMTP, AuthResult, Envelope, Session, TLSSetupException
 
 from ..eas.auth import run_signin
 from .datastage import DataStageSMTP
@@ -90,6 +90,21 @@ class SessionExceptionLogging:
     """Mixin giving an aiosmtpd handler a quiet ``handle_exception``: an aborted connection gets
     one INFO line, any other exception its traceback in the log and :data:`INTERNAL_ERROR_REPLY` on
     the wire."""
+
+    async def handle_EHLO(  # noqa: N802 - aiosmtpd hook
+        self,
+        server: SMTP,
+        session: Session,
+        envelope: Envelope,
+        hostname: str,
+        responses: list[str],
+    ) -> list[str]:
+        # aiosmtpd 1.4.6 adds an AUTH line after STARTTLS even when every mechanism is
+        # excluded. Its five-argument hook also owns setting the client's EHLO name.
+        session.host_name = hostname
+        if "AUTH" not in server._smtp_methods:
+            return [line for line in responses if not line.startswith("250-AUTH ")]
+        return responses
 
     async def handle_exception(self, error: Exception) -> str:
         peer: object = None

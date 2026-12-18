@@ -150,10 +150,10 @@ def test_dev_is_refused_unless_every_web_host_is_loopback(
     assert "PYEXCHANGE_WEB_DEV" in error and "loopback" in error
 
 
-def test_dev_with_the_default_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    # WEB_HOST defaults to HTTP_HOST, whose default is 0.0.0.0.
+def test_dev_defaults_to_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     config = env(monkeypatch, WEB_PORT="18444", WEB_ORIGIN="http://127.0.0.1:18444", WEB_DEV="true")
-    assert any("PYEXCHANGE_WEB_DEV" in e for e in config.web_startup_errors())
+    assert config.web_host == config.http_host == ("127.0.0.1",)
+    assert config.web_startup_errors() == ()
 
 
 def test_every_refusal_is_listed_together(monkeypatch: pytest.MonkeyPatch) -> None:

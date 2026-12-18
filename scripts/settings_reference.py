@@ -67,7 +67,7 @@ ENV_DOCS: dict[str, str] = {
     "HTTP_HOST": (
         "Bind address of the listener for ActiveSync, EWS and Autodiscover. Comma-separated; "
         "list one IPv4 and one IPv6 address (`0.0.0.0,::`) for both families, because a bare "
-        "`::` is IPv6 only."
+        "`::` is IPv6 only. The first-run wizard and direct TLS default to `0.0.0.0`."
     ),
     "HTTP_PORT": (
         "Port of that listener. It serves TLS when `PYEXCHANGE_TLS_CERT` and "
@@ -103,10 +103,15 @@ ENV_DOCS: dict[str, str] = {
     # SMTP
     "SMTP_HOST": (
         "Bind address(es) of the inbound SMTP listener (port 25 in production), comma- "
-        "separated like `PYEXCHANGE_HTTP_HOST`."
+        "separated like `PYEXCHANGE_HTTP_HOST`. Defaults to `0.0.0.0` with direct TLS or "
+        "trusted proxies."
     ),
     "SMTP_PORT": (
         "Port of the inbound SMTP listener. The default is for development; production uses 25."
+    ),
+    "SMTP_MX_AUTH": (
+        "Offer SMTP AUTH after STARTTLS on the inbound listener for older devices that can "
+        "only submit on port 25. Requires a TLS certificate and key."
     ),
     "SMARTHOST": (
         "`host:port` of a relay for outbound mail. Unset: the server delivers directly to "
@@ -134,7 +139,10 @@ ENV_DOCS: dict[str, str] = {
         "Local address to bind for outbound delivery. Pins the sending address (for reverse "
         "DNS and SPF) and forces its family. Unset: the operating system chooses."
     ),
-    "MSA_HOST": "Bind address(es) of the submission listeners, comma-separated.",
+    "MSA_HOST": (
+        "Bind addresses of the submission listeners, comma-separated. Defaults to `0.0.0.0` "
+        "with direct TLS or trusted proxies."
+    ),
     "MSA_SUBMISSION_PORT": (
         "Port of authenticated submission with STARTTLS (587 in production). Needs a certificate."
     ),
@@ -242,8 +250,9 @@ ENV_DOCS: dict[str, str] = {
         "value falls back to INFO."
     ),
     "AUTH_LIMIT": (
-        "Turn the sign-in failure limiter on or off. It covers SMTP AUTH, and ActiveSync, EWS "
-        "and Autodiscover when `PYEXCHANGE_TRUSTED_PROXIES` is set or direct TLS is used."
+        "Limit failed sign-ins to SMTP, ActiveSync, EWS, Autodiscover and webmail. Required "
+        "for non-loopback HTTP listeners. A trusted proxy provides the client IP. Direct TLS "
+        "and standalone network listeners use the socket peer."
     ),
     "AUTH_LIMIT_THRESHOLD": (
         "Distinct wrong credentials from one address, within the window, that block the address."

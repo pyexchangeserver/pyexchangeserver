@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from adminops.fake_dns import FakeResolver
 from pyexchangeserver import __main__ as entry
 from pyexchangeserver.adminops.dnscheck import DnsChecker
+from pyexchangeserver.config import Config
 from pyexchangeserver.setup import certificate, runner
 from pyexchangeserver.setup.app import SetupContext
 from pyexchangeserver.store import create_user, session_scope
@@ -34,13 +35,22 @@ def _db_env(monkeypatch: pytest.MonkeyPatch, factory: sessionmaker[Session]) -> 
     monkeypatch.setattr(entry, "_configure_logging", lambda _config: None)
 
 
+@pytest.mark.parametrize("host", [None, "127.0.0.1"])
 def test_main_runs_only_the_wizard_in_setup_mode(
-    monkeypatch: pytest.MonkeyPatch, factory: sessionmaker[Session]
+    monkeypatch: pytest.MonkeyPatch, factory: sessionmaker[Session], host: str | None
 ) -> None:
     _db_env(monkeypatch, factory)
     monkeypatch.setenv("PYEXCHANGE_SETUP_PORT", "8445")
+    if host:
+        monkeypatch.setenv("PYEXCHANGE_HTTP_HOST", host)
     called: list[str] = []
-    monkeypatch.setattr(runner, "run_setup", lambda _c, _f: called.append("setup") or 0)
+
+    def record_setup(config: Config, _factory: sessionmaker[Session]) -> int:
+        assert config.http_host == (host or "0.0.0.0",)
+        called.append("setup")
+        return 0
+
+    monkeypatch.setattr(runner, "run_setup", record_setup)
     # anything else main() would start must not be reached
     monkeypatch.setattr(entry, "build_eas_app", lambda *a, **k: called.append("eas"))
     assert entry.main([]) == 0

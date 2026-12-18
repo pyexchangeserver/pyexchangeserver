@@ -801,6 +801,7 @@ async def serving_main(
         "TLS_KEY": str(key),
         "SMTP_HOST": "127.0.0.1",
         "SMTP_PORT": "0",
+        "SMTP_MX_AUTH": "1",  # exercise the optional port-25 sign-in and its MAIL FROM gate
         "MSA_HOST": "127.0.0.1",
         "MSA_SUBMISSION_PORT": "0",
         "MSA_SMTPS_PORT": "0",

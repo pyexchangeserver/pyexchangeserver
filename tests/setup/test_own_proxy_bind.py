@@ -1,6 +1,6 @@
 """P-1: own-proxy mode must not leave plaintext listeners public.
 
-The wizard wrote no ``HTTP_HOST`` or ``WEB_HOST`` in own-proxy mode and ``config`` defaults both to
+The wizard wrote no ``HTTP_HOST`` or ``WEB_HOST`` in own-proxy mode and ``config`` defaulted both to
 ``0.0.0.0``, so the protocol and web apps served plain HTTP on public ports. The wizard now asks for
 the address to listen on (an IP, loopback by default), writes both, and says how SMTP gets its
 certificate (the proxy's certificate does not reach port 25)."""
@@ -29,8 +29,8 @@ def _config(factory: sessionmaker[Session]) -> Config:
     return Config.from_env(overlay)
 
 
-async def test_the_old_overlay_left_both_listeners_public() -> None:
-    """What was stored before the fix (P-1 confirmed): no bind address, so the defaults."""
+async def test_the_old_overlay_now_defaults_to_loopback() -> None:
+    """An older server may have stored a proxy with no bind address."""
     config = Config.from_env(
         {
             "WEB_PORT": "8444",
@@ -38,7 +38,7 @@ async def test_the_old_overlay_left_both_listeners_public() -> None:
             "TRUSTED_PROXIES": "10.0.0.5",
         }
     )
-    assert config.http_host == ("0.0.0.0",) and config.web_host == ("0.0.0.0",)
+    assert config.http_host == config.web_host == ("127.0.0.1",)
 
 
 async def test_own_proxy_binds_loopback_by_default(

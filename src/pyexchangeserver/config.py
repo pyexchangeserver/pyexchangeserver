@@ -238,6 +238,20 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def parse_bind_address(text: str) -> str | None:
+    """The address the protocol and web listeners bind in own-proxy mode, or ``None``: one IP,
+    loopback, private, link-local or shared (CGNAT) -- never the wildcard and never a public
+    address, because behind the proxy both listeners speak plain HTTP (TLS only once a certificate
+    is configured)."""
+    try:
+        addr = ipaddress.ip_address(text.strip())
+    except ValueError:
+        return None
+    if addr.is_unspecified or addr.is_multicast or addr.is_global:
+        return None
+    return str(addr)
+
+
 def _parse_ladder(value: str, default: tuple[int, ...]) -> tuple[tuple[int, ...], bool]:
     """Comma-separated positive seconds (the escalating block durations)."""
     try:
@@ -354,11 +368,9 @@ class Config:
     # A tuple, not a single string, so this listener can bind BOTH an IPv4
     # and an IPv6 host in one process — see `_parse_hosts` for why a list is
     # required at all (asyncio forces IPV6_V6ONLY, so a bare "::" is
-    # IPv6-only, not dual-stack). The env var is unchanged (still
-    # PYEXCHANGE_HTTP_HOST, still a plain string) and is comma-split by
-    # `_parse_hosts`; `("0.0.0.0",)` is the single-host default and behaves
-    # exactly as the old bare-string default did.
-    http_host: tuple[str, ...] = ("0.0.0.0",)
+    # IPv6-only, not dual-stack). Local development stays on loopback. The
+    # first-run wizard and direct HTTPS need to be reachable from outside.
+    http_host: tuple[str, ...] = ("127.0.0.1",)
     http_port: int = 8443
     tls_cert: Path | None = None
     tls_key: Path | None = None
@@ -400,8 +412,9 @@ class Config:
     # while this stayed a single IPv4 string, so IPv6-preferring senders got
     # `connection refused` on the address the MX record advertised, causing
     # intermittent inbound mail loss.
-    smtp_host: tuple[str, ...] = ("0.0.0.0",)
+    smtp_host: tuple[str, ...] = ("127.0.0.1",)
     smtp_port: int = 8025
+    smtp_mx_auth: bool = False  # submission after STARTTLS on the inbound listener
     smarthost: str | None = None  # outbound relay "host:port"; None = no outbound yet
     # SMTP AUTH credentials for the smarthost (e.g. Amazon SES); None = no AUTH.
     smarthost_user: str | None = None
@@ -446,7 +459,7 @@ class Config:
     # Same multi-host tuple as `smtp_host` (see `_parse_hosts`) — a single
     # value binds exactly as before; a comma-separated list adds one socket
     # per additional host (real IPv4+IPv6).
-    msa_host: tuple[str, ...] = ("0.0.0.0",)
+    msa_host: tuple[str, ...] = ("127.0.0.1",)
     msa_submission_port: int = 1587
     msa_smtps_port: int = 1465
 
@@ -571,7 +584,7 @@ class Config:
     # to REQUIRED (the safe side), an invalid DEV to off. `web_startup_errors` lists the
     # combinations the server refuses to start with.
     web_port: int | None = None
-    web_host: tuple[str, ...] = ("0.0.0.0",)
+    web_host: tuple[str, ...] = ("127.0.0.1",)
     web_origin: str | None = None
     web_origin_invalid: bool = False
     web_max_body_bytes: int = DEFAULT_HTTP_MAX_BODY_BYTES
@@ -599,6 +612,7 @@ class Config:
     # (`PYEXCHANGE_STATE_DIR`) holds what the server makes for itself: the setup certificate, the
     # ACME account and the certificates.
     setup_port: int | None = None
+    setup_host: tuple[str, ...] = ("0.0.0.0",)
     state_dir: Path | None = None
 
     # How the process is run: `PYEXCHANGE_DEPLOYMENT=docker` is set by the image. It
@@ -638,11 +652,8 @@ class Config:
 
     # Reverse proxies whose X-Real-IP / X-Forwarded-For headers are believed
     # (`PYEXCHANGE_TRUSTED_PROXIES`, comma-separated IPs/CIDRs, stored as canonical
-    # network strings). EMPTY (the default) = OFF: the EAS/EWS/Autodiscover auth path is
-    # not rate-limited and behaves exactly as before, because without a trusted proxy
-    # the TCP peer of every web request is the proxy itself, not the client (see
-    # `pyexchangeserver.httpguard`). `trusted_proxies_ignored` names unparseable entries
-    # so startup can warn instead of crashing.
+    # network strings). Without a proxy, non-loopback listeners use the socket peer.
+    # `trusted_proxies_ignored` names unparseable entries for the startup warning.
     trusted_proxies: tuple[str, ...] = ()
     trusted_proxies_ignored: tuple[str, ...] = ()
 
@@ -674,6 +685,36 @@ class Config:
     def self_restart(self) -> bool:
         """The server restarts itself for a safe apply (a container, or ``SELF_RESTART=1``)."""
         return self.in_docker or self.self_restart_flag
+
+    @property
+    def direct_client_ip(self) -> bool:
+        """Use the socket peer on direct HTTPS and on a standalone network listener."""
+        return self.direct_tls or (
+            not self.trusted_proxies and any(not is_loopback_host(h) for h in self.http_host)
+        )
+
+    def listener_startup_errors(self) -> tuple[str, ...]:
+        """Check the actual bind addresses, including explicit environment overrides."""
+        listeners = {"HTTP_HOST": self.http_host}
+        if self.web_port is not None and not self.direct_tls:
+            listeners["WEB_HOST"] = self.web_host
+        errors: list[str] = []
+        for setting, hosts in listeners.items():
+            remote = [h for h in hosts if not is_loopback_host(h)]
+            if not remote:
+                continue
+            if not self.auth_limit_enabled:
+                errors.append(
+                    f"PYEXCHANGE_AUTH_LIMIT must be on for non-loopback PYEXCHANGE_{setting}"
+                )
+            if self.tls_cert and self.tls_key:
+                continue
+            if not self.trusted_proxies or any(parse_bind_address(h) is None for h in remote):
+                errors.append(
+                    f"PYEXCHANGE_{setting} requires PYEXCHANGE_TLS_CERT and PYEXCHANGE_TLS_KEY "
+                    "outside loopback unless using a private bind with PYEXCHANGE_TRUSTED_PROXIES"
+                )
+        return tuple(errors)
 
     def web_startup_errors(self) -> tuple[str, ...]:
         """Why the web UI must not start with this configuration (empty when it may).
@@ -715,7 +756,8 @@ class Config:
                 "PYEXCHANGE_TRUSTED_PROXIES must be set when PYEXCHANGE_WEB_PORT is set: "
                 "without it the sign-in failure limiter is silently off"
             )
-        if self.web_dev and not all(is_loopback_host(h) for h in self.web_host):
+        web_binds = self.http_host if self.direct_tls else self.web_host
+        if self.web_dev and not all(is_loopback_host(h) for h in web_binds):
             errors.append(
                 "PYEXCHANGE_WEB_DEV is refused unless PYEXCHANGE_WEB_HOST is a loopback address"
             )
@@ -860,9 +902,6 @@ class Config:
         if not ok:
             web_bad.append("WEB_PORT")
         web_origin, web_origin_ok = _parse_origin(_env("WEB_ORIGIN", ""))
-        web_host = _parse_hosts(_env("WEB_HOST", "")) or _parse_hosts(
-            _env("HTTP_HOST", ",".join(d.http_host))
-        )
         web_max_body, ok = _parse_pos_int(_env("WEB_MAX_BODY", str(max_body)), max_body)
         if not ok:
             web_bad.append("WEB_MAX_BODY")
@@ -902,12 +941,17 @@ class Config:
         migrations_dir = _env("MIGRATIONS_DIR", "").strip()
         deployment = _env("DEPLOYMENT", "").strip().lower()
         self_restart_flag, _ok = _parse_bool(_env("SELF_RESTART", ""), False)
+        # The installer keeps SETUP_PORT even after setup. Only the wizard itself needs its
+        # wildcard bind. A reverse proxy supplies the private HTTP bind, never the SMTP binds.
+        explicit_http = _parse_hosts(_env("HTTP_HOST", ""))
+        http_host = explicit_http or (("0.0.0.0",) if direct_tls else d.http_host)
+        mail_defaults = ("0.0.0.0",) if direct_tls or trusted_proxies else d.smtp_host
         return cls(
             deployment=deployment if deployment == "docker" else "",
             self_restart_flag=self_restart_flag,
             database_url=_env("DATABASE_URL", d.database_url),
             migrations_dir=Path(migrations_dir) if migrations_dir else None,
-            http_host=_parse_hosts(_env("HTTP_HOST", ",".join(d.http_host))),
+            http_host=http_host,
             http_port=int(_env("HTTP_PORT", str(d.http_port))),
             tls_cert=Path(cert) if cert else None,
             tls_key=Path(key) if key else None,
@@ -924,8 +968,9 @@ class Config:
             max_header_fields=max_header_fields,
             max_mime_parts=max_parts,
             header_limits_invalid=tuple(header_bad),
-            smtp_host=_parse_hosts(_env("SMTP_HOST", ",".join(d.smtp_host))),
+            smtp_host=_parse_hosts(_env("SMTP_HOST", "")) or mail_defaults,
             smtp_port=int(_env("SMTP_PORT", str(d.smtp_port))),
+            smtp_mx_auth=flag("SMTP_MX_AUTH", d.smtp_mx_auth),
             smarthost=_env("SMARTHOST", "") or None,
             smarthost_user=_env("SMARTHOST_USER", "") or None,
             smarthost_password=_env("SMARTHOST_PASSWORD", "") or None,
@@ -937,7 +982,7 @@ class Config:
             dkim_dir=Path(_env("DKIM_DIR", "")) if _env("DKIM_DIR", "") else d.dkim_dir,
             helo_name=_env("HELO_NAME", "") or None,
             outbound_source_ip=_env("OUTBOUND_SOURCE_IP", "") or None,
-            msa_host=_parse_hosts(_env("MSA_HOST", ",".join(d.msa_host))),
+            msa_host=_parse_hosts(_env("MSA_HOST", "")) or mail_defaults,
             msa_submission_port=int(_env("MSA_SUBMISSION_PORT", str(d.msa_submission_port))),
             msa_smtps_port=int(_env("MSA_SMTPS_PORT", str(d.msa_smtps_port))),
             inbound_auth_enabled=flag("INBOUND_AUTH", True),
@@ -1004,7 +1049,7 @@ class Config:
             capture_mailboxes_ignored=capture_ignored,
             capture_dir=Path(capture_dir) if capture_dir else d.capture_dir,
             web_port=web_port,
-            web_host=web_host,
+            web_host=_parse_hosts(_env("WEB_HOST", "")) or http_host,
             web_origin=web_origin,
             web_origin_invalid=not web_origin_ok,
             web_max_body_bytes=web_max_body,
@@ -1017,6 +1062,7 @@ class Config:
             direct_https_port=direct_https_port,
             direct_http_port=direct_http_port,
             setup_port=setup_port,
+            setup_host=explicit_http or d.setup_host,
             state_dir=Path(state_dir) if state_dir else None,
             web_invalid=tuple(web_bad),
         )

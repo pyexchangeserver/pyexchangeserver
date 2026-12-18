@@ -51,14 +51,12 @@ def test_parse_hosts_empty_string_yields_empty_tuple() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_config_default_hosts_are_single_value_tuples() -> None:
-    """Regression fence: the un-configured default for every *_HOST field
-    keeps behaving as the single value "0.0.0.0" always did."""
+def test_unconfigured_listeners_are_loopback_only() -> None:
     config = Config()
-    assert config.http_host == ("0.0.0.0",)
-    assert config.smtp_host == ("0.0.0.0",)
+    assert config.http_host == config.web_host == ("127.0.0.1",)
+    assert config.smtp_host == config.msa_host == ("127.0.0.1",)
     assert not hasattr(config, "imap_host")  # IMAP was removed
-    assert config.msa_host == ("0.0.0.0",)
+    assert not config.smtp_mx_auth
 
 
 @pytest.mark.parametrize(
@@ -109,9 +107,25 @@ def test_config_from_env_host_whitespace_and_trailing_comma_tolerated(
 def test_config_from_env_unset_falls_back_to_single_host_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("PYEXCHANGE_SMTP_HOST", raising=False)
+    for name in ("SMTP_HOST", "HTTP_HOST", "WEB_HOST", "MSA_HOST", "TRUSTED_PROXIES", "DIRECT_TLS"):
+        monkeypatch.delenv(f"PYEXCHANGE_{name}", raising=False)
     config = Config.from_env()
-    assert config.smtp_host == ("0.0.0.0",)
+    assert config.http_host == config.web_host == ("127.0.0.1",)
+    assert config.smtp_host == config.msa_host == ("127.0.0.1",)
+
+
+@pytest.mark.parametrize("deployment", ["docker", ""])
+def test_installed_listeners_follow_the_wizard_mode(deployment: str) -> None:
+    setup = {"SETUP_PORT": "8445", "DEPLOYMENT": deployment}
+    config = Config.from_env(setup)
+    assert config.setup_host == ("0.0.0.0",)
+    assert config.http_host == ("127.0.0.1",)
+    direct = Config.from_env({**setup, "DIRECT_TLS": "1"})
+    assert direct.http_host == direct.smtp_host == direct.msa_host == ("0.0.0.0",)
+    proxy = Config.from_env({**setup, "TRUSTED_PROXIES": "10.0.0.2", "HTTP_HOST": "10.0.0.1"})
+    assert proxy.http_host == proxy.web_host == ("10.0.0.1",)
+    assert proxy.smtp_host == proxy.msa_host == ("0.0.0.0",)
+    assert proxy.listener_startup_errors() == ()
 
 
 # --------------------------------------------------------------------------- #

@@ -21,7 +21,7 @@ from ..adminops import deployment, dkim, passwords, roles
 from ..adminops.acme import AcmeError, CertStore, needs_renewal, renew_if_due
 from ..adminops.dnscheck import DomainSpec, bind_zone, expected_records
 from ..adminops.helperclient import HelperError
-from ..config import _parse_networks, _parse_port
+from ..config import _parse_networks, _parse_port, parse_bind_address
 from ..store import create_user, session_scope
 from ..store.models import MailDomain, User, WebTotp
 from ..web.core import totp
@@ -332,20 +332,6 @@ async def _run_issue(ctx: SetupContext, names: list[str], email: str | None) -> 
 
 
 DEFAULT_BIND = "127.0.0.1"
-
-
-def parse_bind_address(text: str) -> str | None:
-    """The address the protocol and web listeners bind in own-proxy mode, or ``None``: one IP,
-    loopback, private, link-local or shared (CGNAT) -- never the wildcard and never a public
-    address, because behind the proxy both listeners speak plain HTTP (TLS only once a certificate
-    is configured)."""
-    try:
-        addr = ipaddress.ip_address(text.strip())
-    except ValueError:
-        return None
-    if addr.is_unspecified or addr.is_multicast or addr.is_global:
-        return None
-    return str(addr)
 
 
 def _write_proxy_settings(

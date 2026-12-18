@@ -22,6 +22,24 @@ Settings come from two places, and the **environment wins**.
 So a server whose environment file sets everything behaves exactly as the file says, whatever the panel stored.
 To hand a setting over to the panel, remove its line from the environment file and restart.
 
+## Listener defaults
+
+Running `pyexchange` with no settings binds the development listeners to `127.0.0.1`. The Docker and
+systemd installers enable the first-run wizard. Its HTTPS and ACME listeners use `0.0.0.0` unless
+`PYEXCHANGE_HTTP_HOST` selects specific addresses. After setup, direct TLS also defaults to `0.0.0.0`.
+Both direct TLS and trusted proxy installations accept SMTP on all IPv4 interfaces by default.
+
+For a manual installation, set the bind addresses explicitly. Every non-loopback Exchange or web
+listener requires sign-in rate limiting. Use a TLS certificate and key for a public listener. A proxy
+backend can use plain HTTP on a private address with `PYEXCHANGE_TRUSTED_PROXIES` set to the proxy's
+source address. Restrict access to that backend to the proxy. An older proxy configuration with no
+bind address now uses loopback. For a proxy on a separate host set `PYEXCHANGE_HTTP_HOST` to the
+server's private address.
+
+Use 587 or 465 for authenticated SMTP submission. If an existing device requires submission on
+port 25, set `PYEXCHANGE_SMTP_MX_AUTH=1` and configure TLS. The server offers AUTH on that port only
+after STARTTLS. Receiving mail from other servers still works without authentication.
+
 ## When a change takes effect
 
 The configuration is read once, when the server starts. A change to the environment file needs a restart:
@@ -56,7 +74,7 @@ can also set it.
 |---|---|---|---|
 | `PYEXCHANGE_ADMIN_ALLOW_IPS` | empty | Comma-separated addresses and CIDR ranges that may reach `/admin`; empty means everyone. Others get a plain 404. | hot |
 | `PYEXCHANGE_ARC_TRUSTED_SEALERS` | empty | Comma-separated domains whose ARC seals are believed: a valid chain from one of them that saw a DMARC pass can override a DMARC failure back to the Inbox. Empty: ARC is verified and recorded but never overrides. | no |
-| `PYEXCHANGE_AUTH_LIMIT` | on | Turn the sign-in failure limiter on or off. It covers SMTP AUTH, and ActiveSync, EWS and Autodiscover when `PYEXCHANGE_TRUSTED_PROXIES` is set or direct TLS is used. | yes |
+| `PYEXCHANGE_AUTH_LIMIT` | on | Limit failed sign-ins to SMTP, ActiveSync, EWS, Autodiscover and webmail. Required for non-loopback HTTP listeners. A trusted proxy provides the client IP. Direct TLS and standalone network listeners use the socket peer. | yes |
 | `PYEXCHANGE_AUTH_LIMIT_BLOCKS` | 900, 3600, 21600, 86400 | Block lengths in seconds, comma-separated: the first block uses the first, each further offence the next, the last is the cap. | yes |
 | `PYEXCHANGE_AUTH_LIMIT_THRESHOLD` | 5 | Distinct wrong credentials from one address, within the window, that block the address. | yes |
 | `PYEXCHANGE_AUTH_LIMIT_WINDOW` | 900 | The window, in seconds. | yes |
@@ -80,7 +98,7 @@ can also set it.
 | `PYEXCHANGE_HELO_FORGERY_REJECT` | on | Refuse (`550 5.7.1`, at MAIL FROM) an unauthenticated client that greets with this server"s own name, one of its mail domains or its address. | yes |
 | `PYEXCHANGE_HELO_NAME` | empty | Name the server gives in its SMTP greeting and in outbound EHLO. Set it to the mail host name (`mail.example.org`); the reverse DNS of the sending address should match it. | no |
 | `PYEXCHANGE_HELO_OWN_NAMES` | empty | Comma-separated host names, domains or addresses to treat as this server"s own for that check, besides those derived from the other settings. | no |
-| `PYEXCHANGE_HTTP_HOST` | 0.0.0.0 | Bind address of the listener for ActiveSync, EWS and Autodiscover. Comma-separated; list one IPv4 and one IPv6 address (`0.0.0.0,::`) for both families, because a bare `::` is IPv6 only. | no |
+| `PYEXCHANGE_HTTP_HOST` | 127.0.0.1 | Bind address of the listener for ActiveSync, EWS and Autodiscover. Comma-separated; list one IPv4 and one IPv6 address (`0.0.0.0,::`) for both families, because a bare `::` is IPv6 only. The first-run wizard and direct TLS default to `0.0.0.0`. | no |
 | `PYEXCHANGE_HTTP_MAX_BODY_BYTES` | 67108864 | Largest request body of that listener, in bytes (64 MiB: room for a 32 MiB message in base64 inside an EWS request). | no |
 | `PYEXCHANGE_HTTP_MAX_CONNECTIONS` | 512 | Most open connections in all on the direct-mode listeners (443 and 80). Connections past it are closed as they open. | no |
 | `PYEXCHANGE_HTTP_MAX_CONNECTIONS_PER_ADDRESS` | 64 | Most open connections per client address (IPv6 per /64) on the direct-mode listeners. | no |
@@ -93,7 +111,7 @@ can also set it.
 | `PYEXCHANGE_MAX_HEADER_FIELD_BYTES` | 32768 | Largest single header field, in bytes. | no |
 | `PYEXCHANGE_MAX_MIME_PARTS` | 500 | Most MIME parts in one message. | no |
 | `PYEXCHANGE_MIGRATIONS_DIR` | empty | Directory of the Alembic migrations the server applies when it starts. Unset: the `migrations` directory next to the code. | no |
-| `PYEXCHANGE_MSA_HOST` | 0.0.0.0 | Bind address(es) of the submission listeners, comma-separated. | no |
+| `PYEXCHANGE_MSA_HOST` | 127.0.0.1 | Bind addresses of the submission listeners, comma-separated. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | no |
 | `PYEXCHANGE_MSA_SMTPS_PORT` | 1465 | Port of authenticated submission with implicit TLS (465 in production). Needs a certificate. | no |
 | `PYEXCHANGE_MSA_SUBMISSION_PORT` | 1587 | Port of authenticated submission with STARTTLS (587 in production). Needs a certificate. | no |
 | `PYEXCHANGE_OUTBOUND_SOURCE_IP` | empty | Local address to bind for outbound delivery. Pins the sending address (for reverse DNS and SPF) and forces its family. Unset: the operating system chooses. | no |
@@ -111,7 +129,7 @@ can also set it.
 | `PYEXCHANGE_SMTP_CONNECTIONS_PER_MINUTE` | 30 | Most new connections per client address in a minute. | yes |
 | `PYEXCHANGE_SMTP_DATA_MEMORY_MIB` | 128 | MiB of message data that SMTP connections may hold in memory at once while a message is still arriving (`451 4.3.2` for the message that goes over). Keep it well below the server's memory. | no |
 | `PYEXCHANGE_SMTP_DATA_TIMEOUT` | 900.0 | Seconds one message may take to arrive after DATA; the connection is dropped after it. | no |
-| `PYEXCHANGE_SMTP_HOST` | 0.0.0.0 | Bind address(es) of the inbound SMTP listener (port 25 in production), comma- separated like `PYEXCHANGE_HTTP_HOST`. | no |
+| `PYEXCHANGE_SMTP_HOST` | 127.0.0.1 | Bind address(es) of the inbound SMTP listener (port 25 in production), comma- separated like `PYEXCHANGE_HTTP_HOST`. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | no |
 | `PYEXCHANGE_SMTP_INBOUND_AUTH_CONCURRENCY` | 3 | Most inbound messages at once in their SPF, DKIM and DMARC checks (whose DNS lookups can take seconds each); the others wait, then get `451 4.3.2`. Keeps a sender with dead name servers from using up the workers that sign-ins and syncs share. | no |
 | `PYEXCHANGE_SMTP_LIMITS` | on | Turn the SMTP connection and message limits on or off. | yes |
 | `PYEXCHANGE_SMTP_LIMIT_EXEMPT` | empty | Comma-separated addresses and CIDR ranges that no SMTP limit and no HELO check applies to. Loopback and the server"s own addresses are always exempt. | yes |
@@ -120,6 +138,7 @@ can also set it.
 | `PYEXCHANGE_SMTP_MESSAGES_PER_CONNECTION` | 100 | Most messages in one SMTP session. | yes |
 | `PYEXCHANGE_SMTP_MESSAGES_PER_HOUR` | 200 | Most messages per client address in an hour. | yes |
 | `PYEXCHANGE_SMTP_MIN_FREE_MIB` | 512 | MiB that must stay free on the database's volume for mail to be accepted; below it `MAIL FROM` and the end of DATA are answered `452 4.3.1` and the sender retries. Keep it above a few of the largest messages. | no |
+| `PYEXCHANGE_SMTP_MX_AUTH` | off | Offer SMTP AUTH after STARTTLS on the inbound listener for older devices that can only submit on port 25. Requires a TLS certificate and key. | no |
 | `PYEXCHANGE_SMTP_PORT` | 8025 | Port of the inbound SMTP listener. The default is for development; production uses 25. | no |
 | `PYEXCHANGE_SMTP_RECIPIENTS_PER_MESSAGE` | 100 | Most recipients in one message from an unauthenticated client. | yes |
 | `PYEXCHANGE_SRS_DOMAIN` | empty | Domain under which rewritten return addresses are made. | no |

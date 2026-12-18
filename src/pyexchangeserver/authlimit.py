@@ -1,9 +1,9 @@
-"""Per-source-IP authentication failure limiter (SMTP and, behind a proxy, EAS/EWS).
+"""Per-source-IP authentication failure limiter for SMTP, Exchange and webmail.
 
 Why it exists
 -------------
-Credential-accepting ``AUTH`` is exposed to the internet on ports 25/465/587,
-and every attempt costs an argon2id
+SMTP ``AUTH`` is exposed on ports 465/587 (optionally 25),
+and a bad password costs an argon2id
 verification (``m=65536,t=3,p=4``). Unlimited attempts are both a
 credential-stuffing path and a CPU/memory amplification vector. A stuffing bot
 was observed probing ``AUTH LOGIN`` on port 25.
@@ -89,22 +89,16 @@ at fault, the household's case, the outcome is what it always was: its own succe
 lot. A failure that names no login (credentials that are not UTF-8, a caller that cannot
 fingerprint) belongs to none, and any success from the key clears it.
 
-Scope: SMTP always; EAS / EWS / Autodiscover only behind a trusted proxy
-------------------------------------------------------------------------
-SMTP is wired unconditionally: its TCP peer is the real client.
+Which client is counted
+-----------------------
+SMTP uses its TCP peer. Direct TLS and standalone network listeners for EAS, EWS and
+Autodiscover use the same rule. Behind a reverse proxy, the peer is the proxy itself and
+counting against it would block all clients together. Set ``PYEXCHANGE_TRUSTED_PROXIES``
+to the proxy's source address so :mod:`pyexchangeserver.httpguard` can derive the real
+client from ``X-Real-IP`` or the last ``X-Forwarded-For`` hop. A loopback-only development
+listener without proxy settings leaves HTTP limiting off.
 
-EAS, EWS and POX Autodiscover can sit behind a reverse proxy (nginx), so their TCP peer
-is always the Docker bridge address (172.17.0.1); keying the limiter on it would block
-every web client as soon as any one of them failed. They are therefore limited ONLY when
-``PYEXCHANGE_TRUSTED_PROXIES`` (``Config.trusted_proxies``) names the proxy: then
-:mod:`pyexchangeserver.httpguard` derives the real client from ``X-Real-IP`` (else the
-last ``X-Forwarded-For`` hop), believing those headers solely from a trusted peer, and
-keys THIS limiter on it. **With ``PYEXCHANGE_TRUSTED_PROXIES`` unset (the default) the
-web endpoints are NOT rate-limited at all** -- password guessing against
-``/Microsoft-Server-ActiveSync``, ``/EWS/Exchange.asmx`` and Autodiscover is unlimited
-and every attempt costs an argon2id verification -- and behave exactly as before. Do not
-call this from the web handlers directly, and never key it on an un-derived peer
-address: go through ``HttpAuthGuard``, which applies the same rules as SMTP (check
+Web handlers go through ``HttpAuthGuard``, which applies the same rules as SMTP (check
 before argon2, only a real credential failure counts -- a request with no credentials,
 the normal Basic challenge round-trip, does not -- a success clears its login's failures, a
 cache hit counts as a success, and a blocked client gets the ordinary 401 challenge).

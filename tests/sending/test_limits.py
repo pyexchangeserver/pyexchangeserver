@@ -833,6 +833,7 @@ async def served_main(
         "HELO_NAME": HOSTNAME,
         "SMTP_HOST": HOST,
         "SMTP_PORT": str(port_25),
+        "SMTP_MX_AUTH": "1",  # the scanner submits on 25 in the authenticated size checks
         "MSA_HOST": HOST,
         "MSA_SUBMISSION_PORT": str(port_587),
         "MSA_SMTPS_PORT": str(port_465),

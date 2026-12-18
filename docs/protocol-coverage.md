@@ -114,6 +114,10 @@ header. The DNS records that make a client find the server are in the DNS guide.
 The web UI and the SMTP listeners are not Microsoft protocols and are not part of the Interop suites. They are
 checked by the project's own tests ([testing.md](testing.md)) and described in [architecture.md](architecture.md).
 
+Authenticated submission uses STARTTLS on port 587 or implicit TLS on port 465. Port 25 receives
+mail by default. A device that requires submission on port 25 can use AUTH after STARTTLS if the
+operator enables `PYEXCHANGE_SMTP_MX_AUTH=1` and provides a TLS certificate and key.
+
 Internationalised mail (RFC 6531 and RFC 6532) is supported end to end:
 
 * Port 25, 587 and 465 offer `SMTPUTF8` and `8BITMIME` and accept non-ASCII local parts and domains.

@@ -130,6 +130,7 @@ def server_environment(paths: Paths) -> dict[str, str]:
         "PYEXCHANGE_HTTP_PORT": str(HTTP_PORT),
         "PYEXCHANGE_SMTP_HOST": LOOPBACK,
         "PYEXCHANGE_SMTP_PORT": str(SMTP_PORT),
+        "PYEXCHANGE_SMTP_MX_AUTH": "1",  # the scanner scenario submits on the MX port
         "PYEXCHANGE_MSA_HOST": LOOPBACK,
         "PYEXCHANGE_MSA_SUBMISSION_PORT": str(MSA_PORT),
         "PYEXCHANGE_MSA_SMTPS_PORT": str(SMTPS_PORT),

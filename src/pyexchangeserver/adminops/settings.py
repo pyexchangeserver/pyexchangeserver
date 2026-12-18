@@ -250,6 +250,7 @@ def validate_overlay(overlay: Mapping[str, str]) -> list[str]:
         for name in sorted(invalid_names(config) & set(overlay))
     ]
     errors.extend(config.web_startup_errors())
+    errors.extend(config.listener_startup_errors())
     return errors
 
 
