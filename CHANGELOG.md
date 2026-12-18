@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5]
+
+Security hardening of device sign-in, the mail listeners, automatic replies, capture files and Docker
+backups. Accounts with two-step sign-in need an app password on each device after the upgrade (first item
+below).
+
 ### Security
 
 * **Upgrade action for two-step accounts.** Create [app passwords](docs/operations.md#app-passwords)

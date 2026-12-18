@@ -346,7 +346,7 @@ new Debian or Ubuntu machine. Its public address will differ: update DNS as in
 
 ```
 # 1. install the code and tooling as in install-systemd.md, but stop before the wizard is used
-git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver && git checkout v0.1.4
+git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver && git checkout v0.1.5
 sudo deployment/install-server.sh --no-start
 
 # 2. the two secrets you hold, so the bucket can be read
@@ -410,8 +410,8 @@ backup taken before the upgrade.
 
 ```
 git -C /opt/pyexchangeserver fetch --tags
-sudo pyx-deploy --dry-run v0.1.4       # read-only checks; prints every step
-sudo pyx-deploy v0.1.4
+sudo pyx-deploy --dry-run v0.1.5       # read-only checks; prints every step
+sudo pyx-deploy v0.1.5
 sudo pyx-rollback                      # if you need to go back
 ```
 
@@ -446,7 +446,7 @@ its own transient unit and read the result afterwards:
 
 ```
 sudo systemd-run --unit=pyx-deploy-$(date +%s) --collect --pipe --wait --setenv=HOME=/root \
-    /usr/local/sbin/pyx-deploy v0.1.4
+    /usr/local/sbin/pyx-deploy v0.1.5
 journalctl -u 'pyx-deploy-*' -n 60 --no-pager
 cat /var/lib/pyx-deploy/last_deploy.json       # in-progress | ok | rolled-back | rollback-failed
 tail -3 /var/lib/pyx-deploy/history.log
