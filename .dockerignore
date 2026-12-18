@@ -22,6 +22,7 @@
 **/*.key
 **/*.p12
 **/*.pfx
+**/pyx-state*.tgz
 captures
 **/captures
 # not needed to run the server

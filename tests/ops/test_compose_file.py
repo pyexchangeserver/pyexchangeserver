@@ -5,6 +5,7 @@ real container run are the rest (scripts/docker_rehearsal.sh)."""
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,18 @@ def test_images_of_other_projects_are_pinned_by_digest() -> None:
 
 def test_the_core_service_has_no_secrets_in_the_file() -> None:
     assert "PASSWORD:" not in _service("pyexchange")
+
+
+def test_rspamd_init_rejects_the_old_guides_literal_password_before_hashing() -> None:
+    # Compose turns $$ into $ when it hands the script to /bin/sh in the container.
+    script = _service("rspamd-init").split("- |\n", 1)[1].replace("$$", "$")
+    guard, separator, _ = script.partition("HASH=")
+    assert separator
+    for password, expected in (("", 1), ("$(openssl rand -hex 16)", 1), ("a" * 32, 0)):
+        result = subprocess.run(
+            ["sh", "-ec", guard], env={"PYX_RSPAMD_PASSWORD": password}, capture_output=True
+        )
+        assert result.returncode == expected
 
 
 def test_the_one_volume_has_the_name_the_guide_uses() -> None:
@@ -115,7 +128,6 @@ def test_the_guides_sse_c_key_recipe_makes_a_key_litestream_accepts(tmp_path: Pa
     Litestream (and pyxops) need exactly 32, so a backup set up by the guide never replicated
     anything."""
     import base64
-    import subprocess
 
     recipe = re.search(r"`([^`]*> secrets/ssec\.key)`", GUIDE)
     assert recipe, "the guide gives a command that writes secrets/ssec.key"
@@ -134,3 +146,16 @@ def test_the_guides_on_demand_backup_does_not_go_through_the_small_tmpfs() -> No
     assert "/tmp/" not in commands
     assert "/data/.backup-copy.db" in commands
     assert "rm /data/.backup-copy.db" in commands
+
+
+def test_state_backups_stay_private_and_out_of_the_checkout_and_build_context() -> None:
+    section = GUIDE.split("**A consistent copy on demand**", 1)[1].split("**Continuous", 1)[0]
+    commands = section.split("```", 2)[1]
+    assert 'mktemp -d "$HOME/' in commands
+    assert "umask 077" in commands
+    assert '> "$backup_dir/pyx-state.tgz"' in commands
+    assert '"$backup_dir/pyexchange.db"' in commands
+    assert "src=$backup_dir,dst=/in,readonly" in GUIDE
+    for archive in ("pyx-state.tgz", "pyx-state-2026-01-01.tgz"):
+        subprocess.run(["git", "check-ignore", "-q", archive], cwd=ROOT, check=True)
+    assert "**/pyx-state*.tgz" in (ROOT / ".dockerignore").read_text().splitlines()

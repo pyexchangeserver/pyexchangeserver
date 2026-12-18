@@ -153,6 +153,8 @@ token, and follow the steps: preflight, domain and host names, DNS (publish the 
 * After finish the setup port closes. Webmail and the admin panel are at `https://webmail.<domain>/` and `/admin`;
   Exchange ActiveSync, EWS and Autodiscover are on the same port 443, chosen by host name. Then publish the MX record
   last (the Dashboard's launch checklist says when).
+* In webmail, open **Settings → App passwords** and [create a password for each device](operations.md#app-passwords)
+  before adding your first account to a phone or Mac.
 
 ## 6. The volume
 
@@ -173,21 +175,31 @@ avoids that.
 
 The state is one SQLite database plus a few small files, so a backup is that volume.
 
-**A consistent copy on demand** (no stop needed; SQLite's online backup, then the key files):
+**A consistent copy on demand** uses SQLite's online backup and then saves the key files. Run this from the
+checkout. It prints the private directory under your home directory once both files are ready.
 
 ```
-docker compose exec pyexchange python -I -c "import sqlite3; s=sqlite3.connect('file:/data/pyexchange.db?mode=ro', uri=True); d=sqlite3.connect('/data/.backup-copy.db'); s.backup(d); d.close()"
-docker compose cp pyexchange:/data/.backup-copy.db ./pyexchange-$(date +%F).db
-docker compose exec pyexchange rm /data/.backup-copy.db
-docker run --rm -v pyx-data:/data:ro -v "$PWD":/out alpine tar czf /out/pyx-state-$(date +%F).tgz -C /data dkim state
+(
+  set -e
+  umask 077
+  backup_dir=$(mktemp -d "$HOME/pyx-backup-$(date +%F)-XXXXXXXX")
+  docker compose exec pyexchange python -I -c "import sqlite3; s=sqlite3.connect('file:/data/pyexchange.db?mode=ro', uri=True); d=sqlite3.connect('/data/.backup-copy.db'); s.backup(d); d.close()"
+  docker compose cp pyexchange:/data/.backup-copy.db "$backup_dir/pyexchange.db"
+  docker compose exec pyexchange rm /data/.backup-copy.db
+  chmod 600 "$backup_dir/pyexchange.db"
+  docker run --rm -v pyx-data:/data:ro alpine tar czf - -C /data dkim state > "$backup_dir/pyx-state.tgz"
+  printf 'Backup saved in %s\n' "$backup_dir"
+)
 ```
 
 The copy is made on the volume itself, so the volume needs free space for one more database of the same size for the
 few minutes it exists (`du -h` on `pyexchange.db` tells you how much). The container's `/tmp` is a small in-memory
-filesystem and is no place for it: the database holds all mail. Keep the database copy and the tarball somewhere safe
-and private: the DKIM private keys and the ACME account key are in it. A plain file copy of `pyexchange.db` while the
-server runs is **not** a valid backup (the `-wal` file holds recent writes). Use the lines above, or stop the container
-first.
+filesystem and is no place for it. The database holds all mail and the tarball contains the DKIM, TLS and ACME private
+keys. The commands above create private files without encrypting them. Use a home directory on encrypted storage
+or replace `$HOME` with a directory on an encrypted volume, outside the checkout. Encrypt both files before moving
+them off the host. Move any earlier `pyx-state-*.tgz` and `pyexchange-*.db` backups out of the checkout too.
+A plain file copy of `pyexchange.db` while the server runs can lose recent writes in the `-wal` file. Use the lines
+above, or stop the container first.
 
 **Continuous, encrypted, off-host: Litestream** (the `backup` profile). Prepare these two files next to `compose.yaml`:
 
@@ -230,23 +242,35 @@ services:
 
 Then run `docker compose --profile backup up -d`. Litestream mounts the *same* `pyx-data` volume, because it must read
 the WAL, and keeps its bookkeeping in a hidden directory beside the database, so it adds no second volume. The DKIM keys
-and certificates are not in the database, so also take the `tar` line above after any change to them (the first run, a
-domain added, DKIM rotated).
+and certificates live outside the database. Run the on-demand backup above after any change to them (the first run,
+a domain added, DKIM rotated).
 
-**Restore** into a new volume:
+**Restore** into a new volume. On an existing host, run `docker compose down` and preserve the old volume before
+removing it with `docker volume rm pyx-data`. Set `backup_dir` to the directory printed by the backup. For an older
+dated pair, use the original file names in the two `/in/` paths below.
 
 ```
-docker compose down
-docker volume rm pyx-data
-docker volume create pyx-data
-docker run --rm -v pyx-data:/data -v "$PWD":/in alpine sh -c 'cp /in/pyexchange-DATE.db /data/pyexchange.db && tar xzf /in/pyx-state-DATE.tgz -C /data && chown -R 10001:10001 /data'
-docker compose up -d
-docker compose exec pyexchange pyexchange-admin reset-sync --all
+(
+  set -e
+  backup_dir="$HOME/pyx-backup-DATE-SUFFIX"
+  docker volume create pyx-data
+  docker run --rm -v pyx-data:/data --mount "type=bind,src=$backup_dir,dst=/in,readonly" alpine sh -ec '
+    test ! -e /data/pyexchange.db
+    chmod 700 /data
+    cp /in/pyexchange.db /data/pyexchange.db
+    tar xzf /in/pyx-state.tgz -C /data
+    chown -R 10001:10001 /data'
+  docker compose up -d
+  docker compose exec pyexchange pyexchange-admin reset-sync --all
+)
 ```
 
 Or run `litestream restore` from the bucket into `/data/pyexchange.db`, with the same `chown`. The last command matters: a backup carries each mailbox's old sync epoch, the server does not notice a restore, and
 without `reset-sync --all` devices would silently miss changes. Test a restore on a
 scratch volume name before you need one.
+
+Restoring a database can also restore revoked credentials. Review changes since the backup before
+reopening access. Resetting an affected account's password revokes its [app passwords](operations.md#app-passwords).
 
 A restore in direct TLS mode that brought no certificate (the database alone, or a move from an install behind a
 proxy) needs one before the server can answer on 443. Once DNS points at the new machine, order it before
@@ -305,16 +329,27 @@ is up. Keep the previous image (`docker image ls`) until you are sure.
 
 ### rspamd (spam filtering): `docker compose --profile rspamd up -d`
 
-This starts rspamd, Redis and a private resolver (unbound) on the compose network; none is published. Put a controller
-password in `.env` first (`PYX_RSPAMD_PASSWORD=$(openssl rand -hex 16)`), and tell the server where rspamd is, in
-`pyexchange.env` next to `compose.yaml` (a file Compose reads if it exists):
+This starts rspamd, Redis and a private resolver (unbound) on the compose network. Run the following **in your shell**
+next to `compose.yaml` to generate one controller password and give it to both rspamd and the server.
+Compose reads `$(openssl rand -hex 16)` in an environment file as a literal, predictable password. If you used
+that text, remove the old rspamd settings from `.env` and `pyexchange.env` before running these commands.
 
 ```
-PYEXCHANGE_RSPAMD_URL=http://rspamd:11333
-PYEXCHANGE_RSPAMD_PASSWORD=<the same password>
+(
+  set -e
+  umask 077
+  touch .env pyexchange.env
+  chmod 600 .env pyexchange.env
+  rspamd_password=$(openssl rand -hex 16)
+  printf '\nPYX_RSPAMD_PASSWORD=%s\n' "$rspamd_password" >> .env
+  printf '\nPYEXCHANGE_RSPAMD_URL=http://rspamd:11333\nPYEXCHANGE_RSPAMD_PASSWORD=%s\n' "$rspamd_password" >> pyexchange.env
+)
 ```
 
-Then run `docker compose --profile rspamd up -d`. **The one-volume design does not hold for this component.** It needs
+Then run `docker compose --profile rspamd up -d`. Add `--force-recreate` when rotating an existing password so
+the running controller picks up the new configuration.
+
+**The one-volume design does not hold for this component.** It needs
 three more volumes: `pyx-rspamd-conf` (generated configuration), `pyx-rspamd-data` (statistics) and `pyx-redis-data`
 (Bayes and greylist state). All three are disposable: losing them loses what rspamd has learned and the greylist
 memory, never mail. The subnet `172.31.53.0/24` is used for the resolver's fixed address; change it in `compose.yaml`

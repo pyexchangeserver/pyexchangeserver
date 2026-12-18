@@ -64,10 +64,8 @@ services:
         required: false
 
   # ---- optional: rspamd (spam filtering) -------------------------------------------------------------
-  # Put PYX_RSPAMD_PASSWORD in .env, then add to pyexchange.env:
-  #   PYEXCHANGE_RSPAMD_URL=http://rspamd:11333
-  #   PYEXCHANGE_RSPAMD_PASSWORD=<the same password>
-  # and run `docker compose --profile rspamd up -d` (docs/install-docker.md, section 10).
+  # Generate the controller password in a shell and put its value in .env and pyexchange.env
+  # (docs/install-docker.md, section 10). Compose reads shell commands in .env as literal text.
   rspamd-init:
     image: rspamd/rspamd:4.2.0@sha256:063ba7817e2ffba07a8b7ec8224dcdcecf74aefad551f5cae6196dbf3e58603f
     profiles: [rspamd]
@@ -84,7 +82,12 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        [ -n "$$PYX_RSPAMD_PASSWORD" ] || { echo "set PYX_RSPAMD_PASSWORD (openssl rand -hex 16) in .env" >&2; exit 1; }
+        case "$$PYX_RSPAMD_PASSWORD" in
+          ''|'$$(openssl rand -hex 16)')
+            echo "Generate a fresh Rspamd password as shown in docs/install-docker.md, section 10." >&2
+            exit 1
+            ;;
+        esac
         HASH="$$(rspamadm pw -p "$$PYX_RSPAMD_PASSWORD")"
         cp /src/* /out/
         printf 'count = 1;\npassword = "%s";\nenable_password = "%s";\nallow_file_and_shm_inputs = false;\n' "$$HASH" "$$HASH" > /out/worker-controller.inc

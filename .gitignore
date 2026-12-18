@@ -28,6 +28,7 @@ htmlcov/
 *.key
 *.p12
 *.pfx
+pyx-state*.tgz
 captures/
 # scripts/full_suite.sh results (logs, junit, coverage)
 .full-suite/
