@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+* **Upgrade action for two-step accounts.** Create [app passwords](docs/operations.md#app-passwords)
+  in webmail for existing ActiveSync, EWS, Autodiscover and SMTP clients after upgrading.
+  Password changes and two-step resets revoke all app passwords.
+* The inbound SMTP listener keeps AUTH off by default. Move clients to 587 or 465.
+  A bare development server binds to loopback. Check custom listener and proxy settings before upgrading.
+* External Out-of-Office replies require an aligned SPF or DKIM pass for the From domain.
+* The standalone capture tool filters credentials and writes private transcripts. Mail content may remain.
+* Docker backup instructions keep private keys outside the checkout. Regenerate the optional Rspamd
+  password if you copied the old shell expression into `.env` (see [the guide](docs/install-docker.md)).
+
 ## [0.1.4]
 
 Follow-ups from a third review, of 0.1.3; every fix has a regression test that failed on 0.1.3.

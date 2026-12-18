@@ -50,6 +50,7 @@ from ..store import (
     UserAddress,
     WebPending,
     WebSession,
+    app_passwords,
     create_user,
     session_scope,
 )
@@ -434,7 +435,7 @@ def reset_password(session: Session, user: User, new_hash: str, *, actor: Actor 
     transaction), end the account's web sessions, tell the user in their Inbox who did it.
     Returns the number of web sessions ended. The password itself is never recorded."""
     _not_self(user, actor, "reset the password of")
-    user.password_hash = new_hash
+    app_passwords.replace_password(session, user, new_hash)
     session.flush()
     ended = end_web_sessions(session, user.id)
     audit.record(

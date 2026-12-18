@@ -372,9 +372,10 @@ def access_sections(
                 ),
             ),
             p(".admin-note")[
-                "What happens: they are signed out of webmail at once and get a message in their "
-                "Inbox saying you reset it. Their phone and Mac will need the new password too. "
-                "Give it to them yourself; it is not shown again and is not kept anywhere."
+                "They are signed out of webmail at once and get a message in their Inbox "
+                "saying you reset their password. This revokes all app passwords. "
+                "With two-step sign-in on, they must create new app passwords in Settings. "
+                "Give them the new account password yourself. It is shown only once."
             ],
             div(".admin-actions")[
                 submit("Set this password", primary=True),
@@ -402,10 +403,7 @@ def access_sections(
             form(".admin-card.admin-form", method="post", action=user_path(row.id, "/enable"))[
                 h2["Enable the account"],
                 csrf(csrf_token),
-                p[
-                    "They can sign in again with their current password. Their phone and Mac "
-                    "start working again by themselves."
-                ],
+                p["They can sign in to webmail again with their current password."],
                 submit("Enable the account", primary=True),
             ]
         )

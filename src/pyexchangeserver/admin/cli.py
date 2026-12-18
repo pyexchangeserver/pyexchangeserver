@@ -98,6 +98,7 @@ from ..store import (
     UserAddress,
     WebPending,
     WebSession,
+    app_passwords,
     audit_folder_sets,
     blobstore,
     create_db_engine,
@@ -220,14 +221,15 @@ def cmd_add_user(config: Config, args: argparse.Namespace) -> int:
 
 
 def cmd_set_password(config: Config, args: argparse.Namespace) -> int:
-    factory, _engine = _factory(config)
+    factory, engine = _factory(config)
+    ensure_schema_for(engine, config.migrations_dir)
     password = _read_password(args.password, from_stdin=args.password_stdin)
     with session_scope(factory) as session:
         user = session.scalar(select(User).where(User.primary_address == args.address))
         if user is None:
             print(f"no such user: {args.address}", file=sys.stderr)
             return 1
-        user.password_hash = hash_password(password)
+        app_passwords.replace_password(session, user, hash_password(password))
         audit.record(session, action="user-password-reset", target=user.primary_address)
         print(f"password updated for {user.primary_address}")
     return 0
@@ -1255,6 +1257,8 @@ def cmd_web_totp_reset(config: Config, args: argparse.Namespace) -> int:
         was_on, ended = access.reset_two_step(session, user)
         state = "turned off" if was_on else "was not on"
         print(f"two-step sign-in {state} for {user.primary_address}; ended {ended} web session(s)")
+        if was_on:
+            print("  app passwords revoked. Devices use the account password until re-enrollment.")
         if user.is_admin:
             print(
                 "  it is an admin: to set two-step up again it needs a code from admin-enrol-code"
@@ -1692,7 +1696,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_webtotp = sub.add_parser(
         "web-totp-reset",
-        help="turn a user's web two-step sign-in off and sign them out of the web UI",
+        help="turn two-step off, revoke app passwords and sign the user out of the web UI",
     )
     p_webtotp.add_argument("address", help="the user's primary address or an alias")
     p_webtotp.set_defaults(func=cmd_web_totp_reset)

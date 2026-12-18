@@ -11,11 +11,8 @@ from markupsafe import Markup
 from ...core import totp
 from ...core.security import CSRF_FIELD
 from ...core.twostep import TwoStepStatus
+from .app_password_views import APP_PASSWORDS_PATH, TWO_STEP_NOTE
 
-SCOPE_NOTE = (
-    "Two-step sign-in protects signing in on the web only. Your iPhone and your Mac "
-    "keep signing in with your password."
-)
 WRONG_CODE_MESSAGE = "That code is not right. Check the code in your app and try again."
 ENROL_CODE_NOTE = (
     "This is an admin account, so setting up two-step sign-in needs a one-time code. An "
@@ -84,7 +81,7 @@ def setup_content(
     svg = totp.qr_svg(totp.provisioning_uri(secret, account, issuer))
     return div(".settings")[
         h1["Two-step sign-in"],
-        p(".settings-note")[SCOPE_NOTE],
+        p(".settings-note")[TWO_STEP_NOTE],
         p(".form-error", role="alert")["Two-step sign-in is required. Set it up to continue."]
         if required
         else None,
@@ -124,8 +121,9 @@ def recovery_codes_content(codes: Sequence[str]) -> Element:
             " Keep them somewhere safe.",
         ],
         ol(".recovery-codes")[[li[code] for code in codes]],
-        p(".settings-note")[SCOPE_NOTE],
-        a(".button.button-primary", href="/settings")["Done"],
+        p(".settings-note")[TWO_STEP_NOTE],
+        a(".button.button-primary", href=APP_PASSWORDS_PATH)["Create an app password"],
+        a(".button", href="/settings")["Done"],
     ]
 
 
@@ -139,7 +137,8 @@ def enabled_content(
     """Two-step is on: how many recovery codes are left, and the form that turns it off."""
     return div(".settings")[
         h1["Two-step sign-in"],
-        p(".settings-note")[SCOPE_NOTE],
+        p(".settings-note")[TWO_STEP_NOTE],
+        a(".button", href=APP_PASSWORDS_PATH)["App passwords"],
         p[
             "Two-step sign-in is on"
             + (f" since {_when(status.enabled_at)}" if status.enabled_at else "")
@@ -149,7 +148,10 @@ def enabled_content(
         if required
         else form(".two-step-form", method="post", action="/settings/two-step/disable")[
             h2["Turn off two-step sign-in"],
-            p(".settings-note")["Enter your password and a current code."],
+            p(".settings-note")[
+                "Turning this off revokes all app passwords. Switch your mail apps back to "
+                "your account password. To confirm, enter your password and a current code."
+            ],
             input(type="hidden", name=CSRF_FIELD, value=csrf_token),
             p(".form-error", role="alert")[error] if error else None,
             div(".field")[

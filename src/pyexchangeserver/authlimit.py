@@ -52,7 +52,7 @@ same password for a different user, is a new credential; credential stuffing is
 not helped by the dedupe).
 
 Mechanism: per tracked key, a bounded set (``MAX_FINGERPRINTS``, 32) of failed
-credential fingerprints, ``HMAC-SHA256(per-process random key, user NUL
+credential fingerprints, ``HMAC-SHA256(per-process random key, surface NUL user NUL
 password)`` truncated to 16 bytes. Only that fingerprint is kept, in memory only
 -- never the password, never the raw hash, never logged -- and the random key
 means it is meaningless outside this process. The username is folded with
@@ -285,20 +285,23 @@ class AuthRateLimiter:
         except Exception:
             return str(ip)
 
-    def credential(self, username: str, password: str) -> Credential | None:
+    def credential(self, username: str, password: str, *, web: bool = False) -> Credential | None:
         """The keyed fingerprint of one attempt (``None`` when the limiter is off).
 
         Compute it once per attempt and pass it to :meth:`is_known_bad`,
         :meth:`record_failure` and :meth:`record_success`. The username is
         canonicalised (case, ``domain\\local`` form) so spellings of one mailbox
-        are one credential.
+        are one credential. A two-step user's mailbox password is valid only on the web
+        and app passwords only on devices. Remember failures separately while sharing the
+        source address budget and username tag across both.
         """
         if not self.enabled:
             return None
         user = canonical_username(username).encode("utf-8", "surrogatepass")
         secret = password.encode("utf-8", "surrogatepass")
         user_tag = hmac.digest(self._fp_key, b"user\0" + user, "sha256")[:FINGERPRINT_BYTES]
-        fingerprint = hmac.digest(self._fp_key, b"cred\0" + user + b"\0" + secret, "sha256")
+        surface = b"web\0" if web else b"device\0"
+        fingerprint = hmac.digest(self._fp_key, surface + user + b"\0" + secret, "sha256")
         return Credential(fingerprint[:FINGERPRINT_BYTES], user_tag)
 
     def is_known_bad(self, ip: str | None, credential: Credential | None) -> bool:

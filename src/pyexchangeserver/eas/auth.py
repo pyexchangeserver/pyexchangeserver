@@ -27,7 +27,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..security import dummy_hash, verify_password
-from ..store import User, session_scope
+from ..store import User, app_passwords, session_scope
+from ..store.models import WebTotp
 
 #: Password checks at once; the web's own bound is web.core.auth.MAX_CONCURRENT_VERIFICATIONS.
 MAX_CONCURRENT_VERIFICATIONS = 2
@@ -201,7 +202,22 @@ def authenticate(
     *,
     now: float | None = None,
 ) -> User:
-    """Authenticate credentials against the store, using the cache.
+    """Authenticate a device request. See :func:`authenticate_login` for the shared check."""
+    user, _ = authenticate_login(session, credentials, cache, now=now)
+    return user
+
+
+def authenticate_login(
+    session: Session,
+    credentials: tuple[str, str] | None,
+    cache: AuthCache,
+    *,
+    now: float | None = None,
+) -> tuple[User, str | None]:
+    """Return the user and, for an app password, its opaque id for SMTP rechecks.
+
+    Two-step accounts must present an app password. Read the enrollment alongside the user
+    before consulting the mailbox password cache, even when no devices have been issued yet.
 
     Raises :class:`AuthError` on any failure. The username may be the primary
     SMTP address (any case) or the down-level ``domain\\localpart`` form; both
@@ -238,10 +254,21 @@ def authenticate(
     username = canonical_username(username)
     now = time.monotonic() if now is None else now
 
-    user = session.scalar(select(User).where(func.lower(User.primary_address) == username))
-    if user is None or not user.is_active:
+    row = session.execute(
+        select(User, WebTotp.user_id)
+        .outerjoin(WebTotp, WebTotp.user_id == User.id)
+        .where(func.lower(User.primary_address) == username)
+    ).one_or_none()
+    if row is None or not row[0].is_active:
         _check_against_dummy_hash(session, password)
         raise AuthError("unknown or inactive user")
+    user, two_step = row
+    if two_step is not None:
+        password_id = app_passwords.matching_id(session, user, password)
+        if password_id is None:
+            _check_against_dummy_hash(session, password)
+            raise AuthError("bad password")
+        return user, password_id
 
     # The stored hash is read once, here, and used for the cache and for the check alike: an entry
     # counts only for the hash it was made against, and must be made against the hash the password
@@ -249,20 +276,20 @@ def authenticate(
     # that nothing below touches the database.
     password_hash = user.password_hash
     if cache.check(username, password, password_hash=password_hash, now=now):
-        return user
+        return user, None
     # A commit, not a rollback: the session factories do not expire on commit, so ``user`` stays
     # loaded.
     session.commit()
     with _VERIFICATIONS:
         # The same credentials may have been checked while this caller waited for its turn.
         if cache.check(username, password, password_hash=password_hash, now=now):
-            return user
+            return user, None
         # A stored hash that cannot be used (empty, not argon2) is refused as a bad password too,
         # after the same check against the dummy hash: ``verify_password`` sees to both.
         if not verify_password(password_hash, password):
             raise AuthError("bad password")
         cache.store(username, password, password_hash=password_hash, now=now)
-    return user
+    return user, None
 
 
 def check_credentials(

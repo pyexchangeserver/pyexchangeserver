@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..authlimit import AuthRateLimiter
 from ..content.headerguard import HeaderLimits, MessageLimitError, limit_reply
 from ..content.reading import MessageReading
-from ..eas.auth import AuthCache, AuthError, authenticate
+from ..eas.auth import AuthCache, AuthError, authenticate_login
 from ..pendingsend import compose_after_commit, compose_pending_sends_steps
 from ..sendidentity import (
     CallerIdentity,
@@ -47,6 +47,7 @@ from ..sendidentity import (
 )
 from ..slotsteps import Steps, need_slot, run_blocking
 from ..store import Mailbox, User, session_scope, user_by_address
+from ..store.models import AppPassword, WebTotp
 from . import submission
 from .sendkey import AlreadySentError, fingerprint_of
 from .submission import (
@@ -345,12 +346,14 @@ class SmtpAuthenticator:
             return AuthResult(success=False, handled=False)
         with session_scope(self._factory) as db:
             try:
-                user = authenticate(db, (login, password), self._cache)
+                user, password_id = authenticate_login(db, (login, password), self._cache)
             except AuthError as exc:
                 log.warning("%r SMTP AUTH %s failed for user %r: %s", peer, mechanism, login, exc)
                 self._limiter.record_failure(ip, credential)
                 return AuthResult(success=False, handled=False)
-            identity = SubmitterIdentity(user.primary_address, _password_stamp(user.password_hash))
+            identity = SubmitterIdentity(
+                user.primary_address, _password_stamp(user.password_hash), password_id
+            )
         self._limiter.record_success(ip, credential)
         log.info("%r SMTP AUTH %s succeeded for %s", peer, mechanism, identity)
         return AuthResult(success=True, auth_data=identity)
@@ -368,26 +371,35 @@ class SubmitterIdentity(str):
 
     An ordinary ``str`` to everything that takes an identity. A connection authenticates once and
     may stay open for minutes, so every message looks again (:func:`submitter_allowed`): a
-    disabled account, or a password changed since the connection signed in (the thief's open
-    connection after a reset), submits no more. An identity without a stamp (a plain ``str``) is
+    disabled account, a revoked device or a superseded password submits no more.
+    An identity without a stamp (a plain ``str``) is
     judged on the account being active alone.
     """
 
     pw_stamp: str | None
+    app_password_id: str | None
 
-    def __new__(cls, address: str, pw_stamp: str | None = None) -> SubmitterIdentity:
+    def __new__(
+        cls, address: str, pw_stamp: str | None = None, app_password_id: str | None = None
+    ) -> SubmitterIdentity:
         self = super().__new__(cls, address)
         self.pw_stamp = pw_stamp
+        self.app_password_id = app_password_id
         return self
 
 
-def submitter_allowed(user: User | None, identity: str) -> bool:
-    """Whether the connection that authenticated as ``identity`` may still submit as ``user``:
-    the account exists and is active, and its password is still the one the connection used."""
+def submitter_allowed(session: Session, user: User | None, identity: str) -> bool:
+    """Recheck the account and the credential used at AUTH before accepting each message."""
     if user is None or not user.is_active:
         return False
-    stamp = getattr(identity, "pw_stamp", None)
-    return stamp is None or hmac.compare_digest(stamp, _password_stamp(user.password_hash))
+    if not isinstance(identity, SubmitterIdentity) or identity.pw_stamp is None:
+        return True
+    if not hmac.compare_digest(identity.pw_stamp, _password_stamp(user.password_hash)):
+        return False
+    if identity.app_password_id is None:
+        return session.get(WebTotp, user.id) is None
+    device = session.get(AppPassword, identity.app_password_id)
+    return device is not None and device.user_id == user.id
 
 
 def authenticated_identity(session: SmtpSession) -> str | None:
@@ -401,13 +413,13 @@ def authenticated_identity(session: SmtpSession) -> str | None:
 def sender_authorized(factory: sessionmaker[Session], identity: str, mail_from: str) -> bool:
     """True iff ``mail_from`` resolves (primary or alias) to the user ``identity``.
 
-    Two look-ups and no write, so ``factory`` may make read-only sessions (see
+    No write, so ``factory`` may make read-only sessions (see
     :class:`SmtpAuthenticator`)."""
     with session_scope(factory) as db:
         auth_user = user_by_address(db, identity)
         from_user = user_by_address(db, mail_from)
         return (
-            submitter_allowed(auth_user, identity)
+            submitter_allowed(db, auth_user, identity)
             and auth_user is not None
             and from_user is not None
             and from_user.id == auth_user.id
@@ -419,7 +431,7 @@ def _submitter(db: Session, identity: str) -> tuple[User, Mailbox]:
     user = user_by_address(db, identity)
     if user is None or user.mailbox is None:
         raise LookupError(f"authenticated user {identity!r} has no mailbox")
-    if not submitter_allowed(user, identity):
+    if not submitter_allowed(db, user, identity):
         # Disabled, or the password changed since this connection signed in.
         raise LookupError(f"authenticated user {str(identity)!r} may no longer submit")
     return user, user.mailbox

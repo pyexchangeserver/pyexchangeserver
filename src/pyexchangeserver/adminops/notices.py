@@ -233,8 +233,10 @@ def password_reset(session: Session, user: User, *, actor_address: str, ip: str 
         body=(
             f"The password of {clean(user.primary_address)} was reset by "
             f"{clean(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
-            "You were signed out of webmail. Your phone, Mac and any other mail program will "
-            "need the new password too. The administrator will give it to you.\n\n"
+            "You were signed out of webmail and all app passwords were revoked. Ask the "
+            "administrator for your new password. If you use two-step sign-in, open Settings "
+            "in webmail and create a new app password for each device. Otherwise, update "
+            "your devices with the new account password.\n\n"
             "If you did not expect this, tell another administrator.\n"
         ),
     )

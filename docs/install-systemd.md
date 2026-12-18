@@ -91,6 +91,8 @@ The steps, each saved so that you can resume:
 
 Finish ends setup mode. The process exits and `Restart=always` brings it back in normal mode, and the last page moves
 to `https://webmail.<domain>/admin`. Publish the MX record last, when the Dashboard's launch checklist says to.
+Before connecting your phone or Mac, open webmail and [create a password for each device](operations.md#app-passwords)
+under **Settings → App passwords**.
 
 Setup mode runs only when `PYEXCHANGE_SETUP_PORT` is set, setup is not complete, and the database has no users (or
 carries the in-progress marker that setup mode itself writes). A database that has users can never enter setup. The

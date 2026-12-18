@@ -7,8 +7,7 @@ shared limiter and the one-at-a-time turns apply), the new one by the password p
 * keeps THIS session (its ``pw_fp`` moves to the new hash) and ends the account's every other web
   session and pending sign-in;
 * ends this session's admin elevation, if it had one: a password change ends the elevation;
-* leaves the phone and the Mac to find out at their next request (the verified-credential caches
-  hold an entry only for the stored hash it was made against).
+* revokes all app passwords, so phones and mail apps need fresh credentials.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from ....accesslog import access_record
 from ....adminops import passwords
 from ....httpguard import SignInBlockedError, SignInRefusedError
 from ....security import hash_password
+from ....store import app_passwords
 from ....store.models import User, WebPending, WebSession
 from ...core.auth import MAX_PASSWORD, SignIn, SignInBusyError
 from ...core.dbwork import DbWork
@@ -60,7 +60,7 @@ def change_password(
     row = session.get(WebSession, id_hash)
     if row is None or row.user_id != user_id:
         return False
-    user.password_hash = new_hash
+    app_passwords.replace_password(session, user, new_hash)
     session.flush()
     session.execute(
         delete(WebSession).where(WebSession.user_id == user_id, WebSession.id_hash != id_hash)

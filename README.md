@@ -40,6 +40,11 @@ client's real address, and rootless Docker hides it unless its port driver is se
 alternative: [docs/install-systemd.md](docs/install-systemd.md). Then publish the DNS records the wizard lists
 ([docs/dns-and-deliverability.md](docs/dns-and-deliverability.md)), MX last.
 
+**Connecting a device after setup or an upgrade.** If you use two-step sign-in, open webmail and
+go to **Settings → App passwords**. Generate one password for each iPhone, Mac or SMTP client.
+Use it with your existing address in the device's account settings. Your regular password still
+signs you in to webmail. See [device sign-in and revocation](docs/operations.md#app-passwords).
+
 ## Documentation
 
 | | |

@@ -21,7 +21,14 @@ from pyexchangeserver.authlimit import AuthRateLimiter, Credential
 from pyexchangeserver.eas.query import EasQuery, build_base64_query
 from pyexchangeserver.eas.transport import EAS_PATH, build_eas_app
 from pyexchangeserver.httpguard import HttpAuthGuard, parse_trusted_proxies
-from pyexchangeserver.store import WebPending, WebSession, WebTotp, session_scope
+from pyexchangeserver.store import (
+    User,
+    WebPending,
+    WebSession,
+    WebTotp,
+    app_passwords,
+    session_scope,
+)
 from pyexchangeserver.web.core import totp
 from pyexchangeserver.web.core.auth import ENDED_NOTICE, TIMED_OUT_NOTICE
 from pyexchangeserver.web.core.components.signin import CODE_FAILURE_MESSAGE
@@ -423,6 +430,11 @@ async def test_wrong_codes_never_block_the_address_for_eas(
     limited: tuple[WebHarness, TestClient, AuthRateLimiter, TotpSetup],
 ) -> None:
     harness, eas, limiter, _setup = limited
+    user_id = _totp(harness).user_id
+    with session_scope(harness.factory) as session:
+        user = session.get(User, user_id)
+        assert user is not None
+        phone_password = app_passwords.issue(session, user, "Phone")
     headers = {"X-Real-IP": CLIENT_A}
     for _ in range(2):  # ten wrong codes in all, from one address, passwords right each time
         browser = harness.browser()
@@ -431,7 +443,8 @@ async def test_wrong_codes_never_block_the_address_for_eas(
             await submit_code(browser, WRONG, headers=headers)
     assert _totp(harness).locked_until is not None  # the USER is locked ...
     assert limiter.blocked_for(CLIENT_A) == 0  # ... the ADDRESS is not
-    assert await _eas_status(eas, PASSWORD) != 401  # the phone still signs in
+    assert await _eas_status(eas, PASSWORD) == 401
+    assert await _eas_status(eas, phone_password) != 401  # the phone still signs in
 
 
 async def test_the_password_step_does_not_reset_the_ip_budget_and_the_code_step_does(
@@ -573,7 +586,8 @@ async def test_the_setup_page_shows_a_qr_code_and_the_secret_and_no_style(
     secret = await _setup_secret(text)
     assert "<svg" in text and 'role="img"' in text
     assert totp.group_secret(secret) in text  # the secret as text
-    assert "web only" in text and "iPhone" in text and "Mac" in text  # what it does not cover
+    assert "app password" in text and "iPhone" in text and "Mac" in text
+    assert "Exchange" in text and "SMTP" in text
     assert_clean_markup(text)
     assert "style=" not in text and "<style" not in text.lower()
     assert 'autocomplete="one-time-code"' in text
@@ -594,6 +608,7 @@ async def test_setup_confirms_with_a_code_and_shows_ten_recovery_codes_once(
     assert done.status == 200 and len(codes) == 10 and len(set(codes)) == 10
     assert_clean_markup(text)
     assert "only now" in text
+    assert 'href="/settings/app-passwords"' in text
     row = _totp(harness)
     assert row.secret == secret
     assert all(code not in row.recovery_hashes for code in codes)  # only hashes are kept
@@ -757,7 +772,6 @@ async def test_a_pending_sign_in_does_not_survive_a_password_change(make_web: We
     """The password step used the OLD password; the admin then changes it (``set-password``, the
     documented way to end web sessions). The code step must not make a session from it."""
     from pyexchangeserver import security
-    from pyexchangeserver.store import User
 
     harness, user, setup = await _world(make_web)
     browser = await _to_code_page(harness)

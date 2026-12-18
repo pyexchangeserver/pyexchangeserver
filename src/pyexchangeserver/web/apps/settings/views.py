@@ -8,6 +8,7 @@ from htpy import Element, a, button, div, form, h1, h2, input, li, p, span, ul
 
 from ...core.security import CSRF_FIELD
 from ...core.twostep import TwoStepStatus
+from .app_password_views import APP_PASSWORDS_PATH, TWO_STEP_NOTE
 from .forwarding_views import forwarding_section
 from .model import Browser
 
@@ -65,13 +66,9 @@ def browsers_section(browsers: Sequence[Browser], csrf_token: str) -> Element:
 def two_step_section(status: TwoStepStatus) -> Element:
     return div(".settings-section")[
         h2["Two-step sign-in"],
-        p(".settings-note")[
-            "A code from an authenticator app, asked for after your password when you sign in "
-            "on the web. It is "
-            + ("on." if status.enabled else "off.")
-            + " Your iPhone and Mac keep signing in with your password."
-        ],
+        p(".settings-note")["It is on. " if status.enabled else "It is off. ", TWO_STEP_NOTE],
         a(".button", href="/settings/two-step")["Manage" if status.enabled else "Set up"],
+        a(".button", href=APP_PASSWORDS_PATH)["App passwords"] if status.enabled else None,
     ]
 
 
@@ -79,8 +76,7 @@ def password_section() -> Element:
     return div(".settings-section")[
         h2["Password"],
         p(".settings-note")[
-            "The password you sign in with here, and in your phone and mail apps. "
-            "Changing it signs the other browsers out."
+            "Changing your webmail password signs out other browsers and revokes all app passwords."
         ],
         a(".button", href="/settings/password")["Change password"],
     ]

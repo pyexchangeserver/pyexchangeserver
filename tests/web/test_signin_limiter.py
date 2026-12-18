@@ -24,7 +24,7 @@ from pyexchangeserver.authlimit import AuthRateLimiter
 from pyexchangeserver.eas.query import EasQuery, build_base64_query
 from pyexchangeserver.eas.transport import EAS_PATH, build_eas_app
 from pyexchangeserver.httpguard import HttpAuthGuard, parse_trusted_proxies
-from pyexchangeserver.store import WebSession
+from pyexchangeserver.store import User, WebSession, WebTotp, app_passwords, session_scope
 
 from .harness import PASSWORD, WebFactory, WebHarness, sign_in, table_rows
 
@@ -200,9 +200,28 @@ async def test_a_good_sign_in_makes_the_users_old_bad_password_checkable_again(
 ) -> None:
     harness, _eas = world
     await _web(harness, "old-password")
-    assert limiter.is_known_bad(CLIENT_A, limiter.credential(ADDRESS, "old-password"))
+    credential = limiter.credential(ADDRESS, "old-password", web=True)
+    assert limiter.is_known_bad(CLIENT_A, credential)
     await _web(harness, PASSWORD)  # success forgets the user's remembered failures
-    assert not limiter.is_known_bad(CLIENT_A, limiter.credential(ADDRESS, "old-password"))
+    assert not limiter.is_known_bad(CLIENT_A, credential)
+
+
+async def test_an_enrolled_users_web_and_device_credentials_can_fail_on_the_other_surface(
+    world: tuple[WebHarness, TestClient],
+) -> None:
+    harness, eas = world
+    with session_scope(harness.factory) as session:
+        user = session.query(User).filter_by(primary_address=ADDRESS).one()
+        session.add(WebTotp(user_id=user.id, secret="JBSWY3DPEHPK3PXP"))
+        session.flush()
+        phone = app_passwords.issue(session, user, "Phone")
+    # An old device retrying the mailbox password must leave the user able to sign in
+    # from the same network to get its replacement.
+    assert await _eas(eas, PASSWORD) == 401
+    response = await _web(harness, PASSWORD)
+    assert response.status == 303 and response.headers["Location"] == "/signin/code"
+    assert (await _web(harness, phone)).status == 401
+    assert await _eas(eas, phone) not in (401, 500)
 
 
 async def test_without_trusted_proxies_the_guard_is_inert_and_the_form_still_works(

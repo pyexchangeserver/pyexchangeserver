@@ -113,9 +113,9 @@ def access_content(
                     "that their web sign-ins end."
                 ],
                 p[
-                    "They are signed out of webmail, and then sign in with the password alone. "
-                    "They can set two-step up again in Settings, and must if this server "
-                    "requires it. Phones and Macs are not affected."
+                    "This signs them out of webmail and revokes all app passwords. They can "
+                    "sign in with their account password and set up two-step again in Settings. "
+                    "If this server requires two-step, they must set it up again."
                 ],
                 submit("Turn two-step off", danger=True),
             ],

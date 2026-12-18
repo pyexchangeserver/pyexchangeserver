@@ -312,7 +312,7 @@ class HttpAuthGuard:
             return
         if limiter.blocked_for(ip) > 0:
             raise SignInBlockedError("rate limited")
-        credential = limiter.credential(username, password)
+        credential = limiter.credential(username, password, web=True)
         if limiter.is_known_bad(ip, credential):
             raise SignInRefusedError("repeated bad credential")
         try:
@@ -379,7 +379,7 @@ class HttpAuthGuard:
             return
         ip = self._client(request)
         record.ip = ip
-        self._limiter.record_success(ip, self._limiter.credential(username, ""))
+        self._limiter.record_success(ip, self._limiter.credential(username, "", web=True))
 
 
 class SignInRefusedError(AuthError):

@@ -31,9 +31,9 @@ def password_content(*, csrf_token: str, error: str | None = None) -> Element:
     return div(".settings")[
         h1["Change password"],
         p(".settings-note")[
-            "Your iPhone, your Mac and any other mail app keep using the old password until you "
-            "enter the new one there. Other browsers signed in to this account are signed out; "
-            "this one stays."
+            "Changing your password signs out other browsers and revokes all app passwords. "
+            "You stay signed in here. Your iPhone, Mac and other mail apps will need "
+            "new credentials."
         ],
         p(".settings-note")[
             f"At least {MIN_LENGTH} characters, not part of your address, not a common password. "
@@ -57,8 +57,9 @@ def changed_content() -> Element:
     return div(".settings")[
         h1["Password changed"],
         p(".settings-note")[
-            "Use the new password from now on. Enter it in your iPhone, Mac and other mail apps "
-            "when they ask. Other browsers have been signed out."
+            "Use the new password for webmail. Other browsers have been signed out. "
+            "With two-step sign-in on, create new app passwords in Settings for your iPhone, "
+            "Mac and other mail apps. Otherwise, enter your new password in those apps."
         ],
         a(".button", href="/settings")["Back to settings"],
     ]

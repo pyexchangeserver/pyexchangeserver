@@ -32,6 +32,7 @@ from pyexchangeserver.store import (
     Item,
     Mailbox,
     SpecialFolder,
+    app_passwords,
     create_db_engine,
     create_session_factory,
     create_user,
@@ -80,8 +81,8 @@ def _mailbox(session: Session, address: str = ALICE) -> Mailbox:
     ).scalar_one()
 
 
-def _client(ews: TestClient) -> EwsClient:
-    return EwsClient(ews, username=ALICE, password="pw")
+def _client(ews: TestClient, password: str = "pw") -> EwsClient:
+    return EwsClient(ews, username=ALICE, password=password)
 
 
 def _update(*ops: str) -> str:
@@ -431,9 +432,12 @@ def test_the_lowering_namespaces_are_the_wire_ones() -> None:
 # ------------------------------------------------------------------ two-step and EWS (T2)
 
 
-def _two_step(factory: sessionmaker[Session]) -> None:
+def _two_step(factory: sessionmaker[Session]) -> str:
     with session_scope(factory) as session:
-        session.add(WebTotp(user_id=_mailbox(session).owner_user_id, secret="JBSWY3DPEHPK3PXP"))
+        user = _mailbox(session).owner
+        session.add(WebTotp(user_id=user.id, secret="JBSWY3DPEHPK3PXP"))
+        session.flush()
+        return app_passwords.issue(session, user, "Mail")
 
 
 def _only_rule(factory: sessionmaker[Session]) -> InboxRule:
@@ -453,11 +457,10 @@ def _set_rule(rule_id: str, extra: str) -> str:
 async def test_ews_sending_rule_of_a_two_step_account_is_stored_off_until_confirmed(
     factory: sessionmaker[Session], ews: TestClient
 ) -> None:
-    """EWS asks for the password only, so a stolen password must not switch on a forward for an
+    """EWS takes an app password, so a stolen device credential must not switch on a forward for an
     account whose webmail wants a code too: Success (Outlook must not break), but stored off,
     shown off by GetInboxRules, and the notice says where to confirm it."""
-    _two_step(factory)
-    client = _client(ews)
+    client = _client(ews, _two_step(factory))
     response = await client.call(_update(_create(_forward_rule("away@example.net"))))
     assert response.get("ResponseClass") == "Success"
     row = _only_rule(factory)
@@ -481,7 +484,7 @@ async def test_ews_change_and_enable_of_a_sending_rule_are_held_too(
     await client.call(_update(_create(_forward_rule("away@example.net"))))  # (no two-step yet)
     rule_id = _only_rule(factory).rule_id
     assert _only_rule(factory).is_enabled is True
-    _two_step(factory)
+    client = _client(ews, _two_step(factory))
     # a rename keeps it on: nothing about what is sent changed
     await client.call(_update(_set_rule(rule_id, "<t:DisplayName>renamed</t:DisplayName>")))
     assert _only_rule(factory).is_enabled is True
@@ -502,12 +505,12 @@ async def test_ews_change_and_enable_of_a_sending_rule_are_held_too(
 async def test_ews_rule_that_does_not_send_is_not_held_for_two_step(
     factory: sessionmaker[Session], ews: TestClient
 ) -> None:
-    _two_step(factory)
+    client = _client(ews, _two_step(factory))
     rule = (
         "<t:DisplayName>q</t:DisplayName><t:Priority>1</t:Priority><t:IsEnabled>true</t:IsEnabled>"
         "<t:Actions><t:MarkAsRead>true</t:MarkAsRead></t:Actions>"
     )
-    await _client(ews).call(_update(_create(rule)))
+    await client.call(_update(_create(rule)))
     assert _only_rule(factory).is_enabled is True
 
 
@@ -527,7 +530,7 @@ async def test_ews_turning_off_a_stop_rule_above_a_sending_rule_holds_the_sendin
     with session_scope(factory) as session:
         stop_id = session.scalar(select(InboxRule.rule_id).where(InboxRule.display_name == "stop"))
     assert stop_id is not None
-    _two_step(factory)
+    client = _client(ews, _two_step(factory))
     await client.call(_update(_set_rule(stop_id, "<t:IsEnabled>false</t:IsEnabled>")))
     with session_scope(factory) as session:
         row = session.scalar(select(InboxRule).where(InboxRule.display_name == "fwd"))

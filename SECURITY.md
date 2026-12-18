@@ -30,13 +30,21 @@ with a small fixed command set; a read-only, capability-free container.
 
 ## Known behaviours you should know about
 
-This is deliberate today, and pinned by a test in `tests/security/mail/` that is expected to fail until it
-is changed:
+**Device sign-in.** Accounts with two-step sign-in require [app passwords](docs/operations.md#app-passwords)
+for ActiveSync, EWS, Autodiscover and SMTP. Each grants full protocol access to the account. Revoking
+one stops future access with that credential. Resetting two-step allows the account password on devices
+again until the next enrollment. Use authenticated submission on 587 or 465. The inbound SMTP listener
+accepts AUTH only if explicitly enabled and protected with STARTTLS.
 
-* **Out-of-Office replies go to the From address of mail that authenticated nothing**, as Exchange's do.
-  A sender can therefore make the server send one automatic reply (per address and per Out-of-Office
-  period) to an address of their choosing. Mail from a domain whose DMARC policy is `reject` or
-  `quarantine` is filed in Junk and draws no reply.
+**Capture files** may contain message bodies, addresses and device information even with credential
+redaction. Use test accounts, keep transcripts private and inspect them before sharing. Rotate any
+credentials used with older versions of the standalone capture stub if the files were shared.
+
+**Out-of-Office replies** to incoming Internet mail require an SPF or DKIM pass aligned with the
+From domain. The server applies the domain's DMARC alignment policy, using relaxed alignment when
+there is no record. The server suppresses these replies if inbound authentication is disabled
+or the DMARC check encounters an error. It sends at most one reply per address per Out-of-Office
+period.
 
 Room mailboxes book themselves only for their own organization, as Exchange's resource mailboxes do by
 default: an invitation that arrives from outside on port 25 stays in the Room's Inbox for a person to

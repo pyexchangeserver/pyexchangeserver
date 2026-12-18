@@ -1182,7 +1182,7 @@ class TrustedForwarder(Base):
 
 
 class WebTotp(Base):
-    """A user's two-step sign-in (TOTP) for the web UI; EAS and EWS never use it.
+    """A user's two-step sign-in for the web. Its presence requires app passwords on devices.
 
     ``last_used_step`` makes a code single use; ``recovery_hashes`` is a JSON list of SHA-256
     hex digests; the ``fail_*`` / ``locked_until`` / ``lock_level`` columns are the per-user
@@ -1202,6 +1202,20 @@ class WebTotp(Base):
     fail_window_start: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     lock_level: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AppPassword(Base):
+    """A revocable device credential bound to one enrollment in two-step sign-in."""
+
+    __tablename__ = "app_password"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("web_totp.user_id", ondelete="CASCADE"), index=True
+    )
+    label: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_utcnow)
 
 
 # --------------------------------------------------------------------------- #

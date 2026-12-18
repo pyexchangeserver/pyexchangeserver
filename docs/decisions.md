@@ -3,6 +3,22 @@
 Judgement calls made while preparing the first public release, newest first. Each says what was decided,
 why, and how to reverse it.
 
+## PD-22: device sign-in and automatic replies
+
+The Exchange clients and SMTP AUTH cannot prompt for a fresh code on every request. Once an account
+enrolls in two-step sign-in, these clients need separate revocable app passwords. A stolen account
+password alone can no longer read or send mail for that user. Each device password grants full protocol
+access, so it is issued once after checking both factors, stored as a digest bound to the account
+password hash, and checked against the current list even on an open SMTP connection. Existing clients
+must update their credentials after the upgrade. A rollback leaves the new table unused and restores
+account password access. SMTP submission belongs on 587 or 465. A legacy device that needs port 25
+can use `PYEXCHANGE_SMTP_MX_AUTH=1` with STARTTLS.
+
+For automatic replies, Inbox placement does not establish the sender's identity. External Out-of-Office
+now requires the receiving server's own SPF or DKIM pass aligned with the From domain. A legitimate
+forwarded message can therefore miss a reply. This supersedes PD-6 for Out-of-Office. Reversing that
+decision would remove the alignment condition in `store_delivery` and allow replies to unverified mail.
+
 ## PD-21: a retried Add never hides what happened to the item since; the key stays below it
 
 A phone whose Add response was lost retries it (same SyncKey, same ClientId). The dedupe answers the original
@@ -410,9 +426,8 @@ typos a day still never lock, and no schema change was needed. The attachment do
 type as itself only when it is a listed document, archive, calendar, contact or media type, and
 `application/octet-stream` otherwise, instead of refusing only the types it knew to be dangerous.
 A third finding is fixed the way Exchange's default works: a Room mailbox books itself only for mail from
-its own organization, and an invitation from outside on port 25 stays in its Inbox for a person. One
-behaviour stays as decided and is documented in SECURITY.md: Out-of-Office answers the From address of a
-sender that authenticated nothing, as Exchange does.
+its own organization, and an invitation from outside on port 25 stays in its Inbox for a person.
+The original choice to answer unauthenticated mail with Out-of-Office was superseded by PD-22.
 
 ## PD-5: the systemd install is a git checkout in /opt, and the ops tooling assumes that layout
 

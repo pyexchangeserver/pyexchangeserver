@@ -181,9 +181,13 @@ can auto-answer invitations.
 
 ## Authentication and limits
 
-All protocol surfaces use HTTP Basic or SMTP AUTH over TLS against one credential store, with Argon2id password
-hashes (`security.py`). One limiter (`authlimit.py`) counts distinct failed credentials per source address and
-blocks the address with a growing delay; it covers SMTP and, behind a trusted proxy, EAS, EWS and Autodiscover.
+The protocols use HTTP Basic or SMTP AUTH over TLS. Account passwords use Argon2id (`security.py`).
+For accounts with two-step sign-in the protocols require a server-generated app password
+(`store/app_passwords.py`). The server checks enrollment before the password cache and reads the
+device credential on every request. An authenticated SMTP connection remembers its credential id
+and rechecks it on each submission. One limiter (`authlimit.py`) counts distinct failed credentials
+per source address and blocks the address with a growing delay. It covers SMTP and, with direct
+TLS or a trusted proxy, EAS, EWS and Autodiscover.
 The web UI has its own sessions, optional two-step sign-in (TOTP) and origin checks (`web/core/`). The admin
 panel can be limited to a list of addresses (`PYEXCHANGE_ADMIN_ALLOW_IPS`).
 

@@ -67,8 +67,9 @@ as a way round them or vice versa.
    rule is one click from on). Not asked: renaming, turning a sending rule off, deleting it, moves
    and edits that only narrow what reaches it, cutting a rule's destinations down. The list's
    one-click enable is not offered for a sending rule and the endpoint refuses it; a rule that waits
-   for confirmation (see "Two-step and EWS" below) has its own password-and-code form. EWS clients authenticate on every
-   request with the password alone; see "Two-step and EWS" below.
+   for confirmation (see "Two-step and EWS" below) has its own password-and-code form. EWS clients
+   authenticate each request with an [app password](operations.md#app-passwords) for two-step accounts
+   or the account password otherwise.
 2. **Two-step and EWS.** EWS `UpdateInboxRules` has no second factor, so for an account with
    two-step on a sending rule that is created, changed (destinations, conditions, stop flag, or a
    rule above it stops shielding it) or enabled over EWS is stored **off and marked awaiting

@@ -206,7 +206,7 @@ def test_record_credentials_success_forgets_the_users_remembered_bad_passwords()
         ),
     ):
         raise AuthError("wrong password")
-    credential = limiter.credential("alice@example.com", "old")
+    credential = limiter.credential("alice@example.com", "old", web=True)
     assert limiter.is_known_bad(CLIENT, credential)
     guard.record_credentials_success(_request(), record, "alice@example.com")
     assert not limiter.is_known_bad(CLIENT, credential)

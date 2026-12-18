@@ -27,6 +27,7 @@ from ...rspamd import RspamdClient
 from ..apps import app_routes, app_warmers, dev
 from ..apps.admin.gate import AdminGate
 from ..apps.context import AppContext
+from ..apps.settings.app_passwords import AppPasswordSettings
 from ..apps.settings.password import PasswordSettings
 from ..apps.settings.two_step import TwoStepSettings
 from .auth import SignIn
@@ -121,6 +122,7 @@ def create_web_app(
         ).routes()
     )
     app.add_routes(PasswordSettings(dbwork, signin).routes())
+    app.add_routes(AppPasswordSettings(dbwork, signin).routes())
     if config.web_dev:
         app.add_routes(dev.routes())
 

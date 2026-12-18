@@ -667,6 +667,11 @@ def done_page(origin: str) -> web.Response:
             "Sign in with the account you just made. The dashboard there has a launch checklist: "
             "publish the MX record, send a test mail both ways, and invite your family."
         ],
+        p(".field-help")[
+            "Before connecting your iPhone, Mac or SMTP client, open ",
+            a(href=f"{origin}/settings/app-passwords")["App passwords in webmail"],
+            " and create a separate password for each device.",
+        ],
         span(".setup-notice")["This setup page is gone once the server has restarted."],
     ]
     # No refresh script: the page's policy forbids scripts of its own and calls to other origins.

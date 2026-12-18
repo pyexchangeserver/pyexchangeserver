@@ -622,7 +622,7 @@ def handle_update_inbox_rules(ctx: EwsContext) -> str:
     savepoint.commit()
     # A rule that sends and was not, or was off, or sent elsewhere: the owner is told in the Inbox
     # (the webmail editor tells them the same way).
-    # EWS asks for the password only, so for an account with two-step the rule is stored off until
+    # EWS takes an app password for a two-step account. The rule is stored off until
     # the owner confirms it in webmail with the code too (``hold``).
     changes.notify(
         ctx.session,

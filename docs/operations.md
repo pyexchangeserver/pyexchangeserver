@@ -334,6 +334,10 @@ silently miss changes. After `reset-sync` each device starts over (Apple's clien
 The replica afterwards holds both timelines; a later `-timestamp` restore to a time before the restore you just did
 returns the old timeline, after it the new one.
 
+A restore also brings back the account credentials from that date. Before reopening access, review
+any two-step changes and device revocations since the backup. Reset affected account passwords to
+revoke all their app passwords. `reset-sync` alone leaves credentials intact.
+
 ### 5.4 Disaster recovery: the machine is gone
 
 You need the backup key, the S3 access key and secret (create a new pair at the provider if the old ones are lost), and a
@@ -613,6 +617,11 @@ server only, not a real certificate authority**; watch the log around the first 
 
 **Proxy mode.**
 
+* **Upgrading a custom installation.** Without an explicit bind, a standalone server now listens on
+  loopback. If the proxy runs on a different machine, set `PYEXCHANGE_HTTP_HOST` and `PYEXCHANGE_WEB_HOST`
+  to the private backend address and restrict those ports to the proxy. Check `PYEXCHANGE_SMTP_HOST`
+  and `PYEXCHANGE_MSA_HOST` on custom installations. Direct TLS and trusted proxy installations keep
+  their public mail listeners.
 * The server's protocol listener binds `PYEXCHANGE_HTTP_HOST` on `PYEXCHANGE_HTTP_PORT` (ActiveSync, EWS, Autodiscover) and
   the web UI binds `PYEXCHANGE_WEB_HOST` on `PYEXCHANGE_WEB_PORT`. The wizard sets the web port (default 8444) and one
   loopback or private bind address for both, and refuses `0.0.0.0` and public addresses. Never expose these ports to the
@@ -624,7 +633,9 @@ server only, not a real certificate authority**; watch the log around the first 
 * **The client-address rule.** The sign-in failure limiter and the web UI's limits key on the client address. Behind a
   proxy the server sees only the proxy's address, so `PYEXCHANGE_TRUSTED_PROXIES` must list the proxy's address or network
   (and only that): from any other peer the headers are attacker-controlled and ignored. A listener's own address is never
-  believed as a proxy. With the list empty, EAS and EWS sign-ins are not rate limited, and the web UI refuses to start. If
+  believed as a proxy. Without a proxy list, a standalone network TLS listener limits Exchange sign-ins
+  by the socket peer. Plain HTTP without trusted proxies is limited to loopback. The web UI in proxy mode
+  requires the list. If
   your proxy runs in a container and its address is NATed away before it reaches the server, every client looks like the
   proxy; fix that first. Docker's port driver has the same problem in the other direction, see
   [install-docker.md](install-docker.md), section 3.
@@ -648,8 +659,8 @@ holds a port. The quick relief is to comment out `PYEXCHANGE_WEB_PORT` and resta
 
 **Web sessions and two-step.** Sessions are server-side: 12 hours idle, 30 days with "Keep me signed in"; a changed
 password ends them. Sign-in uses the primary address or an alias, the password, then a two-step code; the first sign-in
-sets two-step up (a QR code, then ten recovery codes shown once). Two-step protects the web only; ActiveSync and EWS stay
-password-only. `pyexchange-admin web-sessions-revoke <address>|--all` signs people out; `web-totp-reset <address>` is for a
+sets two-step up (a QR code, then ten recovery codes shown once). Two-step accounts use [app passwords](#app-passwords)
+on devices. `pyexchange-admin web-sessions-revoke <address>|--all` signs people out of the web. `web-totp-reset <address>` is for a
 lost phone. A script sets a password with `set-password <address> --password-stdin` (one line of standard input);
 `--password VALUE` works but warns, because an argument is visible in the process list. Request logs are one line per
 request (`proto=WEB`: method, route pattern, status, user, address, duration; never ids, queries, subjects, bodies or
@@ -657,7 +668,35 @@ addresses of mail).
 
 **Forwarded mail.** Under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they forward their own mail from; mail from them that failed DMARC only through forwarding goes to the Inbox, not Junk (`PYEXCHANGE_FORWARDER_PROVIDERS` adds domains; the reasoning is PD-8 in `docs/decisions.md`). Each such copy logs `trusted forwarder:` at INFO with the mailbox id and the two domains.
 
+### App passwords
+
+**Upgrading from 0.1.4 or earlier.** Check that users with two-step sign-in can reach webmail and have
+their authenticator or recovery codes before upgrading. The upgrade adds an empty `app_password` table.
+As soon as the new server starts, those users need app passwords on their devices, including the
+administrator created by the wizard. Accounts without two-step continue to use the mailbox password.
+
+1. Sign in to webmail with the account password and a code. Open **Settings → App passwords**.
+2. Name the device, enter the account password and a fresh code, and copy the password shown once.
+3. On the iPhone or Mac, update the password on the existing Exchange account. Keep the address,
+   server and calendars as they are. For a separate SMTP client, create another password and use
+   port 587 with STARTTLS or 465 with TLS. Repeat for each device.
+
+Each app password gives access to the same mailbox over ActiveSync, EWS, Autodiscover and SMTP.
+It cannot sign in to webmail. Treat it like a password even after copying it into the device.
+To retire a phone or replace a lost credential, revoke its entry on the same page. The next protocol
+request or SMTP submission checks the change. Other app passwords keep working. Each account can
+have up to 20.
+
+Changing or resetting the account password revokes **all** app passwords. Removing or resetting
+two-step also revokes them and allows the account password on devices until enrollment resumes.
+If the account password may have leaked, change it before resetting two-step. A rollback to an
+older server also restores the old sign-in behavior.
+
 ## 9. Mail front-door hardening
+
+Port 25 receives mail from other servers. Use 587 with STARTTLS or 465 with TLS for submission.
+If an older device can submit only on port 25, set `PYEXCHANGE_SMTP_MX_AUTH=1` with a TLS certificate
+and key and restart. This makes AUTH available to all clients of the inbound listener after STARTTLS.
 
 Layers in front of the mailboxes, on the inbound port 25 and, where it makes sense, the submission ports. None needs a
 schema change; each has a switch in the settings ([configuration.md](configuration.md)) and takes effect after a restart.
@@ -782,7 +821,7 @@ accepts a primary address or an alias unless it says otherwise.
 | `get-folder-permission` / `set-folder-permission` | Print or set a grantee's access-rights role on a mailbox folder. |
 | `add-delegate` / `remove-delegate` / `list-delegates` | Grant, revoke and list delegates on a mailbox. |
 | `web-sessions-revoke` | Sign one user (or `--all`) out of the web UI. |
-| `web-totp-reset` | Turn a user's web two-step off and sign them out; they set it up again at the next sign-in. |
+| `web-totp-reset` | Turn two-step off, revoke app passwords and sign the user out. Devices can use the account password until re-enrollment. |
 
 ## 11. The blob store
 

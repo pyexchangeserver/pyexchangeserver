@@ -63,8 +63,10 @@ _CALENDAR_READ_REV = "a9c3e7f1b5d2"
 _CONTENT_CN_REV = "b4d8f2a6c0e3"
 #: ``item.read_toggle_change_number`` (one nullable column), chained off it.
 _READ_TOGGLE_REV = "c6e9a2f4d8b1"
-#: ``trusted_forwarder`` (a new table), the current head, chained off it.
+#: ``trusted_forwarder`` (a new table), chained off it.
 _TRUSTED_FORWARDER_REV = "d7a3c9e1f5b8"
+#: ``app_password``, linked to the user's current two-step enrollment.
+_APP_PASSWORD_REV = "e2b9c81af764"
 #: The admin role, the elevation windows and the four admin tables, chained off the send key
 #: (``tests/adminops/test_schema.py`` has its round trip).
 _ADMIN_REV = "c8a14e5d7f20"
@@ -89,6 +91,52 @@ def test_upgrade_head_builds_the_current_schema(
     command.check(cfg)
 
 
+def test_device_password_upgrade_preserves_existing_two_step_accounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pyexchangeserver.admin.cli import main
+    from pyexchangeserver.eas.auth import AuthCache, AuthError, authenticate
+    from pyexchangeserver.store import (
+        User,
+        WebTotp,
+        app_passwords,
+        create_db_engine,
+        create_session_factory,
+        create_user,
+        session_scope,
+    )
+
+    path = tmp_path / "upgrade.db"
+    cfg = _alembic_config(path, monkeypatch)
+    command.upgrade(cfg, _TRUSTED_FORWARDER_REV)
+    engine = create_db_engine(f"sqlite+pysqlite:///{path}")
+    factory = create_session_factory(engine)
+    address = "alice@example.invalid"
+    try:
+        with session_scope(factory) as session:
+            user_id = create_user(session, address, "original").id
+            session.add(WebTotp(user_id=user_id, secret="JBSWY3DPEHPK3PXP"))
+        # The CLI can be the first process to access a restored database.
+        assert main(["set-password", address, "--password", "replacement"]) == 0
+        with session_scope(factory) as session:
+            assert app_passwords.list_passwords(session, user_id) == []
+            with pytest.raises(AuthError):
+                authenticate(session, (address, "replacement"), AuthCache())
+            user = session.get_one(User, user_id)
+            password = app_passwords.issue(session, user, "Phone")
+        with session_scope(factory) as session:
+            assert authenticate(session, (address, password), AuthCache()).id == user_id
+        assert main(["set-password", address, "--password", "another"]) == 0
+        with session_scope(factory) as session:
+            assert app_passwords.list_passwords(session, user_id) == []
+        command.downgrade(cfg, _TRUSTED_FORWARDER_REV)
+        assert not sa.inspect(engine).has_table("app_password")
+        with session_scope(factory) as session:
+            assert session.get_one(WebTotp, user_id).secret == "JBSWY3DPEHPK3PXP"
+    finally:
+        engine.dispose()
+
+
 def test_downgrade_base_is_reversible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _alembic_config(tmp_path / "roundtrip.db", monkeypatch)
     command.upgrade(cfg, "head")
@@ -103,7 +151,8 @@ def test_migration_head_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     sync_held -> subscription_activity -> recipient_status -> inbox_rule -> pre-inbox_rule."""
     cfg = _alembic_config(tmp_path / "head.db", monkeypatch)
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == _TRUSTED_FORWARDER_REV
+    assert script.get_current_head() == _APP_PASSWORD_REV
+    assert script.get_revision(_APP_PASSWORD_REV).down_revision == _TRUSTED_FORWARDER_REV
     assert script.get_revision(_TRUSTED_FORWARDER_REV).down_revision == _READ_TOGGLE_REV
     assert script.get_revision(_READ_TOGGLE_REV).down_revision == _CONTENT_CN_REV
     assert script.get_revision(_CONTENT_CN_REV).down_revision == _CALENDAR_READ_REV
