@@ -81,7 +81,7 @@ from pyexchangeserver.ews.items import encode_item_id
 from pyexchangeserver.ews.oxwsitemid import encode_occurrence_id
 from pyexchangeserver.ews.soap import build_request_envelope
 from pyexchangeserver.ews.transport import EWS_PATH
-from pyexchangeserver.smtp.inbound import InboundHandler
+from pyexchangeserver.smtp.inbound import InboundHandler, InboundVerdict
 from pyexchangeserver.smtp.outbound import Disposition, OutboundRelay, RecipientOutcome
 from pyexchangeserver.store import (
     Item,
@@ -130,6 +130,12 @@ def _pin(monkeypatch: pytest.MonkeyPatch) -> None:
     """The messages carry a Date, a Message-ID, a DTSTAMP and (for a new meeting) a UID that would
     differ from run to run: pinned, the Message-IDs by a counter (a copy for a local attendee and
     the queued one must share theirs, and two messages must not)."""
+    # Pin the receiving server's verdict as well. Keep the original MIME bytes of the
+    # golden comparisons, including the absence of any new Authentication-Results stamp.
+    monkeypatch.setattr(
+        "pyexchangeserver.smtp.inbound.authenticate_inbound_verdict",
+        lambda message, **kwargs: (message, InboundVerdict(SpecialFolder.INBOX, from_aligned=True)),
+    )
     ids = itertools.count(1)
     monkeypatch.setattr(
         imip, "make_msgid", lambda idstring=None, domain=None: f"<imip-{next(ids)}@{domain}>"
@@ -457,7 +463,9 @@ async def smtp_in(
     handler = InboundHandler(
         env.factory,
         read_factory=env.read_factory,
-        config=Config(srs_secret=sc.SRS_SECRET, srs_domain=sc.SRS_DOMAIN),
+        config=Config(
+            inbound_auth_enabled=True, srs_secret=sc.SRS_SECRET, srs_domain=sc.SRS_DOMAIN
+        ),
     )
     envelope = Envelope()
     envelope.mail_from = mail_from
@@ -2472,7 +2480,9 @@ async def test_two_deliveries_racing_from_one_sender_draw_one_reply(env: sc.Env)
     barrier = threading.Barrier(2)
 
     def deliver_one(number: int) -> str:
-        handler = InboundHandler(env.factory, read_factory=env.read_factory)
+        handler = InboundHandler(
+            env.factory, read_factory=env.read_factory, config=Config(inbound_auth_enabled=True)
+        )
         barrier.wait()
         keys = handler._deliver(
             [ALICE], note_from(CAROL, message_id=f"<race-{number}@remote.example>"), **FROM_OUTSIDE

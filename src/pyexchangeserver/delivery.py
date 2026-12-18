@@ -2134,12 +2134,14 @@ def store_delivery(
     wake: list[tuple[int, int]] | None = None,
     config: Config | None = None,
     external: bool = False,
+    from_aligned: bool = False,
 ) -> Item:
     """File ``prepared`` in a mailbox folder and return the created item: the half of
     :func:`deliver` that needs the database, in the order ``deliver`` always did it.
 
     ``external``: the message came from outside on port 25 (the MX path), which authenticated no
-    one: a Room mailbox does not book itself for it.
+    one: a Room mailbox does not book itself for it. Out-of-Office requires ``from_aligned``
+    on this path, the receiving server's SPF or DKIM result for the From domain.
 
     ``deliver`` documents every keyword and what the delivery does (the meeting placement, the
     hooks, the returned item that may be deleted again). This takes the reading
@@ -2534,9 +2536,17 @@ def store_delivery(
             # commit: the decision and the once-per-sender record are
             # this transaction's, the OOF text is read and the reply made after it.
             replies: list[PendingSend] | None = [] if composes_after_commit(session) else None
-            keys = maybe_oof_reply(
-                session, mailbox, raw_mime, parsed, prepared.suppresses_auto_reply, replies, item.id
-            )
+            keys = []
+            if not external or from_aligned:
+                keys = maybe_oof_reply(
+                    session,
+                    mailbox,
+                    raw_mime,
+                    parsed,
+                    prepared.suppresses_auto_reply,
+                    replies,
+                    item.id,
+                )
             # Delegate meeting-message fan-out ([MS-OXODLGT]/[MS-OXWSDLGM]):
             # a meeting message delivered to a user mailbox is copied to
             # its receive-copies delegates. Rooms auto-process rather than route.

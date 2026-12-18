@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from pyexchangeserver.config import Config
 from pyexchangeserver.content.imip import Party, build_meeting_email, build_vcalendar
+from pyexchangeserver.smtp import inbound
 from pyexchangeserver.smtp.inbound import InboundHandler, stamp_return_path
 from pyexchangeserver.store import (
     InboxRule,
@@ -60,6 +61,16 @@ def _users(factory: sessionmaker[Session]) -> None:
     with session_scope(factory) as session:
         create_user(session, OWNER, "pw", display_name="Alice Example")
         create_user(session, "bob@example.com", "pw", display_name="Bob Example")
+
+
+@pytest.fixture
+def authenticated_mx(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> InboundHandler:
+    """Authenticated test senders so the loop-suppression checks decide each reply."""
+    monkeypatch.setattr(inbound, "_default_spf_resolver", lambda i, s, h: ("pass", ""))
+    monkeypatch.setattr(inbound, "_default_dmarc_resolver", lambda name: None)
+    return InboundHandler(factory, config=Config(inbound_auth_enabled=True))
 
 
 def _smtp_session() -> SmtpSession:
@@ -283,34 +294,34 @@ async def test_the_stored_message_still_verifies_its_dkim_signature(
 
 async def test_a_bounce_without_auto_submitted_draws_no_oof_reply(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     """A simple MTA's bounce: no Auto-Submitted, no multipart/report -- only the null sender says
     it is automatic. Before the Return-Path was written, OOF answered it."""
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _message(sender=BOUNCER), mail_from="<>")
+    await _smtp(authenticated_mx, _message(sender=BOUNCER), mail_from="<>")
     assert _outbound(factory) == []
     assert len(_inbox(factory)) == 1  # the bounce itself is delivered
 
 
 async def test_the_same_message_from_a_real_sender_still_draws_the_reply(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _message(), mail_from=SENDER)
+    await _smtp(authenticated_mx, _message(), mail_from=SENDER)
     (row,) = _outbound(factory)
     assert row.envelope_to == [SENDER]
 
 
 async def test_a_forged_return_path_cannot_silence_the_oof_for_a_real_sender(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     """The header is the envelope's word, not the sender's: a message that merely CLAIMS a null
     Return-Path from a real envelope sender is answered as any other."""
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _message(headers={"Return-Path": "<>"}), mail_from=SENDER)
+    await _smtp(authenticated_mx, _message(headers={"Return-Path": "<>"}), mail_from=SENDER)
     assert len(_outbound(factory)) == 1
 
 
@@ -391,11 +402,10 @@ def _meeting_mail(method: str, *, sender: str = SENDER) -> bytes:
 
 @pytest.mark.parametrize("method", ["REQUEST", "REPLY", "CANCEL", "COUNTER"])
 async def test_meeting_traffic_draws_no_oof_reply(
-    factory: sessionmaker[Session], method: str
+    factory: sessionmaker[Session], authenticated_mx: InboundHandler, method: str
 ) -> None:
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _meeting_mail(method), mail_from=SENDER)
+    await _smtp(authenticated_mx, _meeting_mail(method), mail_from=SENDER)
     assert _outbound(factory) == []
     assert len(_inbox(factory)) == 1
 
@@ -414,19 +424,22 @@ async def test_an_invite_a_local_organizer_sends_draws_no_internal_oof_reply(
 
 async def test_a_forwarded_invite_that_filed_as_mail_is_held_back_too(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     """A scheduling message from someone who is not its organizer files as plain mail (calendar
     part intact). It is still meeting traffic: no OOF reply."""
     _enable_oof(factory)
-    handler = InboundHandler(factory)
     await _smtp(
-        handler, _meeting_mail("REQUEST", sender="mallory@remote.example"), mail_from=SENDER
+        authenticated_mx,
+        _meeting_mail("REQUEST", sender="mallory@remote.example"),
+        mail_from=SENDER,
     )
     assert _outbound(factory) == []
 
 
 async def test_a_plain_calendar_attachment_is_not_meeting_traffic(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     """An .ics with no METHOD (an exported event) is an ordinary attachment: OOF still answers."""
     _enable_oof(factory)
@@ -442,17 +455,16 @@ async def test_a_plain_calendar_attachment_is_not_meeting_traffic(
         subtype="calendar",
         filename="export.ics",
     )
-    handler = InboundHandler(factory)
-    await _smtp(handler, msg.as_bytes(), mail_from=SENDER)
+    await _smtp(authenticated_mx, msg.as_bytes(), mail_from=SENDER)
     assert len(_outbound(factory)) == 1
 
 
 async def test_ordinary_mail_from_the_same_sender_is_still_answered(
     factory: sessionmaker[Session],
+    authenticated_mx: InboundHandler,
 ) -> None:
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _message(), mail_from=SENDER)
+    await _smtp(authenticated_mx, _message(), mail_from=SENDER)
     assert len(_outbound(factory)) == 1
 
 
@@ -468,11 +480,10 @@ async def test_ordinary_mail_from_the_same_sender_is_still_answered(
     ],
 )
 async def test_system_and_list_manager_senders_draw_no_oof_reply(
-    factory: sessionmaker[Session], sender: str
+    factory: sessionmaker[Session], authenticated_mx: InboundHandler, sender: str
 ) -> None:
     _enable_oof(factory)
-    handler = InboundHandler(factory)
-    await _smtp(handler, _message(sender=sender), mail_from=SENDER)
+    await _smtp(authenticated_mx, _message(sender=sender), mail_from=SENDER)
     assert _outbound(factory) == []
 
 

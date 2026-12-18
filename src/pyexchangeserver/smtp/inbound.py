@@ -1538,6 +1538,27 @@ def _strictest_policy(policies: list[str]) -> str:
     return max(policies, key=lambda p: _DMARC_POLICY_RANK.get(p, 0))
 
 
+def _aligned_pass(
+    from_domain: str,
+    spf_result: str,
+    spf_domain: str,
+    dkim_result: str,
+    dkim_domain: str | None,
+    dkim_pass_domains: tuple[str, ...],
+    *,
+    strict_spf: bool = False,
+    strict_dkim: bool = False,
+) -> bool:
+    """An SPF pass or any verified DKIM signature aligned with the From domain."""
+    if spf_result == "pass" and spf_domain and _aligned(spf_domain, from_domain, strict=strict_spf):
+        return True
+    # Every signature that verified counts, including those after the first (RFC 7489 §4.2).
+    passed = ((dkim_domain,) if dkim_result == "pass" and dkim_domain else ()) + dkim_pass_domains
+    return any(
+        bool(domain) and _aligned(domain, from_domain, strict=strict_dkim) for domain in passed
+    )
+
+
 def evaluate_dmarc(
     from_domain: str | None,
     spf_result: str,
@@ -1710,19 +1731,16 @@ def evaluate_dmarc(
     strict_spf = tags.get("aspf", "r").strip().lower() == "s"
     strict_dkim = tags.get("adkim", "r").strip().lower() == "s"
 
-    spf_aligned = (
-        spf_result == "pass"
-        and bool(spf_domain)
-        and _aligned(spf_domain, from_domain, strict=strict_spf)
-    )
-    # every signature that verified, not only the first: one aligned pass is a DKIM pass (RFC 7489
-    # section 4.2); `dkim_pass_domains` holds the d= of the others that passed
-    passed = ((dkim_domain,) if dkim_result == "pass" and dkim_domain else ()) + dkim_pass_domains
-    dkim_aligned = any(
-        bool(domain) and _aligned(domain, from_domain, strict=strict_dkim) for domain in passed
-    )
-
-    if spf_aligned or dkim_aligned:
+    if _aligned_pass(
+        from_domain,
+        spf_result,
+        spf_domain,
+        dkim_result,
+        dkim_domain,
+        dkim_pass_domains,
+        strict_spf=strict_spf,
+        strict_dkim=strict_dkim,
+    ):
         return (
             "pass",
             f"dmarc=pass{_dmarc_from_clause(from_domain)} (p={_safe_dmarc_policy(policy)})",
@@ -2020,12 +2038,14 @@ class InboundVerdict:
     ``fail`` for a single readable From domain and the ARC override did not clear it (None for
     any other reason: a temperror or permerror, a structural fault, several domains, a spent time
     budget, an exception, or a disposition that is not Junk). ``spf_result`` and ``spf_domain`` are
-    the SPF check's, whose domain is the envelope sender's when there is one."""
+    the SPF check's, whose domain is the envelope sender's when there is one. ``from_aligned``
+    records our own aligned SPF or DKIM pass, independently of any Inbox filing override."""
 
     disposition: SpecialFolder
     dmarc_failed_from: str | None = None
     spf_result: str = "none"
     spf_domain: str = ""
+    from_aligned: bool = False
 
 
 @overload
@@ -2198,6 +2218,7 @@ def authenticate_inbound_verdict(
     # The one From domain DMARC failed, set only where the verdict is a clean ``fail``; see
     # :class:`InboundVerdict`. Never set on an exception path or once the budget is spent.
     failed_domain: str | None = None
+    from_aligned = False
     spf_result, spf_domain = "none", ""
 
     try:
@@ -2261,7 +2282,7 @@ def authenticate_inbound_verdict(
             from_fault = author.fault
             from_several = len(author.domains) > 1
             from_domain = author.domains[0] if author.domains else None
-            _dmarc_result, dmarc_method, disposition = evaluate_dmarc(
+            dmarc_result, dmarc_method, disposition = evaluate_dmarc(
                 from_domain,
                 spf_result,
                 spf_domain,
@@ -2274,7 +2295,14 @@ def authenticate_inbound_verdict(
                 dkim_pass_domains=dkim_pass_domains,
                 dkim_temperror_domains=dkim_temperror_domains,
             )
-            if _dmarc_result == "fail" and from_fault is None and len(author.domains) == 1:
+            # A published policy decides strictness. Without a record, use relaxed alignment
+            # for automatic replies. An indeterminate verdict never authorizes one.
+            from_aligned = dmarc_result == "pass"
+            if dmarc_result == "none" and from_domain:
+                from_aligned = _aligned_pass(
+                    from_domain, spf_result, spf_domain, dkim_result, dkim_domain, dkim_pass_domains
+                )
+            if dmarc_result == "fail" and from_fault is None and len(author.domains) == 1:
                 failed_domain = from_domain
             if from_fault is not None:
                 # (the reason, and who sent it: never a byte of the header)
@@ -2310,6 +2338,7 @@ def authenticate_inbound_verdict(
             failed_domain if disposition == SpecialFolder.JUNK else None,
             spf_result,
             spf_domain,
+            from_aligned,
         )
         return (stamped([spf_method, dkim_method, dmarc_method, arc_method]), verdict)
     except Exception:  # noqa: BLE001 - a stamping/auth bug must never drop mail
@@ -2786,9 +2815,11 @@ class InboundHandler(SessionExceptionLogging):
                 reading=reading,
             )
             disposition = verdict.disposition
+            from_aligned = verdict.from_aligned
             rescue = forwarder_evidence(self._config, message.head, verdict, mail_from)
         else:
             disposition = SpecialFolder.INBOX
+            from_aligned = False
             rescue = None
         if as_received is not None:
             as_received.release()  # (nothing reads the message as it came after the signatures)
@@ -2913,6 +2944,7 @@ class InboundHandler(SessionExceptionLogging):
                     folder_role=folder_role,
                     config=self._config,
                     external=True,  # the MX path: nothing authenticated the sender
+                    from_aligned=from_aligned,
                 )
                 wake_folder = folder_by_role(session, mailbox.id, folder_role)
                 if wake_folder is not None:

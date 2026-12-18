@@ -325,12 +325,15 @@ CASES = (
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_megabyte_of_inbound_mail_runs_nothing_large_inside_a_write_transaction(
-    world: World, case: str
+    world: World, case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Before the change every one of these read the whole message under the lock: the parse, the
     four iMIP probes, OOF's guards, a winmail.dat's expansion, and again for each delegate."""
     if case == "a mailbox with OOF switched on":
         _oof_on(world)
+        monkeypatch.setattr(inbound_module, "_default_spf_resolver", lambda i, s, h: ("pass", ""))
+        monkeypatch.setattr(inbound_module, "_default_dmarc_resolver", lambda name: None)
+        world.handler = InboundHandler(world.factory, config=Config(inbound_auth_enabled=True))
         raw = _note()
     elif case == "a delegate who receives meeting copies":
         _grant_copies(world, OWNER, DELEGATE)
