@@ -108,10 +108,12 @@ SHEET_HARNESS = r"""
 const fs = require("fs");
 const listeners = {};
 const closed = [];
-let alert = null;
+let alert = null;  // one in a form: its refused values show as the form's defaults
+let question = null;  // one outside a form, such as a list asking for the password
 const field = { type: "textarea", tagName: "TEXTAREA", value: "Away until Monday", defaultValue: "Away until Monday" };
 const date = { type: "datetime-local", tagName: "INPUT", value: "", defaultValue: "", validity: { badInput: false } };
 const box = { type: "checkbox", tagName: "INPUT", checked: false, defaultChecked: false };
+const password = { type: "password", tagName: "INPUT", value: "", defaultValue: "" };
 function select(options, attrs = {}) {
   return {
     type: "select-one", tagName: "SELECT", options, size: 0, ...attrs,
@@ -129,11 +131,12 @@ const implicit = [
   select([option(false, false, true), option(true, false)]),
   select([option(true, false)]),
 ];
-const fields = [field, date, box, select(chosen), ...implicit];
+const fields = [field, date, box, password, select(chosen), ...implicit];
 const sheet = {
   querySelector: (sel) => {
     if (sel === ".sheet-close") return { click() { closed.push(true); } };
-    return sel === '[role="alert"]' ? alert : null;
+    if (sel === 'form [role="alert"]') return alert;
+    return sel === '[role="alert"]' ? alert || question : null;
   },
   querySelectorAll: (sel) => (sel === "input, textarea, select" ? fields : []),
 };
@@ -168,6 +171,9 @@ alert = {};  // a refused save shows its values as the form's defaults
 out.refused = escape();
 alert = null;
 out.composing = escape({ isComposing: true });
+question = {};  // a move that needs the password asks for it; the field is still empty
+out.asked = escape();
+question = null;
 out.clean = escape();
 console.log(JSON.stringify(out));
 """
@@ -190,4 +196,6 @@ def test_escape_closes_a_settings_sheet_only_without_unsaved_changes() -> None:
     # and an input method's Escape all keep it open.
     kept = ["typed", "halfDate", "ticked", "chosen", "implicitChosen", "refused", "composing"]
     assert {name: out[name] for name in kept} == dict.fromkeys(kept, 1)
-    assert out["clean"] == 2
+    # An alert outside a form (a question for the password, none typed) holds nothing back.
+    assert out["asked"] == 2
+    assert out["clean"] == 3

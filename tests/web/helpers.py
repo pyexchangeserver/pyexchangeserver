@@ -66,6 +66,14 @@ def assert_live_panes_ask_with_since(markup_or_tree: str | lxml_html.HtmlElement
         assert "since" not in json.loads(element.get("hx-vals")), element.get("hx-vals")
 
 
+def alerts_in_forms(markup: str) -> list[bool]:
+    """For each alert in ``markup``, whether it sits in a form. components.js keeps a settings sheet
+    open on Escape for an alert in a form, whose refused values the page shows as the form's
+    defaults; an alert outside a form holds back nothing typed."""
+    root = lxml_html.fromstring(markup)
+    return [bool(alert.xpath("ancestor::form")) for alert in root.xpath('//*[@role="alert"]')]
+
+
 def assert_clean_markup(markup: str) -> None:
     """Fail when ``markup`` has a ``style=`` attribute, inline script, ``on*=`` handler, ..."""
     problems = problems_in_markup(markup)

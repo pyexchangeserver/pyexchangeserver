@@ -12,7 +12,7 @@ from pyexchangeserver.store import InboxRule, Item, Mailbox, SpecialFolder, sess
 from pyexchangeserver.store.service import create_item, folder_by_role
 
 from ..harness import ORIGIN, PASSWORD, add_totp, current_code
-from ..helpers import assert_clean_markup
+from ..helpers import alerts_in_forms, assert_clean_markup
 
 BASE = "/mail/settings/rules"
 
@@ -110,6 +110,8 @@ async def test_sending_rule_needs_password(mail_web) -> None:  # noqa: ANN001
     wrong = await post(harness, f"{BASE}/new", sending(password="not the password"))
     assert wrong.status == 422 and rules(harness) == []
     assert "Nothing was saved" in await wrong.text()
+    # the refusal sits in the form that shows the rule: Escape keeps that sheet open
+    assert alerts_in_forms(await wrong.text()) == [True]
     ok = await post(harness, f"{BASE}/new", sending(password=PASSWORD))
     assert ok.status == 303
     (rule,) = rules(harness)
@@ -414,12 +416,15 @@ async def test_reordering_or_removing_a_stop_rule_above_a_sending_rule_needs_the
             "stopper",
             "phone",
         ]
+        # the question sits outside any form: nothing typed is lost, so Escape leaves the sheet
+        assert alerts_in_forms(await response.text()) == [False]
     assert (await post(harness, f"{BASE}/{stopper.rule_id}/disable")).status == 422
     assert (await post(harness, f"{BASE}/{stopper.rule_id}/delete")).status == 422
     assert len(rules(harness)) == 2 and rules(harness)[0].is_enabled
     # with the password it goes through, and the owner is told
     wrong = await post(harness, f"{BASE}/{forward.rule_id}/up", {"password": "wrong"})
     assert wrong.status == 422 and rules(harness)[0].display_name == "stopper"
+    assert alerts_in_forms(await wrong.text()) == [False]
     done = await post(harness, f"{BASE}/{forward.rule_id}/up", {"password": PASSWORD})
     assert done.status == 303 and rules(harness)[0].display_name == "phone"
     assert len(notices(harness)) == n + 1

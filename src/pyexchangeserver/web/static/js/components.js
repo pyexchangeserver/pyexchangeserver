@@ -21,8 +21,9 @@
 
   // Escape leaves a settings sheet only when nothing typed or chosen there would be lost.
   function hasUnsavedChanges(container) {
-    // An alert means a save was refused: the values shown, though rendered as defaults, are not stored.
-    if (container.querySelector('[role="alert"]')) return true;
+    // An alert in a form means its save was refused: the values shown, though rendered as defaults,
+    // are not stored. One outside a form (a list asking for the password) holds back no values.
+    if (container.querySelector('form [role="alert"]')) return true;
     for (const field of container.querySelectorAll("input, textarea, select")) {
       // A half-typed date or time reads as an empty value.
       if (field.validity?.badInput) return true;

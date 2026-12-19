@@ -13,7 +13,7 @@ from pyexchangeserver.web.apps.mail import model
 from pyexchangeserver.web.core.static import STATIC_ROOT
 
 from ..harness import ORIGIN
-from ..helpers import assert_clean_markup
+from ..helpers import alerts_in_forms, assert_clean_markup
 
 LOCAL = "%Y-%m-%dT%H:%M"
 
@@ -159,6 +159,8 @@ async def test_a_schedule_needs_both_dates_end_after_start_and_in_the_future(mai
         text = await response.text()
         assert response.status == 422 and reason in text, (fields, text[:200])
         assert 'class="sheet"' in text
+        # the refusal sits in the form whose values it shows: Escape keeps the sheet open
+        assert alerts_in_forms(text) == [True]
     assert row(harness).state == OofState.SCHEDULED, "a refused form changes nothing"
     bad_audience = await post(
         harness, "/mail/settings/auto-reply", {"enabled": "1", "audience": "everyone"}
