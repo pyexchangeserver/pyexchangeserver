@@ -102,3 +102,57 @@ def test_menus_close_on_an_outside_click_and_escape_and_cancel_closes_a_dialog()
     assert out["afterEscape"] == [False, 2]
     assert out["menuKeys"] == [["last", "first", "trigger"], False, 2]
     assert out["dialogKeys"] == ["cancel", "confirm", "cancel", "restored"]
+
+
+SHEET_HARNESS = r"""
+const fs = require("fs");
+const listeners = {};
+const closed = [];
+const field = { type: "text", tagName: "TEXTAREA", value: "Away until Monday", defaultValue: "Away until Monday" };
+const box = { type: "checkbox", tagName: "INPUT", checked: false, defaultChecked: false };
+const option = { selected: true, defaultSelected: true };
+const choice = { type: "select-one", tagName: "SELECT", options: [option] };
+const sheet = {
+  querySelector: (sel) => (sel === ".sheet-close" ? { click() { closed.push(true); } } : null),
+  querySelectorAll: (sel) => (sel === "input, textarea, select" ? [field, box, choice] : []),
+};
+global.document = {
+  addEventListener: (name, fn) => { listeners[name] = fn; },
+  querySelectorAll: () => [],
+  querySelector: (sel) => (sel === ".sheet" ? sheet : null),
+};
+eval(fs.readFileSync(process.argv[1], "utf8"));
+function escape(extra = {}) {
+  listeners.keydown({ key: "Escape", target: { closest: () => null }, preventDefault() {}, ...extra });
+  return closed.length;
+}
+const out = {};
+field.value = "Away until Tuesday";
+out.typed = escape();
+field.value = field.defaultValue;
+box.checked = true;
+out.ticked = escape();
+box.checked = false;
+option.selected = false;
+out.chosen = escape();
+option.selected = true;
+out.composing = escape({ isComposing: true });
+out.clean = escape();
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_escape_closes_a_settings_sheet_only_without_unsaved_changes() -> None:
+    assert NODE is not None
+    result = subprocess.run(  # noqa: S603
+        [NODE, "-e", SHEET_HARNESS, str(STATIC_ROOT / "js" / "components.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    out = json.loads(result.stdout)
+    # Typed text, a ticked box or another choice stays; so does an input method's Escape.
+    assert [out["typed"], out["ticked"], out["chosen"], out["composing"]] == [0, 0, 0, 0]
+    assert out["clean"] == 1

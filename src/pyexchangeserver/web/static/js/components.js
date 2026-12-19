@@ -9,6 +9,20 @@
     return Array.from(container.querySelectorAll(focusable)).filter(el => el.getClientRects().length);
   }
 
+  // Escape leaves a settings sheet only when nothing typed or chosen there would be lost.
+  function hasUnsavedChanges(container) {
+    for (const field of container.querySelectorAll("input, textarea, select")) {
+      if (field.type === "checkbox" || field.type === "radio") {
+        if (field.checked !== field.defaultChecked) return true;
+      } else if (field.tagName === "SELECT") {
+        if (Array.from(field.options).some(option => option.selected !== option.defaultSelected)) return true;
+      } else if (field.type !== "hidden" && field.value !== field.defaultValue) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function closeMenus(except) {
     for (const menu of document.querySelectorAll("details.menu[open]")) {
       if (menu !== except) menu.removeAttribute("open");
@@ -66,7 +80,8 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented) return;
+    // An input method uses Escape and the arrow keys to edit or cancel what it is composing.
+    if (event.defaultPrevented || event.isComposing) return;
     const menu = event.target?.closest?.("details.menu");
     if (menu && ["ArrowDown", "ArrowUp"].includes(event.key) &&
         event.target.matches("summary, a, button")) {
@@ -95,9 +110,13 @@
     const surface = dialog || document.querySelector(".sheet");
     if (!surface) return;
     if (event.key === "Escape") {
-      event.preventDefault?.();
-      if (dialog) dismiss(dialog);
-      else surface.querySelector(".sheet-close")?.click();
+      if (dialog) {
+        event.preventDefault?.();
+        dismiss(dialog);
+      } else if (!hasUnsavedChanges(surface)) {
+        event.preventDefault?.();
+        surface.querySelector(".sheet-close")?.click();
+      }
       return;
     }
     const items = visibleControls(surface);

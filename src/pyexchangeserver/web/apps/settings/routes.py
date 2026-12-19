@@ -5,11 +5,14 @@ from __future__ import annotations
 from aiohttp import web
 
 from ...core.dbwork import DbWork
+from ...core.prefs import WEEK_START_CHOICES
 from ...core.render import Page, redirect, render_page
 from ...core.sessions import delete_other_sessions, delete_user_session, session_of
 from ...core.twostep import two_step_status
 from .model import save_regional, signed_in_browsers
 from .views import settings_content
+
+NOT_SAVED = "Check your time zone, clock and first day. Nothing was saved."
 
 
 class SettingsRoutes:
@@ -47,14 +50,15 @@ class SettingsRoutes:
         zone, clock, week = (form.get(key) for key in ("timezone", "clock", "week_start"))
         if not isinstance(zone, str) or not isinstance(clock, str) or not isinstance(week, str):
             return await self._page(request, "Choose a time zone, clock and first day of the week.")
+        # Calendar offers only these days: another stored day would show no choice there.
+        if week not in {str(day) for day in WEEK_START_CHOICES}:
+            return await self._page(request, NOT_SAVED)
         try:
             await self.dbwork.write(
                 save_regional, info.user_id, zone, clock, week, key=info.id_hash
             )
         except ValueError:
-            return await self._page(
-                request, "Check your time zone, clock and first day. Nothing was saved."
-            )
+            return await self._page(request, NOT_SAVED)
         return redirect(request, "/settings?saved=regional#regional")
 
     async def post_signout_one(self, request: web.Request) -> web.Response:

@@ -49,6 +49,11 @@ async def test_settings_and_calendar_share_regional_preferences(make_web: WebFac
     assert 'name="user-timezone" content=""' in await (await other.get("/settings")).text()
     calendar = parse(await (await client.get("/calendar/settings?section=formats")).text())
     assert calendar.xpath('//select[@name="timezone"]/option[@selected]/@value') == ["Asia/Tokyo"]
+    # Both pages offer the same first days of the week, so neither shows a day the other lacks.
+    week = parse(await (await client.get("/calendar/settings?section=appearance")).text())
+    offered = week.xpath('//select[@name="week_start"]/option/@value')
+    assert tree.xpath('//select[@name="week_start"]/option/@value') == offered == ["0", "1", "6"]
+    assert week.xpath('//select[@name="week_start"]/option[@selected]/@value') == ["1"]
 
 
 async def test_regional_preferences_require_an_account(make_web: WebFactory) -> None:
@@ -66,7 +71,12 @@ async def test_regional_post_is_protected_and_atomic(make_web: WebFactory) -> No
     client = harness.client
     assert (await client.post(PATH, data=CHOICES, headers={"Origin": ORIGIN})).status == 403
     headers = {"Origin": ORIGIN, "X-CSRF-Token": await harness.csrf_token(client)}
-    for invalid in ({"timezone": "Unknown"}, {"clock": "other"}, {"week_start": "7"}):
+    for invalid in (
+        {"timezone": "Unknown"},
+        {"clock": "other"},
+        {"week_start": "7"},
+        {"week_start": "3"},  # a day Calendar does not offer
+    ):
         result = await client.post(PATH, data=CHOICES | invalid, headers=headers)
         assert result.status == 422
         assert "Nothing was saved" in await result.text()

@@ -38,6 +38,8 @@ CLOCK_KEY: Final = "clock"
 
 DEFAULT_TIMEZONE = "Europe/London"
 DEFAULT_WEEK_START = 0
+#: The first days of the week the web apps offer: Sunday, Monday and Saturday.
+WEEK_START_CHOICES = (0, 1, 6)
 DEFAULT_CLOCK = "12"
 CLOCKS = ("12", "24")
 

@@ -28,7 +28,7 @@ from htpy import (
 
 from ...core.components.icons import icon
 from ...core.components.shell import APPS_BY_SLUG
-from ...core.prefs import SharedPrefs
+from ...core.prefs import WEEK_START_CHOICES, SharedPrefs
 from ...core.security import CSRF_FIELD
 from ...core.twostep import TwoStepStatus
 from .app_password_views import APP_PASSWORDS_PATH, TWO_STEP_NOTE
@@ -147,8 +147,8 @@ def _regional(prefs: SharedPrefs, csrf_token: str, error: str, saved: bool) -> E
                 label(for_="account-week")["Week starts on"],
                 select("#account-week", name="week_start")[
                     [
-                        option(value=str(i), selected=prefs.week_start == i)[day]
-                        for i, day in enumerate(days)
+                        option(value=str(i), selected=prefs.week_start == i)[days[i]]
+                        for i in WEEK_START_CHOICES
                     ]
                 ],
             ],

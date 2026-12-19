@@ -53,6 +53,7 @@ from ...core.components.segmented import Segment, segmented_control
 from ...core.components.sheet import SheetSection, settings_sheet
 from ...core.components.shell import APPS_BY_SLUG
 from ...core.dates import MONTHS, WEEKDAYS, clock_time
+from ...core.prefs import WEEK_START_CHOICES
 from ...core.render import Page
 from ...core.security import CSRF_FIELD
 from .layout import Block, blocks_for_day, rows_on_day
@@ -1716,7 +1717,7 @@ def settings_content(
                 select("#set-week", name="week_start")[
                     [
                         option(value=str(d), selected=d == week_start)[DAY_NAMES[d]]
-                        for d in (0, 1, 6)
+                        for d in WEEK_START_CHOICES
                     ]
                 ],
             ],
@@ -1726,7 +1727,7 @@ def settings_content(
         input(type="hidden", name="section", value=section_key),
         p(".cal-settings-intro")[
             "These preferences apply across webmail. Manage them together in ",
-            a(href="/settings#regional")["Time & region"],
+            a(href="/settings#regional")["Date and time"],
             ".",
         ]
         if section_key != "events"
