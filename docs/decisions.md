@@ -48,7 +48,7 @@ submission. Older devices can use `PYEXCHANGE_SMTP_MX_AUTH=1` with STARTTLS on p
 **Out of Office.** Delivering a letter to the Inbox doesn't establish who sent it. For
 external automatic replies, our receiving server must see an SPF or DKIM pass aligned with
 the From domain. Some legitimate forwarded mail misses a reply as a result. This supersedes
-PD-6. Removing the alignment check in `store_delivery` would again allow replies to
+PD-6's Out-of-Office choice. Removing the alignment check in `store_delivery` would again allow replies to
 unverified senders.
 
 ## PD-21 Keep edits made after a retried Add
@@ -189,8 +189,8 @@ An iPhone can rename someone without sending `FileAs`. A contact created on the 
 kept the old surname in both FileAs and DisplayName after such a rename.
 
 When first, middle or last name, suffix or company changes, `ContactsClass.update` checks
-what the old name would have produced. If the omitted FileAs matches that exactly,
-`contactfields.recomposed_file_as` rebuilds it from the new parts. It uses the stored
+what the old name would have produced. If the stored FileAs matches that exactly,
+`contactfields.renamed_file_as` rebuilds it from the new parts. It uses the stored
 `FileAsMapping` via `compose_file_as` or the default “Last, First” from `effective_names`.
 
 Preserve an explicit custom string and the mapping `None`. Drop an empty computed value

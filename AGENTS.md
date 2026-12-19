@@ -2,7 +2,7 @@
 
 pyexchangeserver: an Exchange-protocol server (EAS 16.1, EWS, Autodiscover) with SMTP and a web UI, in
 Python 3.12+, SQLite through SQLAlchemy. Code in `src/pyexchangeserver/` (layout: `docs/architecture.md`),
-tests in `tests/` (layout and layers: `docs/testing.md`).
+tests in `tests/` (layout: `tests/README.md`; running them: `docs/testing.md`).
 
 * Use `uv` (`uv sync`, `uv run ...`). Before a commit: `uv run ruff format --check .`, `uv run ruff check`,
   `uv run ty check` and the tests the change touches plus their neighbouring files. The whole suite

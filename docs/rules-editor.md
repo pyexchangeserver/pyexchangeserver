@@ -178,7 +178,8 @@ resubmitted unchanged while awaiting confirmation stays off without another noti
 
 Forward and template replies use the mailbox owner's primary address. Redirect
 preserves the original message and DKIM signature, rewrites the envelope sender
-with SRS and adds an ARC seal when outbound signing and the authentication service ID are configured.
+with SRS and adds an ARC seal when DKIM signing is configured and inbound authentication
+stamped the message.
 The server doesn't add its own DKIM signature to the
 original. Rule sends use the existing durable `composing` queue.
 

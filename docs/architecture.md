@@ -82,7 +82,7 @@ recipients only. The path through `smtp/inbound.py` explains where to look when 
 |---|---|---|
 | Connection and envelope | Cap connections, messages, recipients and refusals. Check whether the client claims the server's own name. | `smtp/limits.py`, `smtp/helo.py` |
 | Message data | Read SMTP DATA into one buffer. Check SPF, DKIM and ARC, streaming the body through signature verification. Evaluate DMARC using the Public Suffix List. | `smtp/datastage.py`, `smtp/instream.py` |
-| Filtering | If enabled, ask rspamd for a score and action. Greylisting asks a first-time sender to retry. Junk and Not Junk actions train the filter. | `rspamd.py`, `smtp/greylist.py` |
+| Filtering | If enabled, ask rspamd for a score and action. Greylisting asks a suspicious first-time sender to retry (rspamd's greylist verdict). Junk and Not Junk actions train the filter. | `rspamd.py`, `smtp/greylist.py` |
 | Delivery | Add `Authentication-Results`, parse MIME once and file each recipient's copy. | `delivery.py` |
 | Inbox rules | Apply moves, copies, read flags, deletion, categories, forwards, redirects and replies. | `rules/engine.py` |
 
