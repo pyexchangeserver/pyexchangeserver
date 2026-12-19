@@ -1,84 +1,98 @@
 # pyexchangeserver
 
-A self-hosted mail, calendar and contacts server that speaks Microsoft Exchange's protocols, so the apps that
-come with an iPhone, an iPad and a Mac (Mail, Calendar, Contacts, Reminders and Notes) work with it as they do
-with Exchange: push mail, meeting invitations, shared free/busy, the address book, tasks and notes, all in sync.
+**One Exchange account for Mail, Calendar, Contacts, Reminders and Notes on your iPhone,
+iPad and Mac. You run the server.**
 
-* **Exchange ActiveSync 16.1** for iOS and iPadOS, **Exchange Web Services** and **Autodiscover** for macOS;
-* **SMTP**: receiving on port 25 with SPF, DKIM, DMARC and ARC checks, greylisting and optional rspamd; sending
-  with DKIM signatures per domain; authenticated submission on 587 and 465;
-* a **web UI** (mail, calendar, contacts, reminders, notes) and an **admin panel** with two-step sign-in;
-* **send later**: schedule a message from the web or with an Outlook-style deferred-send time, up to a year ahead
-  (see [docs/send-later.md](docs/send-later.md));
-* several mail domains and aliases, inbox rules (edited in webmail Settings > Rules or in Outlook, one shared
-  set), forwarding and redirect with SRS and ARC, with safeguards (password to enable a sending rule, notice mail,
-  an admin switch for outside forwarding, rate caps), Out-of-Office;
-* a first-run setup wizard, Let's Encrypt certificates, backups with Litestream.
+I wanted to accept a meeting on my phone, open my Mac and see the right time, even after
+the organiser moved it. I also wanted to set up my own address once on each device and
+keep using the apps that came with it.
 
-It is written in Python, keeps everything in one SQLite database, and runs as one process.
+IMAP solved the mail part. Getting the rest to work together is why I wrote
+pyexchangeserver from scratch. It started on a small VM for my own mail. Today you can
+run it for yourself, your family or a small team.
 
-## Status
+[Try it locally](#try-it-locally) · [Set up your server and devices](docs/getting-started.md) ·
+[Check client support](docs/protocol-coverage.md) · [Release notes](CHANGELOG.md)
 
-Young, with one maintainer, and in daily use on a small installation. The target is Apple's built-in clients:
-nothing else is promised. Outlook for Mac is not supported (it needs a Microsoft 365 activation before it will
-talk to any server), and there is no IMAP or POP3. See [docs/protocol-coverage.md](docs/protocol-coverage.md)
-for what is implemented and what is not.
+![Webmail home with the five apps and shortcuts to write a message, create an event or add a contact](docs/images/webmail.png)
+
+## What you get
+
+- **On your devices** you get push mail, meeting invitations, free/busy lookups, contacts,
+  tasks and notes. The iPhone and iPad use Exchange ActiveSync 16.1. The Mac uses Exchange
+  Web Services. Autodiscover helps them find your server.
+- **In a browser** you can use all five apps, [schedule a message](docs/send-later.md),
+  set an out-of-office reply or [file incoming mail automatically](docs/rules-editor.md).
+- **On your server** one Python process and a SQLite database handle multiple domains,
+  aliases, SMTP delivery and authenticated submission. The web admin panel takes care of
+  users, DNS checks and the mail queue. The setup wizard can arrange certificates through
+  Let's Encrypt.
+
+This is a young project with one maintainer. Apple's built-in apps are the clients I use
+and test. There's no IMAP or POP3 service, and Outlook for Mac is unsupported. If other
+people rely on your mail, [check the limits](docs/protocol-coverage.md) and try their
+actual devices before moving your domain.
+
+## Try it locally
+
+The screenshot shows the web interface in this source tree. The published 0.1.5 image
+has the earlier layout.
+
+You can explore webmail without a domain or a public server. With Python 3.12 or later,
+[uv](https://docs.astral.sh/uv/) and Git installed, run
+
+```bash
+git clone https://github.com/pyexchangeserver/pyexchangeserver.git
+cd pyexchangeserver
+uv run python scripts/web_dev_instance.py
+```
+
+Open [local webmail](http://127.0.0.1:18444/signin) on the same computer. Use the
+`bob@example.invalid` password printed in your terminal. Open a message, try a reply and
+check the local mail sink the script prints. Outgoing messages stay on your machine.
+Press Ctrl+C to stop. This demo uses disposable accounts, sample data and plain HTTP
+on loopback. Keep it local. To try a particular branch, check it out before starting
+the script.
 
 ## Install
 
-The recommended way is the published container image on **rootless Docker** with one volume:
+[Start with a test mailbox](docs/getting-started.md) or go straight to
+[rootless Docker](docs/install-docker.md) or [systemd](docs/install-systemd.md).
+**Leave your current MX record in place** while you check port 25, client IP addresses,
+DNS and backups. The [mail delivery guide](docs/dns-and-deliverability.md) walks through
+the switch.
 
-```bash
-git clone https://github.com/pyexchangeserver/pyexchangeserver && cd pyexchangeserver
-echo "PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.5" > .env
-docker compose pull && docker compose up -d
-docker compose logs pyexchange          # the setup URL and a one-hour token
-```
-
-Read [docs/install-docker.md](docs/install-docker.md) **before** the first start: a mail server must see each
-client's real address, and rootless Docker hides it unless its port driver is set up. A systemd install is the
-alternative: [docs/install-systemd.md](docs/install-systemd.md). Then publish the DNS records the wizard lists
-([docs/dns-and-deliverability.md](docs/dns-and-deliverability.md)), MX last.
-
-**Connecting a device after setup or an upgrade.** If you use two-step sign-in, open webmail and
-go to **Settings → App passwords**. Generate one password for each iPhone, Mac or SMTP client.
-Use it with your existing address in the device's account settings. Your regular password still
-signs you in to webmail. See [device sign-in and revocation](docs/operations.md#app-passwords).
+**Upgrading to 0.1.5?** If you use two-step sign-in, create an
+[app password for each device](docs/operations.md#app-passwords) in webmail. Your usual
+password and code still get you into the browser.
 
 ## Documentation
 
-| | |
+| I want to… | Read |
 |---|---|
-| [install-docker.md](docs/install-docker.md), [install-systemd.md](docs/install-systemd.md) | installing |
-| [dns-and-deliverability.md](docs/dns-and-deliverability.md) | DNS records, reverse DNS, getting mail delivered |
-| [operations.md](docs/operations.md) | the admin panel, backups, upgrades, monitoring, the command line |
-| [configuration.md](docs/configuration.md) | every setting |
-| [architecture.md](docs/architecture.md) | how the server is built |
-| [protocol-coverage.md](docs/protocol-coverage.md) | what each protocol and client gets |
-| [testing.md](docs/testing.md) | the tests, the coverage figure, the Interop suites |
-| [protocol-specs.md](docs/protocol-specs.md) | the Microsoft specifications it is written against |
+| Add a phone, check invitations or find a setting | [Getting started](docs/getting-started.md) |
+| Reach other mail servers and stay out of junk | [DNS and delivery](docs/dns-and-deliverability.md) |
+| Add users, back up, restore or upgrade | [Operations](docs/operations.md) · [Configuration](docs/configuration.md) |
+| Follow a message through the server | [Architecture](docs/architecture.md) · [Design decisions](docs/decisions.md) |
+| Check a client or protocol detail | [Coverage and limits](docs/protocol-coverage.md) · [Microsoft specifications](docs/protocol-specs.md) |
 
 ## Tests
 
-About 27 000 tests (27 212 for this release) in three layers: unit and integration tests by area; Microsoft's own **Interop protocol test
-suites**, run against a live server on Windows runners, which are the acceptance gate for protocol behaviour;
-and the traffic of a real iPhone and a real Mac, recorded, stripped of anything personal and replayed against
-a fresh server. Every EAS and EWS response a test produces is also validated against Microsoft's schemas.
+A meeting invitation is a good example of why the tests go beyond individual requests.
+A phone might accept an invitation, sync the event and later receive a change to just one
+occurrence. The sequence matters.
 
-Line coverage of the server's code is **96.0 %** on the release commit, measured with the whole suite:
-
-```bash
-uv sync
-scripts/test_in_image.sh     # the whole suite with coverage, on the shipped Python, in Docker (about three hours on two cores)
-```
-
-[docs/testing.md](docs/testing.md) gives the figure per layer and says exactly what is measured.
+The suite includes ordinary unit and integration tests, replays of sanitised traffic from
+a real iPhone and Mac, and selected Microsoft Interop protocol tests on Windows. See
+[how we test](docs/testing.md) for commands, what the recordings cover and how coverage
+is measured.
 
 ## Contributing and security
 
-Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately:
-[SECURITY.md](SECURITY.md). Third-party software and data: [THIRD_PARTY.md](THIRD_PARTY.md).
+[Report a bug or contribute a fix](CONTRIBUTING.md). Please
+[report security problems privately](SECURITY.md) and keep real mail and device recordings
+out of public issues.
 
 ## Licence
 
-MIT: [LICENSE](LICENSE).
+[MIT](LICENSE) · [Third-party software and data](THIRD_PARTY.md)

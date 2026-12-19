@@ -1,258 +1,238 @@
-# Architecture
+# How the server works
 
-This page describes how the server is built, for someone who wants to run it, review it or change it. It
-describes the code as it is. The protocol lists are in [protocol-coverage.md](protocol-coverage.md); how the
-tests are arranged is in [testing.md](testing.md).
+You flag a message on your iPhone. A moment later it appears flagged in Mail on your Mac. The phone uses
+Exchange ActiveSync (EAS), the Mac uses Exchange Web Services (EWS), and both read the same row in SQLite.
+Webmail reads it too. To understand a discrepancy, follow one change through the system.
+
+| What you want to trace | Start here |
+|---|---|
+| A change that reached one device but missed another | [How a change reaches a device](#how-a-change-reaches-a-device) |
+| An incoming message, rule or automatic reply | [Receiving mail](#receiving-mail) |
+| A draft, a delayed send or a bounce | [Sending mail](#sending-mail) |
+| An invitation or a recurring event | [Meetings and time zones](#meetings-and-time-zones) |
+| Connection failures at setup or after an upgrade | [Startup and ports](#startup-and-ports) and [sign-in](#sign-in-and-access) |
+| A browser feature or a maintenance job | [Web apps and administration](#web-apps-and-administration) |
+| The module or test to change | [Source map](#source-map) and [testing guide](testing.md) |
 
 ## One process
 
-pyexchangeserver is a single Python process (`pyexchange`, `src/pyexchangeserver/__main__.py`) built on
-asyncio. It holds:
+The `pyexchange` command starts an asyncio process. It runs the HTTP and SMTP listeners, the outbound queue,
+and background work such as certificate renewal, EWS subscription expiry and blob cleanup. A basic install
+needs only the process and its database. You can add rspamd for filtering, Litestream for backups and a monitor
+for operational checks. [Entry point](../src/pyexchangeserver/__main__.py)
 
-* the HTTP front: Exchange ActiveSync (EAS) at `/Microsoft-Server-ActiveSync`, Exchange Web Services (EWS) at
-  `/EWS/Exchange.asmx`, Autodiscover at `/autodiscover/autodiscover.xml` (and a JSON form), and, when
-  `PYEXCHANGE_WEB_PORT` is set or direct mode is on, the web UI (webmail, calendar, contacts, reminders, notes,
-  settings) and the admin panel;
-* an inbound SMTP listener (aiosmtpd) for mail from other servers, and two authenticated submission listeners
-  for mail clients: STARTTLS on the submission port and implicit TLS on the SMTPS port;
-* the outbound relay: a periodic worker that drains the send queue and delivers each message;
-* small periodic tasks: pruning idle EWS notification subscriptions, reloading a renewed TLS certificate,
-  renewing the certificate in direct mode, and reclaiming blobs that nothing refers to any more.
-
-Everything shares one SQLite database. There is no separate mail store, queue or cache service. The one
-optional outside helper is rspamd, which scores inbound mail when `PYEXCHANGE_RSPAMD_URL` is set.
-
-```
-                     Apple clients                       other mail servers
-         iPhone/iPad (EAS 16.1)   Mac (EWS)  browser        |            ^
-                    |                |          |           v 25         | outbound
-                    v                v          v      +---------+   +-------------+
-              +-----------------------------------+    | inbound |   |    relay    |
-              |  HTTP front (aiohttp)             |    |  SMTP   |   | smarthost   |
-              |  EAS | EWS | Autodiscover | web   |    +----+----+   | or direct MX|
-              +----------------+------------------+         |        +------^------+
-   587 / 465 submission ------+ |                            |               |
-   (authenticated SMTP)       | |                            v               |
-                              v v                +--------------------+     |
-                        +---------------+        |  delivery, rules,  |     |
-                        |  submission   |------->|  meetings, OOF     |     |
-                        |  (one gate)   |        +---------+----------+     |
-                        +-------+-------+                  |                |
-                                |                          v                |
-                                |             +---------------------------+ |
-                                +------------>|  store (SQLite, SQLAlchemy)|-+
-                                  send queue  |  items, blobs, sync state  |
-                                              +---------------------------+
+```mermaid
+flowchart TD
+    phone[iPhone or iPad] -->|EAS| http[HTTP and Autodiscover]
+    mac[Mac] -->|EWS| http
+    browser[Browser] --> web[Web apps]
+    smtp[Mail client] -->|587 or 465| submit[Submission]
+    http --> submit
+    web --> submit
+    mx[Other mail servers] -->|25| inbound[SMTP checks]
+    inbound --> delivery[Local delivery and rules]
+    submit -->|Local recipients| delivery
+    submit -->|Remote recipients| queue[Outbound queue in SQLite]
+    delivery --> store[(Mailbox data in SQLite)]
+    http <--> store
+    web <--> store
+    queue --> relay[Relay]
+    relay -->|Direct MX or smarthost| mx
 ```
 
-### Ports and TLS modes
+## How a change reaches a device
 
-The ports are settings (`src/pyexchangeserver/config.py`). The defaults are chosen for a process that does not
-run as root: HTTPS on 8443, inbound SMTP on 8025, submission on 1587, SMTPS on 1465. The Docker image
-(`Dockerfile`, `compose.yaml`) listens on 8443, 8080, 2525, 2587, 2465 and 8445 inside the container and the
-compose file publishes them as 443, 80, 25, 587, 465 and 8445. Port 8445 serves the first-run wizard.
+1. **Read the request.** The phone sends a `Sync` command to `/Microsoft-Server-ActiveSync`. The server
+   decodes WBXML, checks the account and opens the target mailbox. On a Mac, SOAP operations arrive at
+   `/EWS/Exchange.asmx`. Each protocol translates between its wire format and the shared mailbox model.
+2. **Write once.** `store/service.py` assigns a change number and updates the item. A deletion leaves a
+   tombstone so a device that was offline can remove its copy. SQLite allows one writer at a time. The
+   server uses SQLAlchemy 2, write-ahead logging (WAL), foreign keys, a busy timeout and separate read
+   sessions. Long polls spend most of their time asleep.
+3. **Wake listeners after commit.** `store/changes.py` publishes a notification on the in-process bus in
+   `eas/notify.py`. This wakes pending EAS `Ping` requests and EWS streaming subscriptions.
+4. **Read the changes.** The Mac calls `SyncFolderItems` with the last sync state it received.
+   `store/sync.py` returns changes after the last acknowledged position, called the watermark. The same
+   engine feeds EAS `Sync` and the folder hierarchy operations `FolderSync` and `SyncFolderHierarchy`.
+   The protocol layers also track device state, filters and page boundaries.
 
-There are two ways to face the internet:
+**After restoring a database**, run `pyexchange-admin reset-sync --all`. A backup can roll the change counter
+back while a phone still has a newer token. Resetting each mailbox's random sync epoch invalidates old tokens
+and makes devices resynchronise. The server needs the operator to signal a restore. [Recovery procedures](operations.md)
 
-* **Direct mode** (`PYEXCHANGE_DIRECT_TLS`, set by the setup wizard). The server terminates TLS itself. One
-  TLS listener serves two applications chosen by the `Host` header: the web host goes to the web UI and the
-  admin panel, any other host goes to the protocol app (`src/pyexchangeserver/direct.py`). A plain listener on
-  the HTTP port answers ACME HTTP-01 challenges and redirects everything else to HTTPS. The server orders its
-  Let's Encrypt certificate through the wizard and renews it daily (`certrenewal.py`), and picks up a renewed
-  certificate without a restart (`tlsreload.py`). The client address is the socket's peer.
-* **Behind a reverse proxy.** The proxy terminates TLS and forwards to the HTTP listener (and to the web
-  listener on `PYEXCHANGE_WEB_PORT`). `PYEXCHANGE_TRUSTED_PROXIES` names the proxies whose `X-Real-IP` and
-  `X-Forwarded-For` headers are believed; without it the per-IP login limiter for EAS and EWS is off, because
-  every request would appear to come from the proxy (`httpguard.py`). Setting `PYEXCHANGE_WEB_PORT` also
-  requires `PYEXCHANGE_WEB_ORIGIN` and `PYEXCHANGE_TRUSTED_PROXIES`; the server refuses to start without them
-  (`Config.web_startup_errors`). SMTP is never behind the HTTP proxy: ports 25, 587 and 465 are bound by the
-  server (or published by Docker).
+### What an item contains
 
-If the HTTP listener has a certificate and key (`PYEXCHANGE_TLS_CERT`, `PYEXCHANGE_TLS_KEY`) it serves TLS
-itself; otherwise it serves plain HTTP for a proxy.
+A mailbox contains folders, and each folder contains items. A message, appointment, contact, task or note has
+an `item` row for common values such as subject, class, flags and dates. Additional properties live in
+`item_property`. Recipients and attachments have their own tables. Shared modules such as `contactfields.py`,
+`taskstate.py` and `appointments.py` keep names, dates and other behaviour consistent across clients.
 
-### First-run setup mode
+The original MIME bytes are authoritative for mail. The store identifies content by SHA-256 and counts its
+references in `blob`. A write-once `blob_data` row holds the bytes. Incremental I/O keeps large attachments
+from occupying several buffers at once. After the last reference disappears, the server reclaims the data
+in batches after commit. Startup and the relay loop also collect leftovers after a crash.
+[Models](../src/pyexchangeserver/store/models.py) · [Blob store](../src/pyexchangeserver/store/blobstore.py) · [I/O](../src/pyexchangeserver/store/blobio.py) · [Cleanup](../src/pyexchangeserver/store/garbage.py)
 
-If `PYEXCHANGE_SETUP_PORT` is set, the database has no user and `setup_complete` is not recorded, the process
-starts only the setup wizard (`src/pyexchangeserver/setup/`) on that port. In that mode there is no SMTP, EAS,
-EWS or web UI. The wizard checks DNS and ports (`setup/preflight.py`), orders a certificate, creates the first
-administrator and records the settings, and the process then restarts into normal operation. In Docker the
-restart is the container's own restart policy.
+## Receiving mail
 
-## The store
+Other servers deliver to port 25. For an unauthenticated sender, the inbound listener accepts local
+recipients only. The path through `smtp/inbound.py` explains where to look when mail is delayed or goes to Junk.
 
-`src/pyexchangeserver/store/` is the protocol-agnostic core. Nothing in it imports EAS, EWS, SMTP or the web
-packages; those are projections over the model it defines.
+| Step | What happens | Code |
+|---|---|---|
+| Connection and envelope | Cap connections, messages, recipients and refusals. Check whether the client claims the server's own name. | `smtp/limits.py`, `smtp/helo.py` |
+| Message data | Read SMTP DATA into one buffer. Check SPF, DKIM and ARC, streaming the body through signature verification. Evaluate DMARC using the Public Suffix List. | `smtp/datastage.py`, `smtp/instream.py` |
+| Filtering | If enabled, ask rspamd for a score and action. Greylisting asks a first-time sender to retry. Junk and Not Junk actions train the filter. | `rspamd.py`, `smtp/greylist.py` |
+| Delivery | Add `Authentication-Results`, parse MIME once and file each recipient's copy. | `delivery.py` |
+| Inbox rules | Apply moves, copies, read flags, deletion, categories, forwards, redirects and replies. | `rules/engine.py` |
 
-* **Database.** SQLite through SQLAlchemy 2, in WAL mode with a busy timeout and enforced foreign keys
-  (`store/database.py`). One writer at a time is the design: long-polling clients mean many idle connections
-  and few writes. Reads use their own sessions.
-* **Schema and migrations.** The models are in `store/models.py`. On start the server creates any missing
-  tables (`init_schema`). Changes to existing tables are Alembic migrations in `migrations/versions/`; the
-  systemd deploy tooling runs `alembic upgrade head` before it restarts the server. The Docker image carries
-  `alembic.ini` and the migrations; the Docker install guide says how an upgrade applies them.
-* **Item model.** A mailbox holds folders; a folder holds items. Every kind of item (mail, appointment,
-  contact, task, note) is one `item` row with a small set of common columns (class, subject, dates, flags) plus
-  a property bag: `item_property` rows of key and value. Protocol-specific fields live in the bag, so EAS, EWS
-  and the web UI read and write the same stored item and differ only in how they translate it. Recipients and
-  attachments have their own tables. Shared rules for what a contact or a task is called live in top-level
-  modules (`contactfields.py`, `taskstate.py`, `appointments.py`) so the front ends do not carry copies.
-* **Blob store.** Message bodies and attachment content are stored once by SHA-256 in `blob`, with the bytes in
-  a write-once `blob_data` row and a reference count (`store/blobstore.py`). Bytes move through SQLite's
-  incremental blob I/O so a large message is not copied several times in memory (`store/blobio.py`). A blob
-  whose last reference goes is deleted after the commit, in batches (`store/garbage.py`); a startup pass and
-  the relay loop reclaim what a crash left behind. The raw message bytes are kept authoritative.
-* **Change tracking and sync.** Every mutation goes through `store/service.py`, which allocates a change number
-  and stamps the rows; deletions leave tombstones. The sync engine (`store/sync.py`) answers "the ordered
-  changes in this scope since this watermark" for both EAS Sync/FolderSync and EWS SyncFolderItems /
-  SyncFolderHierarchy. Each mailbox has a random sync epoch, carried in every token, so after a database is
-  restored from a backup (with the change counter rolled back) `pyexchange-admin reset-sync --all` rolls them and
-  clients resynchronise instead of silently missing changes (`store/epoch.py`); the server does not detect a restore itself. Device records, held Ping requests and the per-client state are tables too.
-* **Change notification.** After a commit, `store/changes.py` wakes the EAS Ping long-polls and the EWS
-  streaming subscriptions through the in-process notification bus (`eas/notify.py`).
+A rule can generate a new message. Delivery records that work during the transaction and `pendingsend.py`
+composes it after commit. Sender Rewriting Scheme (SRS) rewrites the envelope sender for forwarding and
+redirection. Redirects can carry an ARC seal. `oof.py` handles Out of Office settings for both protocols.
+An external automatic reply requires a local SPF or DKIM pass aligned with the From domain. A message can
+reach the Inbox and still fail this test. [Mail decisions](decisions.md) · [Rules editor](rules-editor.md)
 
-## Inbound mail
+For a delivery check, an administrator can open a temporary probe address. `adminops/probes.py` reports
+arrival and the authentication results, then discards the message.
 
-Port 25 is served by `smtp/inbound.py` (an aiosmtpd handler) with limits in `smtp/limits.py` (connections,
-messages and recipients per client, refused recipients per session) and a replacement for aiosmtpd's DATA stage
-that reads a message into one buffer (`smtp/datastage.py`). It accepts mail only for local recipients; it is
-not a relay. For each message it:
+## Sending mail
 
-1. checks the HELO name against a forgery of this server's own name (`smtp/helo.py`);
-2. verifies SPF, DKIM and ARC and evaluates DMARC with the Public Suffix List, over the body in pieces
-   (`smtp/instream.py`) so a large message is never copied whole;
-3. asks rspamd for a score and an action when configured (`rspamd.py`), and honours its request to defer a
-   suspicious first-time sender (greylisting, `smtp/greylist.py`); the user's Junk and Not-Junk moves teach
-   rspamd;
-4. adds an `Authentication-Results` header and files the message in each recipient's Inbox through
-   `delivery.py`, which parses the MIME once and stores the item through the store's write path.
+Start with `smtp/submission.py` and its `submit` function. It serves EAS `SendMail`, `SmartReply` and
+`SmartForward`, EWS `CreateItem` and `SendItem` through `outgoing.py`, authenticated SMTP through
+`smtp/msa.py`, and webmail.
 
-Delivery then runs the recipient's inbox rules (`rules/engine.py`: move, copy, mark read, delete, categorise,
-and forward, redirect or reply). A forward or redirect rewrites the envelope sender with SRS so the forwarded
-copy passes SPF at the next hop (`smtp/srs.py`), and a redirect is ARC-sealed (`smtp/arcseal.py`). Those
-messages are recorded during the delivery and composed after it (`pendingsend.py`). Out-of-Office replies come
-from `oof.py`, which both EWS and EAS write the settings for. A meeting invitation in the mail is recognised
-and handled as described below.
+1. `enforce_send_identity` checks that the sender may use the From address. `sendidentity.py` handles the
+   account and its aliases.
+2. `compose.py` builds the message from a stored draft where appropriate. Submission normalises Date and
+   Message-ID and applies header limits.
+3. Local recipients go through delivery. Remote recipients enter the durable `outbound_message` queue.
+   The server files a Sent Items copy when requested. A scheduled message waits in the Outbox until its
+   send time. [Scheduling rules](send-later.md)
+4. `smtp/outbound.py` signs outgoing mail with the sender domain's DKIM key when configured, then sends
+   through `PYEXCHANGE_SMARTHOST` or directly to each destination's MX. `adminops/dkim.py` can reload
+   per-domain keys while the server runs.
 
-Inbound probes (`adminops/probes.py`) are temporary addresses an administrator opens to see a
-test mail arrive and what SPF, DKIM and DMARC said about it; the message itself is discarded.
+**When some recipients get mail and others do not**, check the per-recipient queue state. Temporary failures
+retry only the pending recipients. Permanent failures produce a delivery report in the sender's Inbox
+(`smtp/dsn.py`). For `452 4.5.3 Too many recipients` or a bare `452`, the relay can retry the remaining
+recipients in new transactions on the same connection. It stops after 500 extra rounds, ten minutes, a
+failure, a closed connection or a round without progress. The remaining recipients follow normal backoff.
+[SMTP retry rationale](decisions.md#pd-9-retry-recipient-limits-on-the-same-connection)
 
-## The send path
+**When attachments put pressure on memory**, check the two large-send slots in `smtp/submission.py`.
+A message of at least 1 MiB takes a slot before preparation. After the last large send finishes, `memtrim.py`
+asks the allocator to release memory. [Measure a send](../scripts/send1_measure/README.md)
 
-Every way of sending ends in the same function, `smtp/submission.py:submit`: EAS SendMail, SmartReply and
-SmartForward, EWS CreateItem and SendItem (through `outgoing.py`), authenticated SMTP submission
-(`smtp/msa.py`), and the web UI. The steps are:
+## Meetings and time zones
 
-1. **One identity gate.** `enforce_send_identity` decides which From a client may use: its own address or one
-   of its aliases. No surface is believed, so an authenticated user cannot send as someone else
-   (`sendidentity.py`).
-2. The message is normalised (Date, Message-ID, header size limits) and composed from the stored draft when
-   there is one (`compose.py`).
-3. Recipients on this server are delivered to directly through the inbound path; the rest are written to the
-   `outbound_message` table. A crash never loses accepted mail, because the queue is durable. A copy is saved
-   to Sent Items when the client asks for it.
-4. The relay worker (`smtp/outbound.py`) drains the queue. It signs with the DKIM key of the sender's domain
-   (`adminops/dkim.py` keeps one key per domain and reloads without a restart) and delivers either through a
-   smarthost (`PYEXCHANGE_SMARTHOST`) or straight to each recipient's MX. Status is kept per recipient: a
-   transient failure retries only the recipients still pending, and a permanent failure produces a
-   non-delivery report in the sender's Inbox (`smtp/dsn.py`).
-   A receiving server may take only a few recipients in one transaction and answer `452 4.5.3 Too many
-   recipients` to the rest (Microsoft 365 does, after the first). The relay then starts a new transaction on the
-   same connection for the recipients that got that answer (RFC 5321 section 4.5.3.1.10), again and again while a
-   round delivers to somebody, so one attempt reaches them all instead of one per retry. It stops when a round
-   makes no progress, when the server closes the connection or fails a transaction, after 500 extra rounds or
-   ten minutes; whoever is left is transient and goes by the normal backoff. Only a 452 with the enhanced code
-   4.5.3 (or none) starts a round; every other answer is what it was.
+An invitation arrives as mail and updates a stored appointment. `content/imip.py` reads and writes the
+iCalendar mail format (iMIP). `meetings.py` handles invitations, updates, cancellations and attendee status.
+`meetinganswers.py` handles Accept, Maybe and Decline for a series or a single occurrence. Rooms can
+automatically respond to invitations from within the organisation.
 
-Messages of one megabyte or more take one of two "large send" slots before they are prepared
-(`smtp/submission.py`), and the process hands memory back to the system when no large send is left
-(`memtrim.py`), so a few large attachments from a phone cannot exhaust a small host.
+For a date that appears wrong on one device, check how `content/recurrence.py` and `occurrences.py` expand
+the series and exceptions. `content/calzone.py`, `content/wintz.py`, `content/tzblob.py` and
+`content/windows_zones.py` handle the time zone, Windows identifiers and binary data clients exchange.
+`freebusy.py` answers EWS `GetUserAvailability` and EAS `ResolveRecipients` from stored calendars.
 
-## Meetings and iMIP
+## Startup and ports
 
-Invitations are the same item on every surface. `meetings.py` holds the workflow over the stored appointment:
-the organiser's invitations, updates and cancellations, attendee status tracking, and answering an invitation
-(`meetinganswers.py`: Accept, Maybe, Decline, for the series or one occurrence). `content/imip.py` builds and
-reads iCalendar messages (iMIP); `content/recurrence.py` and `occurrences.py` expand a recurring series into
-occurrences and exceptions; `freebusy.py` answers "when is this person busy" for EWS GetUserAvailability and
-EAS ResolveRecipients from the stored calendars. Time zones are handled in `content/wintz.py`, `tzblob.py` and
-`windows_zones.py` (Windows zone ids and the binary zone blobs Apple clients send). Resource mailboxes (rooms)
-can auto-answer invitations.
+The environment supplies the database URL. At startup the server reads settings stored in the database,
+checks the web configuration and prepares the schema. A new database gets the current schema. Existing
+installations use Alembic migrations under `migrations/versions/`. The systemd deployment tools run
+`alembic upgrade head` before restart. The Docker image carries the migrations and `alembic.ini`.
+[Configuration](configuration.md) · [Docker](install-docker.md) · [systemd](install-systemd.md)
 
-## Authentication and limits
+With `PYEXCHANGE_SETUP_PORT` set, a fresh install enters the setup wizard. It can also resume an interrupted
+setup. The wizard serves HTTPS and ACME challenges, checks DNS and ports, obtains a certificate and creates
+the first administrator. Normal mail and sync services start after the wizard finishes and the supervisor
+restarts the process. [Wizard state](../src/pyexchangeserver/setup/state.py)
 
-The protocols use HTTP Basic or SMTP AUTH over TLS. Account passwords use Argon2id (`security.py`).
-For accounts with two-step sign-in the protocols require a server-generated app password
-(`store/app_passwords.py`). The server checks enrollment before the password cache and reads the
-device credential on every request. An authenticated SMTP connection remembers its credential id
-and rechecks it on each submission. One limiter (`authlimit.py`) counts distinct failed credentials
-per source address and blocks the address with a growing delay. It covers SMTP and, with direct
-TLS or a trusted proxy, EAS, EWS and Autodiscover.
-The web UI has its own sessions, optional two-step sign-in (TOTP) and origin checks (`web/core/`). The admin
-panel can be limited to a list of addresses (`PYEXCHANGE_ADMIN_ALLOW_IPS`).
+| Service | Public port | Docker container | Manual development default |
+|---|---:|---:|---|
+| Exchange and web over direct TLS | 443 | 8443 | Exchange on 8443, web off |
+| ACME and HTTP redirect | 80 | 8080 | Off |
+| Inbound SMTP | 25 | 2525 | 8025 |
+| Submission with STARTTLS | 587 | 2587 | 1587 with a certificate |
+| Submission with implicit TLS | 465 | 2465 | 1465 with a certificate |
+| Setup wizard | 8445 | 8445 | Off |
 
-## The admin panel, the CLI and the helper
+A bare `pyexchange` starts on loopback. Its Exchange listener speaks plain HTTP until you provide a TLS
+certificate and key. A public installation typically uses one of two arrangements.
 
-* `pyexchange-admin` (`src/pyexchangeserver/admin/cli.py`) is the command line: accounts, aliases, mailboxes,
-  DKIM keys, repair and integrity tools, blob-store checks.
-* The admin panel (`web/apps/admin/`) is the same operations in the browser. Both use `adminops/`, which
-  imports the store and the configuration and never the web or protocol packages, so the two surfaces cannot
-  diverge. Long operations (emptying a mailbox, re-reading mail, integrity checks) run one at a time as
-  background jobs (`adminops/jobs.py`). Every change an administrator makes is written to an audit table, and
-  the audit row hashes are also sent to the helper, where the database cannot reach them.
-* **The root helper** (systemd installs only). A server that runs unprivileged and sandboxed cannot restart
-  itself, turn rspamd on, write backup settings or read the journal. `deployment/ops/pyx_admin_helper.py` is a
-  small root service on a Unix socket, started by systemd socket activation. It uses only the standard library,
-  accepts one JSON request per connection from a fixed table of verbs with strict schemas, checks the caller's
-  user id, and never takes a path or a command as an argument. `adminops/helperclient.py` is the server's side.
-  Without the helper the panels show the commands to run by hand. In Docker there is no helper: the process
-  restarts itself and the container's restart policy brings it back (`adminops/selfrestart.py`,
-  `PYEXCHANGE_DEPLOYMENT=docker`).
+* **Direct TLS.** The wizard enables `PYEXCHANGE_DIRECT_TLS`. `direct.py` routes the web host to webmail and
+  admin, and other hosts to the protocol application. Port 80 answers HTTP-01 challenges and redirects
+  other requests to HTTPS. `certrenewal.py` checks for renewal daily. `tlsreload.py` loads renewed
+  certificates without a restart.
+* **Reverse proxy.** The proxy terminates TLS and forwards to the protocol listener and the separate
+  `PYEXCHANGE_WEB_PORT`. Configure `PYEXCHANGE_WEB_ORIGIN` and trust only the proxy addresses in
+  `PYEXCHANGE_TRUSTED_PROXIES`. Restrict access to the backend. SMTP connects directly to the server.
 
-## Operations tooling
+Devices find the Exchange endpoints through `/autodiscover/autodiscover.xml` or the JSON endpoint.
+[Supported protocols and URLs](protocol-coverage.md#autodiscover)
 
-`deployment/ops/` holds the tooling for a systemd install; none of it is part of the running server.
+## Sign-in and access
 
-* `deploy.sh` and `rollback.sh` (installed as `pyx-deploy` and `pyx-rollback`) move the checkout to a release
-  or back: a verified database copy, `uv sync`, migration, restart, smoke test, and an automatic return to the
-  previous code if the smoke test fails.
-* `pyxops/` is the Python side, standard library only apart from `boto3`: the database copy, the migration
-  plan, the deploy record, the smoke test, the five-minute monitor with de-duplicated alerts, the nightly
-  config bundle (encrypted, with retention), the weekly restore drill, the weekly DMARC digest, and disaster
-  recovery fetching.
-* Litestream continuously replicates the database to object storage (`litestream.yml`, `pyx-litestream`).
-* The systemd units and timers for all of the above, and `install.sh`, which installs them idempotently.
+* Exchange uses HTTP Basic over TLS. SMTP submission uses SMTP AUTH over TLS. Older devices can submit on
+  port 25 after STARTTLS if the operator explicitly enables `PYEXCHANGE_SMTP_MX_AUTH`.
+* The server hashes account passwords with Argon2id. With two-step sign-in enabled, each device needs an
+  app password. The server checks enrolment before consulting its password cache and checks the device
+  credential on every request. An open SMTP connection rechecks its credential ID on each submission.
+  [App passwords](operations.md#app-passwords)
+* `authlimit.py` counts distinct failed credentials per source address and increases the block duration
+  on repeat failures. Direct TLS and standalone network listeners use the socket peer. Behind a trusted
+  proxy, `httpguard.py` reads forwarded addresses. Non-loopback HTTP listeners require sign-in limits.
+* The browser uses sessions, origin checks and optional time-based one-time codes. `PYEXCHANGE_ADMIN_ALLOW_IPS`
+  can further restrict access to the admin panel.
 
-The ops tooling lives outside the application checkout on purpose (it is copied to `/usr/local/lib/pyx-ops`),
-so rolling the checkout back can never remove the tool that rolls it back. See the operations guide for the
-procedures.
+## Web apps and administration
 
-## Package layout
+The browser uses the same mailbox operations as Exchange. Python views render HTML with htpy. htmx requests
+replace parts of a page, and live panes refresh after changes. Shared navigation leads to account settings
+and each app's preferences. [Web app development guide](../src/pyexchangeserver/web/apps/README.md)
 
-Under `src/pyexchangeserver/`:
+`pyexchange-admin` and the browser admin panel use `adminops/` for accounts, aliases, domains, DKIM, repair
+and integrity checks. `adminops/jobs.py` runs long operations one at a time. Changes go into an audit table.
+Where available, the systemd helper also receives the audit row IDs and hashes outside the database.
 
-| Package | Role |
+The systemd helper (`deployment/ops/pyx_admin_helper.py`) runs as root on a socket activated by systemd.
+It checks the caller's user ID and accepts one JSON request per connection. Requests must match a fixed
+set of operations and schemas. The server-side client is `adminops/helperclient.py`. This lets an unprivileged
+server restart, control rspamd, manage backup settings and read the journal. Docker installations use
+Compose commands and the container's restart policy. `adminops/selfrestart.py` handles settings changes.
+
+### Operations tooling
+
+On systemd hosts the installer copies the tools to `/usr/local/lib/pyx-ops` so they survive a rollback of
+the application checkout. `deploy.sh` and `rollback.sh` run as `pyx-deploy` and `pyx-rollback`. A deployment
+checks the database copy, updates the code and dependencies, migrates, restarts and smoke-tests the server.
+A failed smoke test triggers a rollback.
+
+`deployment/ops/pyxops/` uses the standard library and boto3 for database copies, migration planning,
+deployment records, smoke tests and recovery. Systemd timers run a five-minute monitor with deduplicated
+alerts, a nightly encrypted configuration backup with retention, a weekly restore drill and a weekly
+DMARC digest. Litestream replicates the database to object storage. Docker's optional profiles provide
+monitoring and replication. [Runbooks](operations.md)
+
+## Source map
+
+All package paths below start at [src/pyexchangeserver](../src/pyexchangeserver/).
+
+| Work on | Open |
 |---|---|
-| `store/` | Models, change numbers, sync engine, blob store, special folders, permissions, search; no protocol code |
-| `eas/` | ActiveSync: WBXML codec and code pages, transport and auth, `commands/` (one module per command), `dataclasses/` (mail, calendar, contacts, tasks, notes as EAS elements), Ping, sync keys |
-| `ews/` | EWS: SOAP transport, `operations/` (one module per operation), item and folder serializers, item ids, sync state, AQS query strings, notifications |
-| `autodiscover/` | POX Autodiscover for ActiveSync and Outlook-schema clients, and the JSON form |
-| `smtp/` | Inbound handler, submission and MSA listeners, outbound relay, DSN, SRS, ARC sealing, greylisting, limits, streaming DKIM/ARC |
-| `content/` | MIME, headers, TNEF, HTML and text conversion, iMIP, recurrence, time zones, conversation threading |
-| `rules/` | Delivery-time inbox rule engine |
-| `web/` | The web UI: `core/` (app, sessions, security, rendering), `apps/` (mail, calendar, contacts, reminders, notes, settings, admin), static files |
-| `adminops/` | Logic shared by the CLI and the admin panel: accounts, domains, DKIM, DNS checks, certificates, queue, jobs, helper client, audit |
-| `admin/` | The `pyexchange-admin` command line |
-| `setup/` | The first-run wizard |
+| Mailbox data, permissions, search and synchronisation | `store/`, `itemactions.py`, `folderactions.py` |
+| ActiveSync transport, WBXML, commands, data classes and Ping | `eas/`, `eas/commands/`, `eas/dataclasses/` |
+| SOAP, operations, serializers, IDs, query strings and notifications | `ews/`, `ews/operations/` |
+| Account discovery | `autodiscover/` |
+| Mail transport, delivery, replies and filtering | `smtp/`, `delivery.py`, `outgoing.py`, `rules/`, `oof.py`, `rspamd.py` |
+| MIME, TNEF, HTML and text conversion, threading, meetings and time zones | `content/`, `compose.py`, `meetings.py`, `freebusy.py` |
+| Web pages, sessions, shared components and assets | `web/apps/`, `web/core/`, `web/static/` |
+| Administration and first-run setup | `admin/cli.py`, `adminops/`, `setup/` |
+| Protocol logs and test recordings | `accesslog.py`, `trafficcapture.py`, `capture.py` (the `pyexchange-capture` logging stub) |
 
-Top-level modules are the seams several packages share: `delivery.py` (filing a message), `outgoing.py`
-(sending a stored draft), `meetings.py`, `meetinganswers.py`, `freebusy.py`, `oof.py`, `itemactions.py` and
-`folderactions.py` (what a user does to messages and folders, once for EAS, EWS and the web), `compose.py`,
-`rspamd.py`, `authlimit.py`, `httpguard.py`, `accesslog.py`, `direct.py`, `certrenewal.py`, `tlsreload.py`,
-`trafficcapture.py` (records the traffic of designated test mailboxes) and `capture.py`
-(`pyexchange-capture`, a logging stub that records what a client sends to the three Exchange URLs).
-Outside the package: `migrations/` (Alembic), `deployment/` (Docker and systemd material), `interop/` and
-`.github/workflows/` (Microsoft's protocol test suites), `tests/`, `scripts/`.
+The store stays independent of the protocol packages. The administration logic stays independent of its
+front ends. Only web code imports the web package. [Import checks](../tests/web/test_import_rules.py)
 
-The import rules are enforced by tests: the store imports no protocol package, `adminops` imports no front end,
-and nothing outside `web/` imports it (`tests/web/test_import_rules.py`).
+Outside the package, database upgrades live in `migrations/`, deployment files in `deployment/`, tests in
+`tests/` and tools in `scripts/`. Microsoft's protocol suites use `interop/` and the workflows under
+`.github/workflows/`.

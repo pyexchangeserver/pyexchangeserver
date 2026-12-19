@@ -1,473 +1,456 @@
-# Decisions
-
-Judgement calls made while preparing the first public release, newest first. Each says what was decided,
-why, and how to reverse it.
-
-## PD-22: device sign-in and automatic replies
-
-The Exchange clients and SMTP AUTH cannot prompt for a fresh code on every request. Once an account
-enrolls in two-step sign-in, these clients need separate revocable app passwords. A stolen account
-password alone can no longer read or send mail for that user. Each device password grants full protocol
-access, so it is issued once after checking both factors, stored as a digest bound to the account
-password hash, and checked against the current list even on an open SMTP connection. Existing clients
-must update their credentials after the upgrade. A rollback leaves the new table unused and restores
-account password access. SMTP submission belongs on 587 or 465. A legacy device that needs port 25
-can use `PYEXCHANGE_SMTP_MX_AUTH=1` with STARTTLS.
-
-For automatic replies, Inbox placement does not establish the sender's identity. External Out-of-Office
-now requires the receiving server's own SPF or DKIM pass aligned with the From domain. A legitimate
-forwarded message can therefore miss a reply. This supersedes PD-6 for Out-of-Office. Reversing that
-decision would remove the alignment condition in `store_delivery` and allow replies to unverified mail.
-
-## PD-21: a retried Add never hides what happened to the item since; the key stays below it
-
-A phone whose Add response was lost retries it (same SyncKey, same ClientId). The dedupe answers the original
-ServerId with Status 1 and drops the delta entries of that ServerId, so the creation is not sent twice. It
-dropped them all, and the key minted was past them: an edit made on the server (EWS, another device) between the
-commit and the retry, or a deletion, was never sent, and the phone kept a stale copy or a deleted item; a
-Notes Change the phone then made under `Conflict` 1 was accepted over the unseen edit. Decided: only the
-duplicate creation is suppressed. When the item's entry says more than the creation (a Delete, or a change
-number other than the one the device's own Add left, from `own_changes`), the key is minted just under that
-change, and the next Sync sends it. It is not sent in the retry's own answer: the schema puts `Commands` before
-`Responses` in a Collection, so the device would be told of the ServerId before it learnt it. With the key under
-the edit, a stale Change made at it is a Status 7 conflict as for any item the device holds, and a device that
-has received the edit changes it freely. A deleted item whose tombstone the watermark-0 filter removed holds the
-key at the one presented. The mirror of "a Change for an item the device does not hold is an Add" is also added:
-an Add for an item the device created itself (its ClientId is recorded and the record says it holds it) is sent
-as a Change (a GetChanges=0 Add left the key below it and the item came back as a second Add of the same
-ServerId). It applies to tracked collections only, and not to a ServerId a MoveItems handed out: that one is
-held without content and the destination's Add is the delivery ([MS-ASCMD] R289; the held-item tests pin it).
-To reverse: remove `_changed_since_creation` and `hold_below` and the Add-to-Change branch in
-`eas/commands/sync.py`; the retry then drops the entries and the key moves past them, as in 0.1.3.
-
-## PD-20: a window pager reads one microsecond past its cursor, so a reversal mid-paging reconciles
-
-The window cursor (`window_start`) is where the last pager stopped, and the two pagers stop at different
-places around the same instant: narrowing (SoftDeletes, oldest first) stops AT the last date it sent, and
-widening (Adds, newest first) stops one microsecond ABOVE the oldest date it sent (PD-18). A device that turned
-the filter back while a pager was still paging (3 -> 0 after two pages of an 8 -> 0, or the mail equivalent)
-met the other pager reading strictly beyond that cursor: the item or the run of equal dates it had just been
-sent, or dropped, at the cursor was never offered again, so a Tasks folder of 13 completed tasks ended on the
-phone with 11 and the server owing nothing. Decided: each pager reads one microsecond past the cursor on the
-side the other one stopped on (`_exit_set` and `_exit_set_pim` from `boundary - 1 us`, `_backfill_set` and
-`_backfill_set_pim` up to `boundary + 1 us`). That is safe for the same reason as PD-18: both only ever offer
-items by what the device holds (a SoftDelete only for a held item, an Add only for one it lacks), so the
-extra reach finds nothing in an ordinary crossing and exactly the interrupted tie group after a reversal.
-A collection whose held record is untracked is seeded as before and is no worse off.
-
-Amended (0.1.4): the tick only reaches the interrupted tie group. A narrowing is also the first to meet an
-item the widening sent that is OLDER than where its backfill stopped: an item edited while hidden is a delta
-Change, upgraded to an Add on the first page whatever its date, and the exit pagers (`_exit_set`,
-`_exit_set_pim`) read nothing below the cursor, so after the reversal it was never SoftDeleted (a mail of 40
-days stayed on a FilterType 3 phone; a Calendar event likewise). Decided: when the held record is
-authoritative (`tracked`: the collection's rows were written for the key presented, not seeded from a guess),
-the cursor is no floor for a narrowing: every held item below the new cutoff is SoftDeleted, oldest first,
-paged at WindowSize. The floor stays for a seeded collection, where the record is the boundary's own guess.
-Tasks cannot show it (a completed task has one horizon). To reverse: stop passing `authoritative` from
-`_compute_synthetics`.
-
-Not covered by the tick: a reversal whose new cutoff is exactly the interrupted cursor instant (the crossing
-then looks finished). To reverse the tick: drop `_TICK` from the four readers in `eas/commands/sync.py`.
-
-## PD-19: the Sync-level WindowSize limits all collections together, served in request order
-
-[MS-ASCMD] makes the `WindowSize` that is a child of `Sync` a limit on the changes of ALL the collections,
-and a collection's own `WindowSize` a limit on that collection; both must hold. It used to be only the default
-of each collection (two collections under 2 sent 4 changes). Now a collection's limit is its own value, or
-the Sync-level one when it has none, or 100; and the collections are served in request order from what is left
-of the Sync-level one (`_ChangeLimit` in `eas/commands/sync.py`). Judgement calls: a collection the limit has
-run out for is sent no changes, its Commands are still applied, and it is answered MoreAvailable when something
-is pending (found by asking the store for one change); the answer moves its SyncKey on but holds its watermark
-(as GetChanges=0 does), so the next request resumes it. A request that has one Collection (the phone's shape,
-with its own WindowSize and none on Sync) behaves as before, as does one Collection under a Sync-level value
-alone. A device that always lists the same busy collection first can starve the later ones for as long as that
-one has changes; it only ever gets them in the same request, never lost. A group of changes sharing one change
-number at the start of a collection's page is not split (PD-16), so when less is left than that group the request
-carries more than the Sync-level value (see the known limit there). To reverse: make `_ChangeLimit.window`
-ignore `left`.
-
-## PD-18: a Calendar or Tasks window page is exactly WindowSize items; a run of equal horizons is cut anywhere
-
-The window engine for Calendar and Tasks (`eas/syncwindow.py`) places an item by one instant, its horizon, and
-its page cursor is an instant. To keep a page from splitting a group of items sharing one instant it used to
-stretch the page over the whole group. All completed tasks share one horizon, so enabling "incomplete only"
-over a Tasks folder answered WindowSize 2 with every completed task in one page (13 SoftDeletes seen), against
-[MS-ASCMD] WindowSize. Decided: a page is exactly the budget, in (horizon, ServerId) order, and the cursor is
-the horizon of the last item sent (inclusive, narrowing) or that plus one microsecond (widening, newest
-first). That is safe because the engine only ever offers items by what the device holds: a SoftDelete leaves
-the held record when the response is acknowledged and an Add enters it, so a page that re-reads the instant it
-stopped on never repeats an item and never skips one. Email's backfill got the same cursor (the date plus one
-microsecond) for the same reason: its next page used to start strictly below the last date and skipped the
-rest of a run of equal dates. The alternative, a (horizon, id) pair in the stored cursor, would have changed
-the cursor format for no gain while the held record exists. To reverse: restore the stretch (`_whole_groups`,
-in the history of `eas/commands/sync.py`).
-
-## PD-17: Sync `Conflict`: only an explicit 1 makes the server win (a deviation from the spec's default)
-
-[MS-ASCMD] 2.2.3.34 says `Conflict` 0 means the client wins and 1 or an absent element means the server
-wins. The handler never read it, so the client always won. Now a Change to an item whose change number is past
-the SyncKey the client presented is, when the collection was told `Conflict` 1, not applied: item-scope Status 7
-in `Responses`, and the server's version rides the same response (the delta is computed from the same key).
-Delete and Fetch are not judged.
-
-**Deviation.** A collection that was never given a `Conflict` stays CLIENT WINS, as before, where the spec says
-the server wins. Reason: in the real iPhone recording `Conflict` 0 appears only in the Options of the email
-collections; Calendar, Contacts, Tasks and Notes never carry one, including the Calendar Sync that carries a
-Change. With the spec default every iPhone edit of an item the server or the Mac had touched since its key
-(an organizer's meeting whose attendee tracking changed, an item edited on the Mac) would be answered Status 7
-and the edit the user just made silently dropped; those are everyday flows (the device scenarios that pin
-them failed exactly so). The last `Conflict` a collection was given is remembered in its cached options
-(`conflict`), since an Options block is not repeated on every request.
-
-"The server changed it" must not count the device's own changes: a Sync with GetChanges=0 or a paged one keeps
-the key below what its Commands changed, and a replayed request presents the key from before them. The
-collection keeps, in the same cached options (`own_changes`, no schema change), the change number each of the
-device's recent Changes left on its item, only while a key the device may present is below that number, and at
-most 500; the server's echo of a Change counts as the device's, and so does the device's own Add (the change
-number the Add left on the item): a phone that Adds a note with GetChanges=0 holds a key below it, and a stale
-Change to that note after a Mac edit is a conflict like any other. An item the device has no recorded version of
-can conflict only if the key already covers it (it joined the folder at or before the key); a newer one is not
-something the device can hold a version of. Any other change past the key counts, whoever made it; there is
-no field-level merge.
-
-The `Conflict` a request states is read before the SyncKey 0 (priming) return, as FilterType is, so one stated
-only when the collection is primed governs the Syncs after it. A re-prime keeps the remembered `Conflict` unless
-it states another, and drops `own_changes` (the device holds nothing then).
-
-**Known limit.** An item the device is handed by MoveItems into this folder is held from that moment, but the
-held record (`sync_held`) carries ids, not change numbers, so a Change to it before the device has synced it
-is judged as "no recorded version" (client wins while the item is newer than the key). Covering it would need a
-column on `sync_held`; not built.
-
-To reverse (spec default): in `_conflict_guard` (`eas/commands/sync.py`) make a collection never told count as 1.
-To reverse the Add rule: drop the `note_applied` call in `_apply_client_add` (and the `known is None` branch of
-`_ConflictGuard.server_changed` goes back to the unconditional `added_to_folder_cn > watermark` skip).
-
-## PD-16: a delta page ends before a group of equal change numbers that would straddle its limit
-
-A move into the folder an item is already in (a new id, so its old id must stop resolving) stamps the old id's
-tombstone and the new row with one change number, which the EWS Moved event pairs them by. The delta engine
-ends a page at a change number and the next page reads strictly above it, so a page ending between the two kept
-the Add and lost the Delete for good (found at EAS WindowSize 25 and EWS MaxChangesReturned 50 and 512).
-Decided: `sync_folder_items` ends a page BEFORE a group of equal change numbers that would straddle `max_count`
-(the group is the next page's first, `more_available` stays true), so a page is never longer than asked. Only a
-group that starts the page and is itself longer than `max_count` is taken whole. The alternative, a second change
-number for the new row, would have broken the pairing of the Moved event and the Add-versus-Change decision for
-the new id. To reverse: drop the group handling in `store/sync.py` and give the row its own number in
-`move_item`, re-pairing in `store/notifications.py`.
-
-**Known limit.** That one exception makes a page longer than asked when the limit is smaller than the group: a
-move within the folder (a Delete and an Add under one change number) asked for with a limit of one comes back
-as two changes, in EAS (`WindowSize`) and EWS (`MaxChangesReturned`) alike, and under a Sync-level `WindowSize`
-(PD-19) a collection left with one change gets the pair, so a limit of two across two collections can return
-three. Both changes are kept together on purpose: splitting the group loses one of them for good. Meeting the
-limit exactly needs a page cursor inside one change number (a change number and an id), which changes the
-SyncKey and the EWS sync state; that is deferred until a client is seen asking for pages this small. The tests
-at EAS `WindowSize` 25 and EWS 50 and 512 keep the pair from being split.
-
-## PD-15: a folder subtree that crosses the IPM boundary is a Delete or an Add of every folder in it
-
-A device sees the IPM subtree only (`sync_hierarchy(scope_fid=...)`, watermark and change numbers, no list of
-what it holds). `move_folder` reparents the top folder and bumps only its change number, so moving a subtree
-to the mailbox root and back gave the device an Update for the parent and nothing for the folders under it:
-no Delete on the way out, and on the way back the parent an Update of a folder it had been told was gone and
-the child nothing.
-
-Decided: a move that changes whether the subtree is inside the IPM subtree (`store.service._cross_visible_subtree`)
-gives every descendant a change number of its own (a Delete for each on the way out), and on the way in also
-sets `created_cn` to it, for the top folder and each descendant (an Add for each). `created_cn` already means
-"new to a device whose watermark is older". Side effects: EWS SyncFolderHierarchy decides by membership and is
-unchanged except that a scope that still holds the subtree (`root`) sees one more Update for each descendant
-of a folder moved across the boundary; an EWS notification reports the moved-in folders as Created, not
-Modified. A device that did not sync between the move out and the move back is sent an Add for folders it
-still holds. No schema change. To reverse: remove the call in `move_folder`.
-
-## PD-14: an EAS rename moves the FileAs the old name gave, and only that one
-
-An iPhone renames a contact by sending the first and last name and no FileAs ([MS-ASCNTC] lets the server
-compute it). The EAS Change keeps a FileAs it does not carry (`keep_on_omit`), so a contact created over EWS
-(which stores the FileAs it constructed) kept showing the old surname as FileAs and DisplayName to the Mac.
-
-Decided: when the Change states no FileAs and a name part (first, middle, last, suffix, company) changes, the
-stored FileAs is rebuilt from the new parts if it is exactly what the contact's own rule built from the OLD
-parts: its stored `FileAsMapping` (`contactfields.compose_file_as`), else the default "Last, First" reading
-(`effective_names`), the rule the EWS paths use (`contactfields.recomposed_file_as`). A FileAs somebody set to
-something else, and any FileAs under the mapping `None` ("keep the string as written"), stay. If the new parts
-leave nothing to build from, the row is dropped (the readers fall back to the parts). A contact with no stored
-FileAs needs nothing: the EWS reads compute it from the parts. The cost is one case where a user typed exactly
-the computed string and meant it to stay; the match is exact, so that is the only one. To reverse:
-remove the call in `ContactsClass.update`.
-
-## PD-13: a calendar item's reminder keeps its minutes while it is off
-
-EWS has two fields, `ReminderIsSet` and `ReminderMinutesBeforeStart`; the store has one value, the minutes
-(`eas:Calendar:Reminder`), whose presence is "set" and which is the only thing EAS serves. Both fields wrote
-that one key, so the later directive of a request won: `ReminderIsSet=false` with 30 minutes came back armed
-at 30 (minutes last) or with the minutes gone (flag last).
-
-Decided: the two writes are staged apart and folded together once per request
-(`fieldmaps.settle_calendar_reminder`, used by CreateItem and UpdateItem), so their order does not matter.
-`ReminderIsSet=false` always wins; the minutes of an item whose reminder is off live in an EWS-only row
-(`ews:calendar:ReminderMinutes`) and are what `ReminderMinutesBeforeStart` reads while it is off, as on
-Exchange; a later `ReminderIsSet=true` arms the reminder with them (else 15). A write that states minutes and no
-`ReminderIsSet` arms the reminder, as it always did (a client that only names a lead time means it on; we do
-not know what every client sends to add an alert, and a silently dropped alert is worse); only a stated
-`ReminderIsSet=false` keeps it off. A DeleteItemField of either clears the reminder and the kept minutes. EAS never
-sees the extra row: an item whose reminder is off has no `Reminder`. Tasks and the other item types keep
-their own, separate keys (`ReminderSet`, `ReminderTime`) and are unchanged. A reminder an EAS Change turns
-off leaves any kept minutes as they were. To reverse: map both fields back onto the one key.
-
-**Per occurrence.** An exception entry already said "alert off" as an empty `Reminder` (the empty `<Reminder/>`
-EAS serves, [MS-ASCAL] 2.2.2.38), but the EWS reading treated an empty value as "inherit the series'", so
-`ReminderIsSet=false` on one occurrence came back armed at the series' minutes and its own minutes were lost.
-Decided: an empty `Reminder` in an entry is OFF (`fieldmaps.occurrence_reminder`, read by the EWS serializer and
-by the UpdateItem settle, which therefore folds the pair for an occurrence exactly as for an item, in either
-order). The minutes the occurrence keeps while off live in an EWS-only entry field, `ReminderKept`, which the EAS
-Exception serializer's fixed tag list never serves. It is written only while the alert is off and the occurrence
-has minutes of its own (not the series' own, which it follows); a stale one is emptied by a request that changes
-the reminder (turns it on, states other minutes, deletes it), and left exactly as it is by one that does not
-(a subject, a start, a location: 0.1.4, it used to be emptied by any write that did not itself turn the alert off,
-so the occurrence came back on at the series' minutes); every other write stores the entry exactly as before.
-A start moved by EWS keeps its entry and so its `ReminderKept`. Turning it on again restores its own minutes, else the series'. An EAS Change that
-turns an occurrence's alert off or on writes `Reminder` as before. To reverse: read an empty `Reminder` as
-"inherit" again in `_occurrence_values` and stop writing `ReminderKept`.
-
-## PD-12: a finished task occurrence names the task it was filed from
-
-Completing one occurrence of a repeating task files a finished copy (`DeadOccur`) and moves the task on.
-A retried Sync Change must not file that occurrence twice, so the filing looked for an identical finished
-copy in the folder: same class, subject and dates. Two different repeating tasks with the same subject and
-dates ("Water the plants", two lists) therefore shared one history entry: the second completion was never
-filed.
-
-Decided: the copy stores the id of the task it was filed from (`eas:Tasks:_filed_from`, an internal row
-nobody serves) and the match requires it. The retry de-duplication is unchanged for one task. Copies filed
-before this change carry no such row and never match, so a retry of a completion made before the upgrade
-could file a second copy; a retry comes within moments of the first completion, so this was left out
-rather than guessing a source from subject and dates, which is the bug. To reverse: drop the `_filed_from`
-test in `taskstate._already_filed`.
-
-## PD-11: the web UI keeps its Inbox page warm, every minute, for users with a live session
-
-The owner's webmail opened `/mail` in 0.1 s warm and 1.8 s (once 4.95 s) the first time after hours of quiet,
-on a 1 vCPU, 927 MiB host with the server's memory partly in swap. Reproduced and measured before changing
-anything, in a container built from the Dockerfile (`--cpus 1 --memory 350m --memory-swap 1500m`), one user,
-8,550 messages in the Inbox, a signed-in session over HTTP; "hours idle" is the container's memory pushed to
-swap through its cgroup's `memory.reclaim` plus the database's pages dropped from the page cache
-(`posix_fadvise DONTNEED`); seven runs per condition. Warm: median 0.14 s, max 0.18 s. Cold: median 1.41 s,
-max 1.95 s. Database pages dropped alone: 0.46 s; memory alone: 1.58 s. So the cost is mostly the process's
-memory coming back from swap, not the database, and not one query: with timing wrapped round the stages a cold
-`/mail` takes about 1,700 major page faults (the sidebar's query 0.4 s and the list's 0.25 s, against 12 ms and
-68 ms warm; the rendering 0.13 s against 13 ms), spread over Python code, the heap and SQLite's pages. No
-index or query change would remove that, and the list already reads from one covering index
-(`tests/web/mail/test_list_cost.py`).
-
-Decided: a small task in the web application (`web/core/warm.py`, with the mail app's part in
-`apps/mail/warm.py`) that, once five seconds after start and then every `PYEXCHANGE_WEB_WARM_INTERVAL` seconds
-(default 60; `0` turns it off; a `Config` built in code has it off), reads and renders the Inbox page exactly as
-`GET /mail` does (the same `load_folder`, the same views, through `DbWork`, on the read-only engine) for the
-users with a live session, at most three, most recently seen first, and throws the result away. It writes
-nothing, never touches a session's `last_seen_at`, wakes no stream, logs at DEBUG only, and skips a round
-while any call is in flight on the web's database threads. A session counts when it is valid and was seen in
-the last seven days (a "keep me signed in" session lives for weeks; the first open after a weekend is the case
-this is for, a month-old browser is not).
-
-Measured after, same simulation, the container's memory pushed out and then one round (the cold round itself
-takes about 1 s once, the next ones 0.15 s): the first `/mail` has median 0.27 s, max 0.39 s (cold without the
-task: 1.41 s), under continuous mild memory pressure for four minutes with a round every minute 0.31 s against
-1.10 s without. A round costs about 0.11-0.15 s of one CPU (0.2 % of a vCPU at one a minute), 0.5 MiB of heap
-at its peak and keeps 14 KiB. What is left of the gap to a warm open (about 1.9x, not the 1.5x aimed at) is
-what the round does not run: a request's trip through the HTTP listener, the middlewares and the response
-write (a static file asked for right after a round still takes about 90 ms when everything is cold). Running
-that too would mean a request to the server's own listener, which writes an access-log line (INFO) each time;
-not done.
-
-Why every minute: a round is cheap, and the point is that the pages stay in the kernel's active lists; the
-kernel's own ageing on this host moves memory idle for minutes to swap. To reverse: `0` in the environment
-(no code change), or lengthen it. To warm another app's landing page, add a builder to `WARMER_BUILDERS` in
-`web/apps/__init__.py`.
-
-## PD-10: a year no annual rule can say is said as its exact changes (Morocco 2026)
-
-Every zone known by an IANA key does its arithmetic in the rules of the year of the instant (`zoneinfo`,
-`content/calzone.py`), so it was always right in every year. What the wire says is another matter. The EAS
-`TimeZone` blob and the 2007 `t:MeetingTimeZone` hold one annual rule (a standard and a daylight onset) and
-stay as they are: for a year with more changes of the offset than that they keep the year's first two. The
-EWS 2010+ `TimeZoneDefinition` and the iCalendar `VTIMEZONE` say a rule per run of years (0.1.0), which is
-exact for every year that one rule holds. tzdata 2026 has two kinds of year it does not: Morocco 2026 (back
-to +00 for Ramadan on 15 February, forward on 22 March, and back to +00 for good on 20 September: three
-changes), and the West Bank from 2040 (two Ramadans in a year: four). Measured before the change, for
-Africa/Casablanca every three hours of 2025 to 2027: the server's arithmetic had no wrong instant; the EWS
-definition and the VTIMEZONE were one hour wrong from 20 September to 31 December 2026 (411 of 1460
-samples of the year), the one-rule blob likewise (and further for an item of another year).
-
-What is said now, for a year of more than two changes (`calzone.year_changes`; no other Windows zone has one
-before 2040, a test pins that, so every other zone's output is byte for byte what it was):
-
-* EWS: each constant spell of the year is a transitions group of its own holding one `t:Transition` to the
-  period (the body 0.1.0 already writes for a run without DST; a period that comes again is the same group),
-  and the top-level `t:Transitions` switch between them: a transition (or, after another run, an
-  `AbsoluteDateTransition` at 1 January) to the spell in effect on 1 January, and an `AbsoluteDateTransition`
-  to the spell each change goes to, at the wall-clock time of the change read in the offset before it (the
-  convention of `t:TimeOffset`). The top level names only groups, the idiom of Exchange's own definitions and
-  of 0.1.0: a client that resolves every top-level target as a group Id is not asked for more, and no
-  top-level target of kind `Period` is ever written (a test pins that for every zone). No Exchange or Apple
-  client was available to read it. Our own reader reads the year back as its first two changes, which is
-  the year's blob.
-* iCalendar: the year's observances are its onsets, those between the same two offsets sharing one
-  (`DTSTART` the first, an `RDATE` each of the others), `X-PYX-YEARS` marking the year as before.
-
-The tz data of the shipped image (`python:3.12-slim-bookworm`, pinned in the Dockerfile) is Debian's system
-tzdata 2026f, which Python's `zoneinfo` prefers; it has the 20 September change. So does the `tzdata`
-package of `uv.lock` (2026.3, IANA 2026c), which Python uses only when the system has no zone files. Both
-pack Morocco with a negative DST (standard +01, the Ramadan spell and the new +00 as other offsets), a
-development host with another packaging (Ubuntu's: standard +00, DST +01) gives the same offsets; the code
-and the new tests look at offsets and never at the DST flag. A tzdata older than 2026c may not have the
-change (the server is then right by its own data, which is wrong); `tzdata>=2026.3` in `pyproject.toml`
-already asks for 2026c, and the image's own is newer.
-
-Reverse: pass no `changes` (return `{}` from `year_changes`) and the year is one run with its first two
-changes, as in 0.1.0; nothing else depends on it.
-
-## PD-9: a 452 4.5.3 at RCPT starts new transactions on the same connection, within a budget
-
-Microsoft 365 answers the RCPTs after the first of a transaction with `452 4.5.3 Too many recipients`.
-RFC 5321 section 4.5.3.1.10 has the client send the message again, in a new transaction, to the
-recipients that got it; the relay (`smtp/outbound.py`, `_further_rounds`) does so on the same connection,
-for the smarthost and the direct-MX sender alike, while each round delivers to somebody. Judgement calls:
-
-* Only a 452 whose enhanced code is 4.5.3 or absent starts a round. A 452 with another code (4.2.2
-  mailbox full, 4.3.1 no storage) is about the recipient or the host, and a new transaction does not change
-  it; it keeps the transient outcome and the queue's backoff, as every other 4xx does.
-* At most 500 extra rounds (Exchange Online takes 500 recipients in a message, so even a far end that
-  takes one RCPT per transaction gets a whole message in one attempt) and at most ten minutes for all the
-  extra rounds of a connection (each command keeps its own 60 s timeout). What is left after either is the
-  452 transient outcome. A message of many megabytes to many recipients at such a far end is sent once for
-  each round: that is what the far end asks for; the cap on time bounds it.
-* A round that makes no progress, a connection the far end closes, or a transaction it fails ends the
-  rounds without raising: the recipients accepted before stay accepted (no duplicate, no false bounce),
-  the rest stay transient.
-
-Reverse: set `MAX_EXTRA_ROUNDS` to 0 in `smtp/outbound.py` (the previous behaviour: one recipient per queue
-retry), or change `_too_many_recipients` to take other answers.
-
-## PD-8: trusted forwarders are a per-user list, and the provider must vouch for the DMARC pass
-
-Mail a user forwards here from an Outlook.com or Gmail account has its body rebuilt, so the original
-sender's DKIM fails, and for a sender with `p=reject` DMARC fails and the message goes to Junk. The ARC
-override cannot help (Outlook.com adds no seal of its own). The decision: each user lists, under
-Settings -> Forwarded mail, the accounts they forward their own mail from, and a message goes to that
-user's Inbox instead of Junk only when all of these hold, decided per recipient: it is in Junk for DMARC
-alone (`fail` for one readable From domain, still Junk after the ARC override; never a temperror,
-permerror, structural From fault, several From domains, spent time budget or an error); SPF passed for the
-envelope sender; the envelope sender is an address on that recipient's list (same domain; the local part
-equal, or equal followed by `+` and anything, which covers Gmail's `+caf_=` and Outlook.com's `+SRS=`); and
-the envelope domain's provider (`mx.microsoft.com`, `mx.google.com`, or an operator pair from
-`PYEXCHANGE_FORWARDER_PROVIDERS`) wrote `Authentication-Results` fields that all say `dmarc=pass` for the
-From domain this server judged. rspamd's Junk verdict still wins.
-
-*Why per user and not server-wide.* A server-wide "trust Outlook.com" would let anyone with an Outlook.com
-address, or any sender whose mail Outlook.com relays, past DMARC for every user. A list the user keeps only
-changes where that user's own copy is filed, and only for mail that really came through their own account
-(SPF for its envelope sender passed, and the local part is theirs).
-
-*Why EVERY provider field must pass.* A sender can put a forged `Authentication-Results: mx.microsoft.com;
-dmarc=pass` on a message, but cannot remove the field the provider adds on arrival. If one field is not a
-pass, the forgery sits beside a real fail; accepting "at least one pass" would accept it. A provider field
-with no dmarc result, or with several of which one is not pass, fails the test as well. Only the exact
-field name counts (not `ARC-Authentication-Results`, not `Authentication-Results-Original`), comments are
-removed before the results are read, and `header.from` must be the domain DMARC judged here or its
-organizational domain (Gmail writes the latter: From `lists.example.ac.uk` is `header.from=example.ac.uk`).
-
-*What the trust rests on.* SPF for the envelope sender proves the message left the provider's own servers,
-and the provider lets an account send only as itself: the consumer Outlook.com domains' SPF
-(`spf2.outlook.com`) covers only Outlook.com's consumer servers, not Microsoft 365 tenants, and Gmail sends
-only as the account or its verified addresses. An operator who adds a provider with
-`PYEXCHANGE_FORWARDER_PROVIDERS` should know the same holds for it.
-
-*Why no proof of ownership.* The list affects only the mailbox of the user who keeps it, so nobody else
-gains anything from a wrong entry; a user who lists an address they do not control only weakens their own
-Junk filtering. At most 20 addresses per user; a domain with no provider is refused, because the test above
-needs a provider's word. Reverse: remove the `smtp.forwarders` evidence in `InboundHandler._deliver`; the
-table `trusted_forwarder` can stay or be dropped (migration `d7a3c9e1f5b8`).
-
-## PD-7: a read-state change is reported as t:ReadFlagChange only when the client provably holds the item
-
-SyncFolderItems reports a change that moved only the read flag as `t:ReadFlagChange`, as Exchange does;
-macOS Mail learns the read state of a calendar item filed in a mail folder only that way. Deciding that a
-change is "only the read flag" rests on two things. First, the item SyncState carries a complete floor
-next to the watermark (tag `i2`: epoch, watermark, folder, floor, clean bit): the watermark of the last
-response that ended the range with no window, so "the client holds the content of every item as of the
-floor". A continuation page keeps the floor it was given; priming starts at 0. A request with a
-NumberOfDays, MaximumCount or MinimumCount window, or with a non-empty Ignore list, leaves changes
-undelivered, so it never emits a ReadFlagChange and clears the clean bit, after which the floor does not
-rise again for that state. Second, the marker is self-validating: `item.read_toggle_change_number` is set
-to the number a read-only toggle takes, and `content_change_number` (the number of the last content
-change) is trusted only while the two equal `change_number`; any other writer of `change_number` (a Core
-UPDATE, a script, old code, a migration) invalidates it by construction, with no listener. A toggle counts
-as read-only only when nothing else is pending in the session and no column or child row of the item was
-flushed earlier in the same transaction without a number of its own. An associated (FAI) item and an item
-a delegate may not see (private) are never a ReadFlagChange: a client on another SyncScope may not hold
-the first, and the second would leak its IsRead. States issued before (`s1`, `i1`) decode with floor 0 and
-a clean bit, and become `i2` in the response, so no client resyncs; a client that had used a window, an
-Ignore list or another SyncScope on such a state may get one wrong ReadFlagChange after its next complete
-sync (no Apple client does; checked against the captures). Numbers in a state must be ASCII digits up to
-2**63-1, or the state is ErrorInvalidSyncStateData. Reverse: make `decode_item_sync_state` return
-`floor_clean=False` for `s1`/`i1` states to treat old states as unclean (they then get a t:Update until
-they re-prime), or delete the ReadFlagChange branch in `ews/operations/syncfolderitems.py` so every
-change is a t:Update (Mail then loops on calendar items); the column stays harmlessly.
-
-## PD-6: wrong second-factor codes leak from a bucket; downloads keep only listed types
-
-Two security findings left open in the private history are fixed for the release. The web sign-in's
-wrong-code count is a leaky bucket (ten wrong codes lock the code step, one is forgotten every eight
-hours) instead of a fixed day that started again, which let nine guesses a day go on for ever; a few
-typos a day still never lock, and no schema change was needed. The attachment download serves a stored
-type as itself only when it is a listed document, archive, calendar, contact or media type, and
-`application/octet-stream` otherwise, instead of refusing only the types it knew to be dangerous.
-A third finding is fixed the way Exchange's default works: a Room mailbox books itself only for mail from
-its own organization, and an invitation from outside on port 25 stays in its Inbox for a person.
-The original choice to answer unauthenticated mail with Out-of-Office was superseded by PD-22.
-
-## PD-5: the systemd install is a git checkout in /opt, and the ops tooling assumes that layout
-
-Two ways to run the server ship: Docker (the recommended one) and systemd. For systemd, the code lives in
-`/opt/pyexchangeserver` (a git checkout, owned by root, read-only to the server), the state in
-`/var/lib/pyexchange` (the account `pyexchange`), the configuration in `/etc/pyexchangeserver`, database
-copies in `/var/backups/pyexchangeserver`. The deploy and rollback tools move that checkout to a release
-and back, with the database copy, migration and smoke test they already had; every path and unit name is
-a setting in `/etc/pyexchangeserver/ops.env`. A front-door reverse proxy is optional and nothing in the
-tooling depends on a particular one. Reverse: the tooling's defaults are in `deployment/ops/lib.sh` and
-`deployment/ops/pyxops/common.py`.
-
-## PD-4: the server's address is published in one place
-
-The DNS records the setup wizard and the admin panel ask for put the server's IPv4 and IPv6 addresses only
-at the mail host (`mail.<domain>` A / AAAA). The webmail name becomes a CNAME to the mail host, like
-autodiscover already was; SPF names the mail host (`v=spf1 a:mail.<domain> -all`) instead of listing the
-addresses; extra domains point at the primary's mail host by MX, CNAME and SPF. Moving the server then
-changes the mail host's two records and the provider's reverse DNS, nothing else. Records in the earlier
-form (A / AAAA at the webmail name, `ip4:` / `ip6:` in SPF) still pass, with a note. Reverse: restore the
-address records in `adminops/dnscheck.py:expected_records`.
-
-## PD-3: the personal-information scan keeps its real terms outside the repository
-
-`scripts/pii_scan.py` has two parts. The generic checks (host names and e-mail domains outside the reserved
-names, public IP addresses outside the documentation ranges, home-directory paths, private keys and
-well-known token formats) need no secret and will become a test that guards the tree. The term check reads
-a private list of the names it must never find; that list is not in the repository, because a list of
-forbidden names is itself the information. Dotted quads of small numbers (`3.1.4.1`) are reported as
-likely specification section numbers, not as addresses.
-
-## PD-2: the Microsoft protocol specifications are linked, not copied
-
-The 136 Open Specifications PDFs the code was written against are listed in `docs/protocol-specs.md`, with
-the release used and Microsoft's link. Microsoft's notice lets an implementation distribute portions of
-them and their schemas, not the documents; the schemas under `tests/schemas/` stay (MIT, from the Interop
-test suites). Reverse: none needed; the list says which release to download.
-
-## PD-1: a fresh history, one first commit
-
-The public repository starts from a snapshot of the private tree (`git archive`, no history). Work happens
-as local commits, which are squashed into a single first commit before the first push; the checks of the
-release run on that exact commit. Author: "pyexchangeserver". Licence: MIT.
+# Why the server works this way
+
+This is the record of choices that are easy to undo by accident. Each entry describes the
+behaviour someone would notice, the reason for it and what to check before changing it.
+The numbers stay fixed so you can follow references from the [changelog](../CHANGELOG.md)
+or a test.
+
+| If you're looking into… | Read first |
+|---|---|
+| How web apps fit together | [PD-23](#pd-23-one-place-for-account-and-app-settings) and [PD-11](#pd-11-keep-the-inbox-ready-after-a-quiet-weekend) |
+| Device passwords, automatic replies or Junk | [PD-22](#pd-22-device-passwords-and-automatic-replies), [PD-8](#pd-8-trust-forwarded-mail-per-recipient) and [PD-6](#pd-6-protect-sign-in-downloads-and-room-bookings) |
+| A sync that loses or repeats changes | [PD-21 through PD-15](#pd-21-keep-edits-made-after-a-retried-add) and [PD-7](#pd-7-send-read-flags-only-for-items-the-mac-holds) |
+| Names, alerts or repeating tasks | [PD-14 through PD-12](#pd-14-keep-a-custom-contact-filing-name) |
+| Time zones or outgoing mail | [PD-10](#pd-10-describe-every-offset-change-in-a-year) and [PD-9](#pd-9-retry-recipient-limits-on-the-same-connection) |
+| Installation, DNS or the first public release | [PD-5 through PD-1](#pd-5-keep-code-and-mail-in-separate-places) |
+
+## PD-23 One place for account and app settings
+
+Someone reading mail should be able to change a signature or revoke a lost phone's app
+password without guessing which menu to open. The five apps share a top bar, app switcher,
+account menu and **Settings** link. Account settings cover dates and times, sign-in and
+security, and signed-in browsers. **App settings** leads to each app's controls. Lists in
+Reminders and folders in Notes are managed in the apps themselves. Server administration
+has its own access checks.
+
+The server builds HTML in Python with htpy. htmx requests can replace a section of the page
+using the same views. This keeps page structure, validation errors and permission checks
+together. A normal visit to a page still needs a complete document. Keep JavaScript for
+interactions that need it, such as live updates and keyboard handling.
+
+Shared styles honour `prefers-reduced-motion`. Keep focus, selection and save feedback
+understandable without an animation. Before changing the shared layout, check direct visits,
+htmx updates, keyboard navigation, narrow screens and reduced motion across the five apps.
+[Web app guide](../src/pyexchangeserver/web/apps/README.md)
+
+## PD-22 Device passwords and automatic replies
+
+**Device sign-in.** A phone can't ask for a fresh two-step code on each sync. Exchange clients
+and SMTP AUTH therefore need [app passwords](operations.md#app-passwords) after two-step
+enrolment. A stolen account password alone no longer grants device access.
+
+Each app password grants full protocol access, appears once after both factors are checked
+and is stored as a digest tied to the account password hash. The server checks the current
+list even during an open SMTP session. After upgrading, update existing clients. Rolling back
+leaves the new table unused and restores access with the account password. Use 587 or 465 for
+submission. Older devices can use `PYEXCHANGE_SMTP_MX_AUTH=1` with STARTTLS on port 25.
+
+**Out of Office.** Delivering a letter to the Inbox doesn't establish who sent it. For
+external automatic replies, our receiving server must see an SPF or DKIM pass aligned with
+the From domain. Some legitimate forwarded mail misses a reply as a result. This supersedes
+PD-6. Removing the alignment check in `store_delivery` would again allow replies to
+unverified senders.
+
+## PD-21 Keep edits made after a retried Add
+
+Imagine a phone creates a note, loses the reply and retries the same `SyncKey` and `ClientId`.
+In between, someone edits or deletes the note on a Mac. Acknowledging the creation and
+advancing past that later change left the phone showing a stale or deleted note.
+
+The retry returns the original `ServerId` and Status 1. Suppress only the duplicate creation.
+If a Delete or a different change number follows the one in `own_changes`, keep the new key
+just below the later change. Send that change on the next Sync. Sending both in the retry
+would mention the ID in `Commands` before the device learnt it in `Responses`.
+
+- A stale Change with `Conflict=1` now gets Status 7 until the phone sees the edit. If the
+  watermark-zero filter hid a deletion's tombstone, keep the watermark the device presented.
+- A tracked collection may already hold a self-created item after `GetChanges=0`. Its next
+  Add becomes a Change when the recorded ClientId and held set confirm that. An ID from
+  `MoveItems` has no content yet and still needs the destination Add (MS-ASCMD R289).
+
+The relevant code in `eas/commands/sync.py` is `_changed_since_creation`, `hold_below` and
+the Add-to-Change branch. Removing them restores the 0.1.3 behaviour.
+
+## PD-20 Reverse a filter while pages are arriving
+
+A phone can switch from showing all tasks to incomplete tasks and back before the previous
+sync finishes. In one case it ended up with 11 of 13 tasks, with no more changes pending.
+Narrowing and widening had stopped on opposite sides of the last timestamp.
+
+The four readers in `eas/commands/sync.py` overlap their cursors by one microsecond.
+`_exit_set` and `_exit_set_pim` start at the boundary minus one microsecond. `_backfill_set`
+and `_backfill_set_pim` read up to the boundary plus one. The record of items the phone
+holds prevents duplicate deliveries. This catches a partially delivered group of equal
+timestamps (PD-18). A new cutoff exactly at the interrupted cursor can still look complete.
+
+**Amended in 0.1.4.** An edit to a hidden item can arrive on the first page as an Add,
+regardless of its age. In testing, a 40-day-old message survived a return to FilterType 3.
+Calendar showed the same problem. When the held set belongs to the presented key, narrowing
+now examines every held item below the new cutoff, oldest first, in pages of `WindowSize`.
+Keep the cursor floor for a set seeded from an estimate. Completed tasks share one cutoff
+and don't exhibit this second problem.
+
+To revisit the amendment, trace `authoritative` from `_compute_synthetics`. Removing `_TICK`
+from the four readers reverses the overlap independently.
+
+## PD-19 Share one Sync limit across folders
+
+Two collections under a Sync-level `WindowSize` of 2 used to return four changes. MS-ASCMD
+applies the outer limit to the entire request. `_ChangeLimit` in `eas/commands/sync.py`
+serves collections in request order from the remaining allowance. Each uses its own limit,
+then the outer limit if none was given, then 100.
+
+When the allowance runs out, still apply the device's commands. Probe for one pending change
+to set `MoreAvailable`, advance the SyncKey and keep the old watermark, as for `GetChanges=0`.
+A busy folder listed first can keep later folders waiting. A move pair can exceed a small
+remaining allowance (PD-16). A phone syncing a single collection sees the usual behaviour.
+Making `_ChangeLimit.window` ignore `left` restores the earlier per-collection interpretation.
+
+## PD-18 Page through items with the same date
+
+All completed tasks share a single point in the sync window, called their horizon.
+Keeping equal horizons together once returned 13 SoftDeletes for a `WindowSize` of 2.
+
+Calendar and Tasks now order by horizon and ServerId and stop at the requested page size.
+A narrowing window includes the last horizon again. A widening window starts one microsecond
+above it and reads newest first. Mail backfill uses the same overlap so messages with
+identical dates stay visible.
+
+The acknowledged held set tells us which items to add or remove on the next page, so we
+can revisit a timestamp safely without changing the stored cursor to a timestamp and ID
+pair. See `eas/syncwindow.py` and PD-20. Restoring `_whole_groups` in
+`eas/commands/sync.py` would again let a single date fill an arbitrarily large page.
+
+## PD-17 Let a device request server-wins conflicts
+
+MS-ASCMD section 2.2.3.34 defines `Conflict=0` as client wins and `1` or an omitted option
+as server wins. **We deliberately default to client wins.** In the iPhone recording only
+mail collections supplied `Conflict=0`. The phone sent calendar edits without the option.
+Applying the specification's default discarded edits after a Mac change or even an
+attendee tracking update. The device scenarios reproduced this.
+
+| What the device sends | What the server does |
+|---|---|
+| Explicit `1` and a Change to an item edited since the key | Keep the server copy, return item Status 7 and include the server version in the same sync response. |
+| Explicit `0`, or no value ever supplied | Accept the client's edit. There is no field-by-field merge. |
+| No option on a later request | Reuse the collection's last option, including one sent when priming with SyncKey 0. Re-priming keeps it unless overridden. |
+| Delete or Fetch | Skip the conflict check. |
+
+A device's own recent writes can also be ahead of its key after paging, replay or
+`GetChanges=0`. The cached `own_changes` remembers up to 500 change numbers for Adds and
+Changes while a presentable key could still precede them. An echoed Change counts as the
+device's own. A subsequent Mac edit to a note created by this phone can still conflict.
+Re-priming clears the record.
+
+Without a recorded version, only an item already in the folder at the key can conflict.
+A device may have received a new ID from `MoveItems` before syncing its contents. The
+`sync_held` table stores IDs only, so the client wins in this gap when the item is newer
+than the key. Closing the gap would require storing versions too.
+
+To adopt the specification's default, change `_conflict_guard` in `eas/commands/sync.py`.
+To revisit Add tracking, check `note_applied` in `_apply_client_add` and the
+`known is None` branch of `_ConflictGuard.server_changed` together.
+
+## PD-16 Keep changes with the same number together
+
+Moving an item within its folder creates a new ID. The old ID's tombstone and the new row
+share a change number so EWS can pair them as a Moved event. Since the next page reads
+strictly above its starting number, splitting this pair lost the Delete permanently.
+Tests reproduced it with EAS pages of 25 and EWS pages of 50 and 512.
+
+`sync_folder_items` in `store/sync.py` stops before a group that would cross the page
+boundary and sets `more_available`. **If the first group itself exceeds the limit, send
+the entire group.** A limit of one can therefore return two changes on either protocol.
+A Sync limit of two shared across folders can return three (PD-19).
+
+Enforcing the exact limit would require an ID alongside the change number in EAS SyncKey
+and EWS sync state. Reconsider this if a client needs such small pages. Giving the new
+row its own number in `move_item` would also require revisiting event pairing in
+`store/notifications.py` and how Add and Change are distinguished.
+
+## PD-15 Move a whole folder tree into or out of view
+
+An ActiveSync device sees only the visible mailbox tree (IPM). Moving a folder to the
+mailbox root and back once updated just its parent, leaving the device with missing
+children. `sync_hierarchy(scope_fid=...)` relies on change numbers and a watermark.
+
+`move_folder` calls `store.service._cross_visible_subtree` when a move crosses this boundary.
+Each descendant gets a change number. Leaving produces a Delete for each folder. On entry,
+`created_cn` is also reset for the top folder and its descendants, producing Adds.
+
+A device offline for both moves can receive an Add for a folder it still has. EWS hierarchy
+sync already tracks membership, though a root-wide sync can see extra descendant updates
+and EWS notifications report incoming folders as Created. Removing the call in `move_folder`
+reverses the change without a schema migration.
+
+## PD-14 Keep a custom contact filing name
+
+An iPhone can rename someone without sending `FileAs`. A contact created on the Mac once
+kept the old surname in both FileAs and DisplayName after such a rename.
+
+When first, middle or last name, suffix or company changes, `ContactsClass.update` checks
+what the old name would have produced. If the omitted FileAs matches that exactly,
+`contactfields.recomposed_file_as` rebuilds it from the new parts. It uses the stored
+`FileAsMapping` via `compose_file_as` or the default “Last, First” from `effective_names`.
+
+Preserve an explicit custom string and the mapping `None`. Drop an empty computed value
+so readers fall back to the name parts. With no stored value, EWS already computes one.
+A hand-entered string identical to the computed one remains indistinguishable. Removing
+the recomposition call restores the old behaviour.
+
+## PD-13 Remember an alert's lead time while it's off
+
+Setting an alert to “off, 30 minutes” once gave different results depending on which EWS
+field arrived last. `fieldmaps.settle_calendar_reminder` now combines `ReminderIsSet` and
+`ReminderMinutesBeforeStart` once per CreateItem or UpdateItem.
+
+| Change | Result |
+|---|---|
+| Turn off, with or without minutes | Keep the minutes in `ews:calendar:ReminderMinutes`. EAS sees no `Reminder`. |
+| Turn on again | Use the saved minutes or fall back to 15. |
+| Supply only minutes | Turn on the alert. Some clients only supply the lead time. |
+| Delete either field with DeleteItemField | Clear both the alert and saved minutes. |
+
+An EAS edit that turns off the alert leaves any previously saved minutes alone. Tasks
+keep their separate `ReminderSet` and `ReminderTime` fields. Mapping both EWS calendar
+fields back to `eas:Calendar:Reminder` would make field order matter again.
+
+**A single occurrence.** An empty `<Reminder/>` explicitly disables the alert (MS-ASCAL
+section 2.2.2.38). `fieldmaps.occurrence_reminder` uses the same rule for reading and
+writing exceptions. An occurrence's own minutes live in the EWS-only `ReminderKept`
+field while disabled. Re-enabling restores those minutes or inherits from the series.
+Changing the reminder replaces or clears this field.
+
+Since 0.1.4, changing an unrelated field such as subject, location or start also preserves
+the saved minutes. EAS continues to read and write `Reminder` alone. Reverting would mean
+treating an empty value as inheritance again in `_occurrence_values` and dropping
+`ReminderKept`.
+
+## PD-12 Keep separate histories for similar repeating tasks
+
+Two lists can each contain “Water the plants” with the same dates. Completing both once
+filed only one finished copy (`DeadOccur`). The retry check matched class, subject and
+dates across different tasks.
+
+Each copy now stores its source task ID in `eas:Tasks:_filed_from`, an internal property
+the clients never see. `taskstate._already_filed` includes it in the match. Retries on a
+single task still produce one copy. Old copies have no ID, so a retry spanning the upgrade
+could create an extra entry. Removing the ID check restores the ambiguity.
+
+## PD-11 Keep the Inbox ready after a quiet weekend
+
+On a small VM with one CPU and 927 MiB of memory, opening `/mail` took about 0.1 seconds
+while active. After hours of quiet it took 1.8 seconds, once nearly five. Much of the
+process had moved to swap.
+
+The web app now reads and renders the Inbox for up to three recently active users, then
+discards the result. It starts five seconds after launch and repeats every 60 seconds.
+It selects valid sessions seen in the past seven days, most recent first. It skips a
+round if the web database workers are busy. It writes nothing, leaves `last_seen_at`
+unchanged, wakes no streams and logs only at DEBUG.
+
+### What the measurements showed
+
+We used the Dockerfile image with `--cpus 1 --memory 350m --memory-swap 1500m`, one signed-in
+user and 8,550 Inbox messages. Seven runs per condition simulated idle time by reclaiming
+memory through the cgroup's `memory.reclaim` and evicting database pages with
+`posix_fadvise DONTNEED`.
+
+| First visit to `/mail` | Median | Maximum |
+|---|---:|---:|
+| Warm | 0.14 s | 0.18 s |
+| Cold | 1.41 s | 1.95 s |
+| Cold, after one background render | 0.27 s | 0.39 s |
+
+Dropping database pages alone gave 0.46 s and reclaiming process memory alone gave 1.58 s.
+About 1,700 major page faults hit Python, the heap and SQLite. The sidebar, list and render
+took 0.4, 0.25 and 0.13 s cold, compared with 12, 68 and 13 ms warm. The list already
+[uses a covering index](../tests/web/mail/test_list_cost.py).
+
+Under four minutes of mild memory pressure the first visit took 0.31 s with the task and
+1.10 s without it. The first cold round took about one second, then 0.11–0.15 CPU seconds
+per round (about 0.2% of one CPU at one round a minute). Heap use peaked at 0.5 MiB and
+retained 14 KiB. The remaining 1.9× gap to a warm visit missed the 1.5× target. A static
+file could still take 90 ms. Exercising the listener, middleware and response write too
+would add a request to the access log each minute.
+
+See `web/core/warm.py` and `web/apps/mail/warm.py` for the read-only `DbWork` call,
+`load_folder` and views. Add other pages via `WARMER_BUILDERS` in `web/apps/__init__.py`.
+Increase `PYEXCHANGE_WEB_WARM_INTERVAL` to run less often or set it to `0` to stop.
+A `Config` built directly in code defaults to off.
+
+## PD-10 Describe every offset change in a year
+
+An annual daylight saving rule has room for two changes. The 2026 time zone data used
+here gave Casablanca three, on 15 February, 22 March and 20 September. The West Bank
+can have four starting in 2040. Before this change, testing `Africa/Casablanca` every
+three hours across 2025–2027 found correct internal times, but EWS and iCalendar were
+an hour out from 20 September through December 2026 (411 of 1,460 samples that year).
+
+`content/calzone.py` uses `zoneinfo` for calculations. For years with more than two
+changes, `year_changes` also supplies the exact transitions to formats that can carry them.
+
+| Format | What we send |
+|---|---|
+| EAS `TimeZone` blob and EWS 2007 `MeetingTimeZone` | The first two changes. Both formats support one annual rule. |
+| EWS 2010+ `TimeZoneDefinition` | A transitions group for each distinct constant-offset period. Top-level transitions target groups. Set the group in effect on 1 January, then use `AbsoluteDateTransition` at each change in the previous offset's wall time. |
+| iCalendar `VTIMEZONE` | Group onsets with the same offsets. Use `DTSTART` for the first and `RDATE` for the rest, retaining `X-PYX-YEARS`. |
+
+EWS groups reuse the single `t:Transition` form for a year without daylight saving.
+Only group IDs appear at the top level, following Exchange's own definitions. We had
+no Apple or Exchange client available to verify that output. Our own reader still
+reduces it to the first two changes for the blob.
+
+At the time, the pinned `python:3.12-slim-bookworm` image used Debian tzdata 2026f.
+The locked Python fallback was tzdata 2026.3 (IANA 2026c). Both contained the September
+change. `zoneinfo` prefers the system database, so older system data can still miss it.
+The tests compare offsets, which also works on systems that label standard time and
+daylight saving differently. Returning an empty mapping from `year_changes` restores
+the 0.1.0 approximation.
+
+## PD-9 Retry recipient limits on the same connection
+
+A Microsoft 365 server sometimes accepted one recipient and answered the rest with
+`452 4.5.3 Too many recipients`. Waiting for the queue's next retry for each address
+made delivery unnecessarily slow.
+
+Following RFC 5321 section 4.5.3.1.10, `_further_rounds` in `smtp/outbound.py` starts
+a new transaction on the same connection for the affected recipients. This applies
+to a smarthost and direct delivery. Each round can send the entire message again.
+
+- Retry immediately only for 452 with enhanced status 4.5.3 or no enhanced code. A full
+  mailbox (4.2.2) or exhausted storage (4.3.1) still gets ordinary queue backoff.
+- Allow up to 500 extra rounds or ten minutes per connection, with 60 seconds per command.
+  This accommodates a message with 500 recipients even if only one succeeds per round.
+- Stop if nobody succeeds, the connection closes or a transaction fails. Preserve earlier
+  successes and leave the rest pending to avoid duplicates and false bounces.
+
+Set `MAX_EXTRA_ROUNDS` to zero to restore the previous behaviour. Change
+`_too_many_recipients` to reconsider which replies qualify.
+
+## PD-8 Trust forwarded mail per recipient
+
+Forwarding through Outlook.com or Gmail can change a message enough to break the original
+DKIM signature. A strict DMARC policy can then send the message to Junk. ARC can't help
+when the provider supplies no seal.
+
+A user can list up to 20 forwarding addresses under **Forwarded mail** in Settings. This
+only affects where that user's own copy is filed. The server can move it to the Inbox
+when **all** of these checks pass.
+
+1. DMARC alone caused Junk placement after ARC checks. There is one readable From domain
+   and a definite failure. Errors, timeouts and ambiguous senders never qualify.
+2. SPF passes for the envelope sender, which matches the recipient's list. Accept a matching
+   local part plus a tag to accommodate Gmail's `+caf_=` and Outlook.com's `+SRS=`.
+3. Every `Authentication-Results` field for the provider reports a DMARC pass for the
+   From domain or its organisational domain. A missing or mixed result fails the check.
+4. Rspamd hasn't independently placed the message in Junk.
+
+A sender could add a forged pass beside the provider's real failure. That is why every
+matching field must pass. Strip comments and use only the exact header name. Ignore
+`ARC-Authentication-Results` and `Authentication-Results-Original` for this decision.
+
+We rely on the provider restricting senders to their own accounts or verified addresses.
+The built-in services use `mx.microsoft.com` and `mx.google.com`. Check that assumption
+before adding a provider through `PYEXCHANGE_FORWARDER_PROVIDERS`. Unknown domains are
+refused. We don't verify ownership of list entries because a mistaken entry can weaken
+only that user's own filtering.
+
+To disable this exception, remove the `smtp.forwarders` evidence from
+`InboundHandler._deliver`. The `trusted_forwarder` table can stay or be removed
+(migration `d7a3c9e1f5b8`).
+
+## PD-7 Send read flags only for items the Mac holds
+
+macOS Mail needs `t:ReadFlagChange` to learn the read status of a calendar item in a mail
+folder. Sending only a flag is safe when the client already has the content. The EWS
+`SyncFolderItems` handler looks for two pieces of evidence.
+
+1. **A complete sync.** The `i2` state records epoch, watermark, folder, a floor and a
+   clean bit. The floor is the last fully delivered, unfiltered watermark. Priming starts
+   at zero and continuation pages keep the previous floor. A `NumberOfDays`, `MaximumCount`
+   or `MinimumCount` window or non-empty Ignore list clears the clean bit. That state
+   can no longer advance the floor or emit a read-only change.
+2. **Only the read flag changed.** `item.read_toggle_change_number` records the toggle.
+   The handler trusts `content_change_number` only while the marker agrees with
+   `change_number`. Any other writer advancing the number invalidates the marker.
+   Pending work or a prior unnumbered flush of the item or a child in the same transaction
+   also rules out a read-only change.
+
+Associated items can belong to another sync scope. A delegate may also lack permission
+to see a private item. Neither gets a read flag that could reveal hidden information.
+
+Older `s1` and `i1` states start clean with a zero floor and upgrade without a resync.
+A client that previously used a window, ignored items or changed scope could receive
+one incorrect flag after its next complete sync. Apple captures showed no such use.
+Numbers must be ASCII digits no greater than `2**63-1` or the response is
+`ErrorInvalidSyncStateData`.
+
+To treat older states more conservatively, return `floor_clean=False` from
+`decode_item_sync_state` until the client primes again. Removing the read-flag branch
+from `ews/operations/syncfolderitems.py` entirely makes Mail loop on calendar items.
+
+## PD-6 Protect sign-in, downloads and room bookings
+
+Three choices made for the public release affect daily use.
+
+- Ten incorrect two-step codes lock the code step. One error expires every eight hours.
+  The earlier daily reset allowed nine guesses every day indefinitely. The new count
+  tolerates occasional typos without changing the schema.
+- Downloads retain the stored content type for listed documents, archives, calendars,
+  contacts and media. Unknown types use `application/octet-stream`. A list of known
+  dangerous types missed new ones.
+- Rooms automatically book internal invitations. External invitations on port 25 wait
+  in the room's Inbox for a person to review.
+
+PD-22 supersedes the original decision to send Out of Office replies to unauthenticated mail.
+
+## PD-5 Keep code and mail in separate places
+
+The [systemd installation](install-systemd.md) keeps the Git checkout read-only to the
+server. Deploy and rollback can switch releases, copy the database, run migrations and
+check startup while the live state stays in place.
+
+| Location | Contents |
+|---|---|
+| `/opt/pyexchangeserver` | Root-owned Git checkout |
+| `/var/lib/pyexchange` | State owned by the `pyexchange` service account |
+| `/etc/pyexchangeserver` | Configuration, including path and unit overrides in `ops.env` |
+| `/var/backups/pyexchangeserver` | Database copies |
+
+The tooling works with or without a reverse proxy. Its defaults live in
+`deployment/ops/lib.sh` and `deployment/ops/pyxops/common.py`.
+[Docker](install-docker.md) is the other installation option.
+
+## PD-4 Publish the server address once
+
+To move the server to a new IP, change the mail host's A and AAAA records and the
+provider's reverse DNS. The wizard and admin panel recommend CNAME records for webmail
+and Autodiscover. SPF names the mail host (`v=spf1 a:mail.example.org -all`).
+Additional domains refer to the primary mail host in MX, CNAME and SPF records.
+
+Earlier webmail address records and explicit `ip4:` or `ip6:` entries in SPF still pass
+with a note. See `adminops/dnscheck.py`, `expected_records` and the [DNS guide](dns-and-deliverability.md).
+
+## PD-3 Keep private search terms outside the repository
+
+A list of names we never want to publish would itself disclose them.
+[The scanner](../scripts/pii_scan.py) accepts a private term list separately.
+[The repository check](../tests/repo/test_no_personal_data.py) runs its generic checks
+without secrets. It looks for non-example domains, public IPs, home paths, private keys
+and recognised token formats. Small dotted numbers like `3.1.4.1` often refer to
+specification sections and are reported separately.
+
+## PD-2 Link to Microsoft's specifications
+
+The [specification index](protocol-specs.md) identifies each edition used during
+development. Microsoft's distribution notice permits portions and schemas. Download
+the complete documents from Microsoft. The [schema guide](../tests/schemas/README.md)
+distinguishes the MIT-licensed Interop files from excerpts of the specifications.
+
+## PD-1 Start public history from a snapshot
+
+The public repository began with a `git archive` snapshot of the private tree. The
+release process combined the local preparation commits into one initial commit and
+ran release checks against that snapshot before publishing. The author name was
+“pyexchangeserver”. The project uses the MIT licence.

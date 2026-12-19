@@ -1,180 +1,228 @@
 # DNS and deliverability
 
-What to publish in DNS, what to set at your hosting provider, and what other mail servers check before they accept
-mail from yours. The setup wizard and the admin panel's Domains page show the same records for your real names and
-addresses, and check them live. This page explains them.
+DNS tells other servers where to deliver your mail, helps them recognize mail you send
+and lets an iPhone or Mac find your account. The wizard and **Admin → Domains** give you
+the exact records for your server. Use those values when you edit DNS.
 
-The examples use the primary domain `example.org`, an added domain `example.net`, and the documentation addresses
-`203.0.113.25` and `2001:db8::25`. Replace them with yours.
+**Already receiving mail elsewhere?** Keep the old service running. You can prepare most
+records, check your certificate and test sending before you change where incoming mail goes.
+
+[Check your provider](#1-before-you-start) · [Copy records](#2-the-records) ·
+[Switch incoming mail](#3-publish-mx-last) · [Test a message](#5-testing-mail) ·
+[Add a domain](#an-added-domain-examplenet) · [Launch checklist](#8-a-short-checklist)
 
 ## 1. Before you start
 
-Your hosting provider must allow:
+Ask the host of your server about three things. Some providers take days to approve port 25.
 
-* inbound TCP port 25 (many clouds block it by default);
-* outbound TCP port 25 (also often blocked; mail goes out directly to the recipient's server, unless you configure a
-  smarthost);
-* setting a reverse DNS (PTR) name for your IP address.
+| Ask whether you can… | Why it matters |
+|---|---|
+| Receive TCP connections on port 25 | Other mail servers deliver here. Check the host and provider firewalls. |
+| Connect out on TCP 25 | The server delivers directly by default. If blocked, arrange a relay and [configure a smarthost](configuration.md#sending-and-dkim). |
+| Set reverse DNS (PTR) for each sending address | Many providers reject mail from an address without a matching name. |
 
-If port 25 is blocked, ask the provider to unblock it first. Approval can take days. The setup wizard's preflight and
-the admin panel's Domains page both try an outbound port-25 connection to a large public provider and tell you if it
-fails. Inbound is up to you to test from outside the server's network. Start a listener on the server (as root,
-`nc -l 25`; stop the mail server first, or use another port) and from another machine run `nc -vz mail.example.org 25`.
-Repeat for 80, 443, 465 and 587.
+Choose one mail host, such as `mail.example.org`. Use it for the MX target, the server's
+greeting (HELO/EHLO) and reverse DNS. The wizard sets `PYEXCHANGE_HELO_NAME`. Changing
+the machine name with `hostnamectl set-hostname mail.example.org` is optional.
 
-Choose the mail host name now. The default is `mail.<domain>`. It is at once the name in the MX record, the name the
-server gives in its greeting (HELO/EHLO), and the name the reverse DNS of your address must return. Set the system host
-name to match if you like (`hostnamectl set-hostname mail.example.org`); the server uses the configured mail host
-name for HELO (`PYEXCHANGE_HELO_NAME`, which the wizard sets), not the machine's.
+If you're moving an existing domain, save the old records and lower the MX time to live
+(TTL) to 300 seconds at least one old TTL before switching. Changing the address of an
+**existing MX target** can move mail early. Give the new server a distinct host name if
+the old service already uses `mail`.
 
 ## 2. The records
 
-The server's address is published in one place: the mail host. Every other name points at it, so moving the server later
-means changing two records at the mail host and the reverse DNS, nothing else.
+These examples use reserved names and addresses. Replace them with yours. Some DNS editors
+append the domain for you. Enter `mail` for `mail.example.org` in that case, and use `@`
+for the domain itself. Choose **DNS only** on hosts that offer an HTTP proxy.
 
 ### Primary domain, `example.org`
 
 | Name | Type | Value |
 |---|---|---|
 | `mail.example.org` | A | `203.0.113.25` |
-| `mail.example.org` | AAAA | `2001:db8::25` (only if IPv6 reaches the server: not on rootless Docker today, see install-docker.md section 3) |
+| `mail.example.org` | AAAA | `2001:db8::25` only after testing IPv6 |
 | `webmail.example.org` | CNAME | `mail.example.org` |
-| `example.org` | TXT | `v=spf1 a:mail.example.org -all` |
-| `mail._domainkey.example.org` | TXT | `v=DKIM1; k=rsa; p=<the public key the wizard shows>` |
-| `_dmarc.example.org` | TXT | `v=DMARC1; p=none` |
 | `autodiscover.example.org` | CNAME | `mail.example.org` |
-| `example.org` | CAA | `0 issue "letsencrypt.org"` (optional: only if the domain has CAA records at all) |
-| `example.org` | MX | `10 mail.example.org` (**publish last**) |
+| `example.org` | TXT | `v=spf1 a:mail.example.org -all` if this is your only sender |
+| `mail._domainkey.example.org` | TXT | `v=DKIM1; k=rsa; p=<public key from setup>` |
+| `_dmarc.example.org` | TXT | `v=DMARC1; p=none` for a new policy |
+| `example.org` | CAA | `0 issue "letsencrypt.org"` if an existing CAA policy needs to allow Let's Encrypt |
+| `example.org` | MX | `10 mail.example.org` **last** |
 
-The DKIM selector is `mail` by default; you can choose another in the wizard, and the record name changes with it. The
-value of `p=` is long. Paste it whole, without quotes. Some DNS hosts split long TXT values themselves; the admin
-panel's check tells you if what it finds differs from what it expects, and where the first difference is.
+**Leave AAAA out** until you can reach the server over IPv6 and verify the source address.
+[Start with IPv4 on rootless Docker](install-docker.md#3c-check-it-before-you-rely-on-it).
+A broken IPv6 route can affect mail, account setup and certificate issuance.
+
+For DKIM, `mail` is the default selector. If you choose another one, change the record name
+to match. Copy the complete public value from the wizard, without adding quotes. A DNS
+editor may split a long TXT value into parts. The server checks the joined value. Keep
+the private key on the server and in your encrypted backups.
 
 ### Reverse DNS (PTR), at the provider
 
-| Name | Type | Value |
-|---|---|---|
-| `25.113.0.203.in-addr.arpa` | PTR | `mail.example.org` |
-| `5.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa` | PTR | `mail.example.org` |
+Set reverse DNS in the IP provider's panel or ask their support team. Your domain's DNS
+editor usually can't change it. Both directions should match for each IP you use.
 
-The PTR is not part of your domain's DNS zone. It belongs to whoever owns the IP address, and you set it in your hosting
-provider's panel (or by asking them). Set it for both addresses if you publish an AAAA record. Big providers reject or
-down-rank mail from a server whose address does not name it back.
+| Address at your host | PTR target | Forward lookup to check |
+|---|---|---|
+| `203.0.113.25` | `mail.example.org` | A returns `203.0.113.25` |
+| `2001:db8::25` if used | `mail.example.org` | AAAA returns `2001:db8::25` |
+
+If you have `dig`, try the following with your actual addresses. After a move, update both
+the forward and reverse records.
+
+```bash
+dig +short mail.example.org A
+dig +short -x 203.0.113.25
+dig +short mail.example.org AAAA
+dig +short -x 2001:db8::25
+```
 
 ### An added domain, `example.net`
 
-An added domain needs no address records of its own. It uses the primary's mail host:
+Add the domain in **Admin → Domains** first. It gets its own signing key and shares the
+primary mail host. An alias on an already configured domain needs no extra DNS.
 
 | Name | Type | Value |
 |---|---|---|
-| `example.net` | TXT | `v=spf1 a:mail.example.org -all` |
-| `mail._domainkey.example.net` | TXT | `v=DKIM1; k=rsa; p=<that domain's public key>` |
-| `_dmarc.example.net` | TXT | `v=DMARC1; p=none` |
+| `example.net` | TXT | `v=spf1 a:mail.example.org -all` if this is your only sender |
+| `mail._domainkey.example.net` | TXT | `v=DKIM1; k=rsa; p=<public key for example.net>` |
+| `_dmarc.example.net` | TXT | `v=DMARC1; p=none` for a new policy |
 | `autodiscover.example.net` | CNAME | `mail.example.org` |
-| `example.net` | MX | `10 mail.example.org` (**publish last**) |
+| `example.net` | MX | `10 mail.example.org` **last** |
 
-Each domain has its own DKIM key, made when you add the domain in the admin panel, so the signature carries
-`d=example.net` for mail from that domain and DMARC aligns. Aliases (several addresses on one mailbox, including on
-different domains) need nothing beyond the domain's own records.
+[Check the new Autodiscover name](#7-the-certificate-and-the-autodiscover-names) before
+asking someone to add the account. Mail from `example.net` should carry `d=example.net`
+in its DKIM signature.
 
 ### Replace, never append
 
-If the name already has records, replace them. Two SPF TXT records at one name are a permanent error for the receiver
-(RFC 7208), and an old A record on `mail` or `autodiscover` sends mail clients to the wrong machine.
+- Keep **one SPF policy** per domain. Two `v=spf1` TXT records cause a permanent error.
+  Merge all legitimate senders, including your old provider during a move, into that one
+  policy. Leave unrelated TXT records alone.
+- Keep one DMARC policy. Preserve an existing policy and reporting addresses when you move.
+- Retire stale addresses. A CNAME must stand alone at its name. If another sender still
+  uses the DKIM selector, choose a new selector so both signatures can verify.
 
 ## 3. Publish MX last
 
-MX decides where the world delivers your mail. Publishing it moves your incoming mail, so do it only when everything else
-is right:
+1. Check [the DNS results](#4-the-admin-panels-dns-check) for each record except MX.
+   Verify any deliberate differences, such as extra authorized senders.
+2. Create the mailboxes and aliases you want to receive mail at. Make sure webmail opens
+   and [test the public SMTP port and outbound delivery](#5-testing-mail).
+3. When you're ready to receive mail, replace the old MX set with `10 mail.example.org`,
+   using your host. Verify it with `dig +short example.org MX` and **Admin → Domains**.
+4. From an unrelated mail provider, [send an inbound probe](#test-incoming-delivery).
+   Send a real message to your new mailbox too and reply to it.
 
-1. every record above except MX shows `ok` in the Domains page;
-2. the inbound test (section 5) arrives;
-3. the outbound test (section 5) is delivered and passes SPF, DKIM and DMARC at a receiver.
-
-Then publish MX. If the domain had mail somewhere else, remove the old MX in the same change. A short TTL (300
-seconds) on the MX record gives you a quick way back; raise it to an hour once you are sure.
+Keep checking the old mailbox while cached DNS answers expire. If you need to switch back,
+restore the previous MX records and collect mail that reached either server during the change.
+Once delivery is stable, raise the TTL to an hour. Changing MX leaves old messages at your
+previous provider, so plan separately for any history you want to keep.
 
 ## 4. The admin panel's DNS check
 
-**Admin > Domains** shows a live matrix: for each expected record, what the public resolvers (1.1.1.1, 8.8.8.8, 9.9.9.9)
-and the zone's own name servers return, with a plain-words diagnosis when they differ or the record is missing. It also
-recognises a few common DNS hosts and tells you their quirks (for example, to turn off Cloudflare's proxy on the mail
-host's A record). You can export the expected records as a zone file. A record written in the older form (A and AAAA
-records at the webmail name, `ip4:` / `ip6:` in SPF) still passes, with a note.
+Choose a domain in **Admin → Domains**. Compare expected values, the domain's authoritative
+name servers and public resolvers (1.1.1.1, 8.8.8.8 and 9.9.9.9). You can export the
+expected records as a zone file.
 
-The checker compares what it finds with what the server would send. It can also sign a probe message with the domain's
-private key and verify it against the published text, which catches a mangled DKIM value.
+| What you see | What to check |
+|---|---|
+| Authoritative answers are wrong | Check the DNS provider, record name, duplicated domain suffix and any proxy switch. |
+| Authoritative answers are right but public answers differ | Allow the previous TTL to expire before making more edits. |
+| DKIM differs | Check the selector and first difference shown. Copy the entire public value and run the signature check again. |
+| The page recognizes an older format | Direct webmail A/AAAA records and equivalent `ip4:` or `ip6:` SPF entries can still pass. |
+
+The signature check signs a sample locally and verifies it against the published key.
 
 ## 5. Testing mail
 
-* **Inbound probe.** In the Domains page, open a probe for the domain: an address `probe-<random>@<domain>` that is valid
-  for 30 minutes and takes one message. Send it a mail from any other provider. The page shows when it arrived, from
-  which address, whether over TLS, and the SPF, DKIM and DMARC results the server computed. The message itself is
-  discarded; nothing is stored or readable.
-* **Outbound test.** Type an address; the server queues one fixed message from the domain, exactly as a client's mail
-  goes, and the page follows it to delivered or failed. At most five tests an hour per admin.
-* **Port-25 preflight.** Connects to a large public mail server on port 25 and reads its greeting, to tell you whether
-  your provider lets mail out.
+### Test the server before changing MX
 
-For a deliverability score from outside, send a message from your account to a third-party checker such as
-mail-tester.com (an external service; the server has no part in it) and read its report. A score of 9 or 10 out of 10 is
-a good sign. Also send to a Gmail and an Outlook.com address, open "Show original" (or the message headers), and look for
-`SPF: PASS`, `DKIM: PASS` and `DMARC: PASS`.
+The wizard's outbound check and the one in **Domains** try a public mail server on port 25
+and read its greeting. To check the other direction, run this **from a different network**
+after setup, using a machine that can connect out on port 25.
+
+```bash
+nc -vz mail.example.org 25
+openssl s_client -starttls smtp -connect mail.example.org:25 \
+  -servername mail.example.org -verify_hostname mail.example.org -verify_return_error </dev/null
+```
+
+A successful connection and verified certificate show the route to your new host works.
+You can also use `nc -vz` on 80, 443, 465 and 587. A timeout suggests a firewall or provider
+block. A refused connection often means nothing is listening.
+
+In **Admin → Domains**, run an outbound test to an external mailbox you control. The page
+tracks a fixed test message through the normal queue. Each admin can run five per hour.
+Check the received message's original headers for **SPF, DKIM and DMARC pass**. If possible,
+try both Gmail and Outlook.com and check Junk. A third-party deliverability checker can
+help diagnose problems. Use a harmless sample because the service receives that message.
+
+### Test incoming delivery
+
+Open an inbound probe in **Admin → Domains**. It gives you a random address valid for one
+message or 30 minutes. The server discards the content and displays the arrival time,
+source IP, TLS use and authentication results.
+
+**A normal sender follows the current MX.** If your old provider still receives mail,
+wait to send the probe from another provider until the new MX is visible. To test earlier
+with a mail tool that supports a specific destination, direct the probe to the new host
+on port 25. A direct test checks that host. Repeat through an outside provider after the
+switch to check public routing.
 
 ## 6. What receiving servers check
 
-* **SPF.** The receiver looks up the TXT record of the envelope sender's domain and checks that your sending address is
-  allowed. `a:mail.example.org` allows the addresses of the mail host's A and AAAA records. `-all` says everything else
-  is not allowed. If you add a smarthost or another sender, add it to the SPF record first.
-* **DKIM.** Your server signs every outgoing message with the key of the domain in the From header. The receiver fetches
-  the public key from `<selector>._domainkey.<domain>` and checks the signature. A domain with no published key fails.
-  Rotating a key is a staged change in the Domains page (publish the new record, then switch).
-* **DMARC.** A message passes when SPF or DKIM passes **and** the domain it passes for matches the visible From domain
-  (alignment). The record `v=DMARC1; p=none` asks receivers to report but not to act. Your own server applies DMARC to
-  mail it receives too, and routes failures to Junk rather than rejecting them.
-* **Reverse DNS and HELO.** The receiver connects back from your IP address. The PTR should name your mail host, the
-  mail host's A record should return the same address, and the HELO name your server gives should be that same name. The
-  server refuses mail from a client that claims to be this server, but only scores other HELO and reverse-name problems
-  (with rspamd), as RFC 5321 requires.
-* **TLS.** Your server offers STARTTLS on port 25 with the certificate for the mail host.
+| Check | What a passing result tells you |
+|---|---|
+| SPF | The envelope sender's domain authorizes the sending IP. `a:mail.example.org` includes its A and AAAA addresses. `-all` excludes other sources. Add any relay before using it. |
+| DKIM | The receiver verified your message signature with the public key at `<selector>._domainkey.<domain>`. To rotate a key, publish the new selector and verify it before switching in **Domains**. |
+| DMARC | SPF or DKIM passed for a domain aligned with the visible From address. `p=none` requests no enforcement. The server routes incoming DMARC failures to Junk. |
+| Reverse DNS and HELO | The address points to the server's greeting name and that name resolves back. [Inbound checks](operations.md#9-mail-front-door-hardening) reject forged local names and score other inconsistencies with rspamd. |
+| TLS | STARTTLS on 25 can encrypt the connection using the mail host's certificate. |
 
 ### DMARC reports
 
-To receive the daily aggregate reports that big providers send, create a mailbox nobody can sign in to and add
-`rua=` to the DMARC record:
+To learn which systems send as your domain, create a receive-only mailbox with the
+[admin command for your installation](operations.md#1-running-pyexchange-admin).
 
-```
+```bash
 pyexchange-admin add-user dmarc-reports@example.org --no-login
 ```
 
-```
+Add `rua=` to your existing DMARC policy. For a domain starting with monitoring only,
+the resulting record looks like this.
+
+```text
 _dmarc.example.org  TXT  v=DMARC1; p=none; rua=mailto:dmarc-reports@example.org
 ```
 
-Reports start arriving about a day after the record is live. Read them with
-`pyexchange-admin dmarc-report --days 7` (it flags sources that fail DMARC while using your domain). A weekly digest
-(`pyx-dmarc-digest.timer`) is part of the systemd install. Keep `p=none` until you have weeks of reports in which every
-legitimate source is aligned. Then move to `p=quarantine` in steps (`pct=10`, then 50, then 100), and to `p=reject` only
-after a further quiet period.
+Allow a day or two for reports. Run `pyexchange-admin dmarc-report --days 7` to look for
+failing sources or enable the [weekly digest](operations.md#7-monitoring-and-alerts).
+Check legitimate senders and forwarders before tightening policy. After several weeks of
+alignment, consider `p=quarantine` in stages (`pct=10`, then 50, then 100). Move to
+`p=reject` only when you're comfortable that intended mail will still arrive.
 
 ## 7. The certificate and the autodiscover names
 
-Clients find the server from an address and password through `autodiscover.<domain>`, so the TLS certificate must cover
-that name. The certificate the wizard obtains from Let's Encrypt covers the mail host, the webmail host and
-`autodiscover.<domain>` of the primary domain. When you add a domain, the server adds that domain's
-`autodiscover.<domain>` to the certificate and orders a new one, but only once that name's DNS leads to this server
-(it checks the CNAME's addresses against the mail host's). It compares the names every 15 minutes, and drops an
-autodiscover name when its domain is removed. So publish the `autodiscover` CNAME of an added domain before expecting
-its clients to connect, and give the first renewal a quarter of an hour.
+The certificate needs to cover the mail host, webmail and `autodiscover.<domain>` for
+**each** domain. This lets [Apple devices find your account](getting-started.md#2-get-your-sign-in-details).
 
-If you run your own reverse proxy for 443 instead, your proxy's certificate must cover those names, and port 25's
-STARTTLS needs a certificate configured separately (`PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY`).
+With Let's Encrypt, the wizard orders the first certificate. The server compares names
+every 15 minutes. It adds an Autodiscover name once its addresses match the mail host,
+and drops it when you remove a domain. After adding a domain, allow a full check interval
+for the certificate update. If you still get a warning, verify the CNAME and port 80.
+
+If you run a [reverse proxy](operations.md#8-the-web-ui-behind-a-proxy-or-on-its-own), cover
+those names on the proxy. Configure `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` for SMTP.
 
 ## 8. A short checklist
 
-1. Port 25 open in both directions; PTR set; mail host name chosen.
-2. Records in section 2 published, except MX. All `ok` in Domains.
-3. Inbound probe arrives with SPF, DKIM and DMARC sensible; outbound test delivered.
-4. Publish MX. Check it turns `ok`.
-5. Send to Gmail and Outlook.com; confirm SPF, DKIM and DMARC pass.
-6. Optionally add `rua=` and watch the reports for a few weeks before tightening anything.
+- [ ] Confirm inbound port 25. Check outbound 25 or arrange a relay for sending.
+- [ ] Check the mail name, forward and reverse addresses, and all DNS records except MX.
+- [ ] Check HTTPS, inbound SMTP reachability and a message sent to an outside account.
+- [ ] Verify the recipient sees SPF, DKIM and DMARC pass.
+- [ ] Publish MX, confirm the public answer and send an inbound probe and a real message.
+- [ ] [Connect your devices](getting-started.md#2-get-your-sign-in-details) and [set up backups](operations.md#4-backups).
+- [ ] If you collect DMARC reports, review them before changing policy.

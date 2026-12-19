@@ -1,8 +1,38 @@
 # Microsoft protocol specifications
 
-The server implements Microsoft's Exchange Open Specifications. They are not copied into this repository
-(Microsoft's notice allows distributing portions of them, not the documents); download them from Microsoft.
-The release date is the one of the copy the code was written against.
+Use this index when you have a question about a request or a field on the wire.
+For what actually works with an iPhone or Mac, see [protocol coverage](protocol-coverage.md).
+
+## Where to start
+
+Find the document ID below, then follow its link in the relevant section. For example, if a
+repeating reminder skips a week on an iPhone, look up `Recurrence` in **MS-ASTASK**.
+To see how that same task reaches a Mac, check **MS-OXWSTASK**.
+
+| What you're working on | iPhone and iPad | Mac | Shared definitions |
+|---|---|---|---|
+| Adding the account | MS-ASHTTP | MS-OXWSCORE | MS-OXDISCO |
+| Syncing changes | MS-ASCMD, MS-ASWBXML | MS-OXWSSYNC, MS-OXWSNTIF | MS-OXCFXICS |
+| Mail and attachments | MS-ASEMAIL, MS-ASAIRS | MS-OXWSMSG, MS-OXWSATT | MS-OXOMSG, MS-OXCMAIL |
+| Calendar invitations | MS-ASCAL, MS-ASCMD | MS-OXWSMTGS, MS-OXWAVLS | MS-OXOCAL, MS-OXCICAL |
+| Contacts | MS-ASCNTC | MS-OXWSCONT | MS-OXOCNTC |
+| Reminders | MS-ASTASK | MS-OXWSTASK | MS-OXOTASK, MS-OXORMDR |
+| Notes | MS-ASNOTE | MS-OXWSCORE, MS-OXWSXPROP | MS-OXONOTE |
+| Property names and types | MS-ASDTYPE | MS-OXWSCDATA | MS-OXPROPS, MS-OXCDATA |
+
+The links open Microsoft's Open Specifications. The dates identify the editions used during
+development. Microsoft may have published a newer revision since then. Its distribution notice
+allows excerpts, so the complete documents stay on Microsoft's site. Some describe related
+formats or other clients. An entry here doesn't mean the server implements that protocol.
+
+- [Exchange ActiveSync](#exchange-activesync)
+- [Exchange Web Services](#exchange-web-services)
+- [Items and folders](#items-and-folders)
+- [Store and data formats](#store-and-data-formats)
+- [Autodiscover and related protocols](#autodiscover-and-related-protocols)
+- [Standards support](#standards-support)
+
+## Exchange ActiveSync
 
 | Spec | Title | Release used |
 |---|---|---|
@@ -21,68 +51,11 @@ The release date is the one of the copy the code was written against.
 | [MS-ASRM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-asrm/) | Exchange ActiveSync: Rights Management Protocol | May 20, 2025 |
 | [MS-ASTASK](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-astask/) | Exchange ActiveSync: Tasks Class Protocol | May 20, 2025 |
 | [MS-ASWBXML](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-aswbxml/) | Exchange ActiveSync: WAP Binary XML (WBXML) | May 20, 2025 |
-| [MS-MCI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-mci/) | Microsoft ZIP (MSZIP) Compression and Decompression | October 17, 2016 |
-| [MS-OXABREF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxabref/) | Address Book Name Service Provider Interface (NSPI) | May 20, 2025 |
-| [MS-OXBBODY](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxbbody/) | Best Body Retrieval Algorithm | May 20, 2025 |
-| [MS-OXCDATA](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcdata/) | Data Structures | May 20, 2025 |
-| [MS-OXCEXT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcext/) | Client Extension Message Object Protocol | May 20, 2025 |
-| [MS-OXCFOLD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcfold/) | Folder Object Protocol | May 20, 2025 |
-| [MS-OXCFXICS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcfxics/) | Bulk Data Transfer Protocol | May 20, 2025 |
-| [MS-OXCICAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcical/) | iCalendar to Appointment Object Conversion Algorithm | May 20, 2025 |
-| [MS-OXCMAIL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmail/) | RFC 2822 and MIME to Email Object Conversion Algorithm | May 20, 2025 |
-| [MS-OXCMAPIHTTP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/) | Messaging Application Programming Interface (MAPI) | May 20, 2025 |
-| [MS-OXCMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmsg/) | Message and Attachment Object Protocol | May 20, 2025 |
-| [MS-OXCNOTIF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcnotif/) | Core Notifications Protocol | May 20, 2025 |
-| [MS-OXCPERM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcperm/) | Exchange Access and Operation Permissions Protocol | May 20, 2025 |
-| [MS-OXCPRPT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcprpt/) | Property and Stream Object Protocol | May 20, 2025 |
-| [MS-OXCROPS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrops/) | Remote Operations (ROP) List and Encoding Protocol | May 20, 2025 |
-| [MS-OXCRPC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrpc/) | Wire Format Protocol | May 20, 2025 |
-| [MS-OXCSPAM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcspam/) | Spam Confidence Level Protocol | May 20, 2025 |
-| [MS-OXCSTOR](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcstor/) | Store Object Protocol | May 20, 2025 |
-| [MS-OXCTABL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxctabl/) | Table Object Protocol | May 20, 2025 |
-| [MS-OXDISCO](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdisco/) | Autodiscover HTTP Service Protocol | May 20, 2025 |
-| [MS-OXDSCLI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdscli/) | Autodiscover Publishing and Lookup Protocol | May 20, 2025 |
-| [MS-OXIMAP4](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oximap4/) | Internet Message Access Protocol Version 4 (IMAP4) | May 20, 2025 |
-| [MS-OXLDAP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxldap/) | Lightweight Directory Access Protocol (LDAP) Version 3 | May 20, 2025 |
-| [MS-OXMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxmsg/) | Outlook Item (.msg) File Format | May 20, 2025 |
-| [MS-OXNSPI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxnspi/) | Exchange Server Name Service Provider Interface (NSPI) | May 20, 2025 |
-| [MS-OXOABK](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoabk/) | Address Book Object Protocol | May 20, 2025 |
-| [MS-OXOABKT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoabkt/) | Address Book User Interface Templates Protocol | May 20, 2025 |
-| [MS-OXOAB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoab/) | Offline Address Book (OAB) File Format and Schema | May 20, 2025 |
-| [MS-OXOCAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocal/) | Appointment and Meeting Object Protocol | May 20, 2025 |
-| [MS-OXOCFG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocfg/) | Configuration Information Protocol | May 20, 2025 |
-| [MS-OXOCNTC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocntc/) | Contact Object Protocol | May 20, 2025 |
-| [MS-OXODLGT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxodlgt/) | Delegate Access Configuration Protocol | May 20, 2025 |
-| [MS-OXODOC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxodoc/) | Document Object Protocol | May 20, 2025 |
-| [MS-OXOFLAG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoflag/) | Informational Flagging Protocol | May 20, 2025 |
-| [MS-OXOJRNL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxojrnl/) | Journal Object Protocol | May 20, 2025 |
-| [MS-OXOMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxomsg/) | Email Object Protocol | May 20, 2025 |
-| [MS-OXONOTE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxonote/) | Note Object Protocol | May 20, 2025 |
-| [MS-OXOPFFB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxopffb/) | Public Folder-Based Free/Busy Protocol | September 14, 2016 |
-| [MS-OXOPOST](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxopost/) | Post Object Protocol | May 20, 2025 |
-| [MS-OXORMDR](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxormdr/) | Reminder Settings Protocol | May 20, 2025 |
-| [MS-OXORMMS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxormms/) | Rights-Managed Email Object Protocol | May 20, 2025 |
-| [MS-OXORSS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxorss/) | RSS Object Protocol | May 20, 2025 |
-| [MS-OXORULE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxorule/) | Email Rules Protocol | May 20, 2025 |
-| [MS-OXOSFLD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosfld/) | Special Folders Protocol | May 20, 2025 |
-| [MS-OXOSMIME](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosmime/) | S/MIME Email Object Algorithm | May 20, 2025 |
-| [MS-OXOSMMS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosmms/) | Short Message Service (SMS) and Multimedia Messaging | August 20, 2024 |
-| [MS-OXOSRCH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosrch/) | Search Folder List Configuration Protocol | May 20, 2025 |
-| [MS-OXOTASK](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxotask/) | Task-Related Objects Protocol | May 20, 2025 |
-| [MS-OXOUM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoum/) | Voice Mail and Fax Objects Protocol | May 20, 2025 |
-| [MS-OXPFOAB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpfoab/) | Offline Address Book (OAB) Public Folder Retrieval | September 14, 2016 |
-| [MS-OXPHISH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxphish/) | Phishing Warning Protocol | May 20, 2025 |
-| [MS-OXPOP3](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpop3/) | Post Office Protocol Version 3 (POP3) Extensions | May 20, 2025 |
-| [MS-OXPROPS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxprops/) | Exchange Server Protocols Master Property List | May 20, 2025 |
-| [MS-OXPROTO](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxproto/) | Exchange Server Protocols System Overview | May 20, 2025 |
-| [MS-OXPSVAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpsval/) | Email Postmark Validation Algorithm | May 20, 2025 |
-| [MS-OXRTFCP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfcp/) | Rich Text Format (RTF) Compression Algorithm | May 20, 2025 |
-| [MS-OXRTFEX](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfex/) | Rich Text Format (RTF) Extensions Algorithm | May 20, 2025 |
-| [MS-OXSHARE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxshare/) | Sharing Message Object Protocol | May 20, 2025 |
-| [MS-OXSHRMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxshrmsg/) | Sharing Message Attachment Schema | May 20, 2025 |
-| [MS-OXSMTP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxsmtp/) | Simple Mail Transfer Protocol (SMTP) Extensions | May 20, 2025 |
-| [MS-OXTNEF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxtnef/) | Transport Neutral Encapsulation Format (TNEF) Data | May 20, 2025 |
-| [MS-OXVCARD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxvcard/) | vCard to Contact Object Conversion Algorithm | May 20, 2025 |
+
+## Exchange Web Services
+
+| Spec | Title | Release used |
+|---|---|---|
 | [MS-OXWAVLS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwavls/) | Availability Web Service Protocol | May 20, 2025 |
 | [MS-OXWCONFIG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwconfig/) | Web Service Configuration Protocol | May 20, 2025 |
 | [MS-OXWMT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwmt/) | Mail Tips Web Service Extensions | May 20, 2025 |
@@ -129,13 +102,94 @@ The release date is the one of the copy the code was written against.
 | [MS-OXWSUSRCFG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwsusrcfg/) | User Configuration Web Service Protocol | May 20, 2025 |
 | [MS-OXWSXPROP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwsxprop/) | Extended Properties Structure | May 20, 2025 |
 | [MS-OXWUMS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxwums/) | Voice Mail Settings Web Service Protocol | May 20, 2025 |
+
+## Items and folders
+
+| Spec | Title | Release used |
+|---|---|---|
+| [MS-OXOABK](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoabk/) | Address Book Object Protocol | May 20, 2025 |
+| [MS-OXOABKT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoabkt/) | Address Book User Interface Templates Protocol | May 20, 2025 |
+| [MS-OXOAB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoab/) | Offline Address Book (OAB) File Format and Schema | May 20, 2025 |
+| [MS-OXOCAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocal/) | Appointment and Meeting Object Protocol | May 20, 2025 |
+| [MS-OXOCFG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocfg/) | Configuration Information Protocol | May 20, 2025 |
+| [MS-OXOCNTC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxocntc/) | Contact Object Protocol | May 20, 2025 |
+| [MS-OXODLGT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxodlgt/) | Delegate Access Configuration Protocol | May 20, 2025 |
+| [MS-OXODOC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxodoc/) | Document Object Protocol | May 20, 2025 |
+| [MS-OXOFLAG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoflag/) | Informational Flagging Protocol | May 20, 2025 |
+| [MS-OXOJRNL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxojrnl/) | Journal Object Protocol | May 20, 2025 |
+| [MS-OXOMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxomsg/) | Email Object Protocol | May 20, 2025 |
+| [MS-OXONOTE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxonote/) | Note Object Protocol | May 20, 2025 |
+| [MS-OXOPFFB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxopffb/) | Public Folder-Based Free/Busy Protocol | September 14, 2016 |
+| [MS-OXOPOST](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxopost/) | Post Object Protocol | May 20, 2025 |
+| [MS-OXORMDR](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxormdr/) | Reminder Settings Protocol | May 20, 2025 |
+| [MS-OXORMMS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxormms/) | Rights-Managed Email Object Protocol | May 20, 2025 |
+| [MS-OXORSS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxorss/) | RSS Object Protocol | May 20, 2025 |
+| [MS-OXORULE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxorule/) | Email Rules Protocol | May 20, 2025 |
+| [MS-OXOSFLD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosfld/) | Special Folders Protocol | May 20, 2025 |
+| [MS-OXOSMIME](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosmime/) | S/MIME Email Object Algorithm | May 20, 2025 |
+| [MS-OXOSMMS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosmms/) | Short Message Service (SMS) and Multimedia Messaging | August 20, 2024 |
+| [MS-OXOSRCH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosrch/) | Search Folder List Configuration Protocol | May 20, 2025 |
+| [MS-OXOTASK](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxotask/) | Task-Related Objects Protocol | May 20, 2025 |
+| [MS-OXOUM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxoum/) | Voice Mail and Fax Objects Protocol | May 20, 2025 |
+
+## Store and data formats
+
+| Spec | Title | Release used |
+|---|---|---|
+| [MS-OXCDATA](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcdata/) | Data Structures | May 20, 2025 |
+| [MS-OXCEXT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcext/) | Client Extension Message Object Protocol | May 20, 2025 |
+| [MS-OXCFOLD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcfold/) | Folder Object Protocol | May 20, 2025 |
+| [MS-OXCFXICS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcfxics/) | Bulk Data Transfer Protocol | May 20, 2025 |
+| [MS-OXCICAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcical/) | iCalendar to Appointment Object Conversion Algorithm | May 20, 2025 |
+| [MS-OXCMAIL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmail/) | RFC 2822 and MIME to Email Object Conversion Algorithm | May 20, 2025 |
+| [MS-OXCMAPIHTTP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/) | Messaging Application Programming Interface (MAPI) | May 20, 2025 |
+| [MS-OXCMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmsg/) | Message and Attachment Object Protocol | May 20, 2025 |
+| [MS-OXCNOTIF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcnotif/) | Core Notifications Protocol | May 20, 2025 |
+| [MS-OXCPERM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcperm/) | Exchange Access and Operation Permissions Protocol | May 20, 2025 |
+| [MS-OXCPRPT](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcprpt/) | Property and Stream Object Protocol | May 20, 2025 |
+| [MS-OXCROPS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrops/) | Remote Operations (ROP) List and Encoding Protocol | May 20, 2025 |
+| [MS-OXCRPC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcrpc/) | Wire Format Protocol | May 20, 2025 |
+| [MS-OXCSPAM](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcspam/) | Spam Confidence Level Protocol | May 20, 2025 |
+| [MS-OXCSTOR](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcstor/) | Store Object Protocol | May 20, 2025 |
+| [MS-OXCTABL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxctabl/) | Table Object Protocol | May 20, 2025 |
+
+## Autodiscover and related protocols
+
+| Spec | Title | Release used |
+|---|---|---|
+| [MS-MCI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-mci/) | Microsoft ZIP (MSZIP) Compression and Decompression | October 17, 2016 |
+| [MS-OXABREF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxabref/) | Address Book Name Service Provider Interface (NSPI) | May 20, 2025 |
+| [MS-OXBBODY](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxbbody/) | Best Body Retrieval Algorithm | May 20, 2025 |
+| [MS-OXDISCO](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdisco/) | Autodiscover HTTP Service Protocol | May 20, 2025 |
+| [MS-OXDSCLI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdscli/) | Autodiscover Publishing and Lookup Protocol | May 20, 2025 |
+| [MS-OXIMAP4](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oximap4/) | Internet Message Access Protocol Version 4 (IMAP4) | May 20, 2025 |
+| [MS-OXLDAP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxldap/) | Lightweight Directory Access Protocol (LDAP) Version 3 | May 20, 2025 |
+| [MS-OXMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxmsg/) | Outlook Item (.msg) File Format | May 20, 2025 |
+| [MS-OXNSPI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxnspi/) | Exchange Server Name Service Provider Interface (NSPI) | May 20, 2025 |
+| [MS-OXPFOAB](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpfoab/) | Offline Address Book (OAB) Public Folder Retrieval | September 14, 2016 |
+| [MS-OXPHISH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxphish/) | Phishing Warning Protocol | May 20, 2025 |
+| [MS-OXPOP3](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpop3/) | Post Office Protocol Version 3 (POP3) Extensions | May 20, 2025 |
+| [MS-OXPROPS](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxprops/) | Exchange Server Protocols Master Property List | May 20, 2025 |
+| [MS-OXPROTO](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxproto/) | Exchange Server Protocols System Overview | May 20, 2025 |
+| [MS-OXPSVAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxpsval/) | Email Postmark Validation Algorithm | May 20, 2025 |
+| [MS-OXRTFCP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfcp/) | Rich Text Format (RTF) Compression Algorithm | May 20, 2025 |
+| [MS-OXRTFEX](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfex/) | Rich Text Format (RTF) Extensions Algorithm | May 20, 2025 |
+| [MS-OXSHARE](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxshare/) | Sharing Message Object Protocol | May 20, 2025 |
+| [MS-OXSHRMSG](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxshrmsg/) | Sharing Message Attachment Schema | May 20, 2025 |
+| [MS-OXSMTP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxsmtp/) | Simple Mail Transfer Protocol (SMTP) Extensions | May 20, 2025 |
+| [MS-OXTNEF](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxtnef/) | Transport Neutral Encapsulation Format (TNEF) Data | May 20, 2025 |
+| [MS-OXVCARD](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxvcard/) | vCard to Contact Object Conversion Algorithm | May 20, 2025 |
 | [MS-PATCH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-patch/) | LZX DELTA Compression and Decompression | May 20, 2025 |
 | [MS-XJRNL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xjrnl/) | Journal Record Message File Format | May 20, 2025 |
 | [MS-XLOGIN](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xlogin/) | Simple Mail Transfer Protocol (SMTP) AUTH LOGIN | May 20, 2025 |
 | [MS-XOAUTH](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xoauth/) | OAuth 2.0 Authorization Protocol Extensions | May 20, 2025 |
 | [MS-XWDCAL](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xwdcal/) | Web Distributed Authoring and Versioning (WebDAV) | June 20, 2017 |
 | [MS-XWDVSEC](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xwdvsec/) | Web Distributed Authoring and Versioning (WebDAV) | September 19, 2017 |
-| [MS-OXPROTO](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxproto/) | Exchange Server Protocols System Overview | May 20, 2025 |
+
+## Standards support
+
+| Spec | Title | Release used |
+|---|---|---|
 | [MS-STANOICAL](https://learn.microsoft.com/en-us/openspecs/exchange_standards/ms-stanoical/) | Outlook iCalendar Standards Support Version 2 | August 20, 2024 |
 | [MS-STANOIMAP](https://learn.microsoft.com/en-us/openspecs/exchange_standards/ms-stanoimap/) | Outlook Internet Message Access Protocol (IMAP) | August 20, 2024 |
 | [MS-STANOPOP3](https://learn.microsoft.com/en-us/openspecs/exchange_standards/ms-stanopop3/) | Outlook Post Office Protocol Version 3 (POP3) Standards | August 20, 2024 |

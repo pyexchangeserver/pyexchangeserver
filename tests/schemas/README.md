@@ -1,95 +1,95 @@
-# Vendored Microsoft protocol schemas
+# Checking an Exchange response against the schema
 
-The XSDs in `ews/` and `eas/` are **unmodified copies** of the schema files Microsoft ships in its
-protocol test suites, used here (by `tests/support/schema_validation.py`) to validate every EAS and EWS
-response the pyexchangeserver test suite produces.
+If an iPhone or Mac ignores a reply, check the shape of the XML. For example, moving
+`OofSettings` from the EWS messages namespace (`m:`) to the types namespace (`t:`) fixed
+a response that looked right at first glance. The schema also catches fields in the wrong order.
 
-- **Source:** <https://github.com/OfficeDev/Interop-TestSuites> at commit `fe87ed3`
-  ("Merge pull request #102 from xian-rong/master").
-- **License:** MIT, Copyright (c) 2015 Office. The full text is `LICENSE-Interop-TestSuites.txt`
-  (taken verbatim from the repository's `LICENSE` at that commit).
-- **Contents:**
+[The pytest setup](../conftest.py) installs the [validator](../support/schema_validation.py)
+as middleware on the EAS and EWS apps built by tests. A new violation fails the test at
+teardown. Read the reported element path, then look for the code building that part of the reply.
 
-  | Directory | Upstream path | Files |
-  |---|---|---|
-  | `ews/` | `ExchangeWebServices/Source/Common/SchemaValidation/` | 55 `MS-OXWS*.xsd` ([MS-OXWS*] messages + types) |
-  | `eas/` | `ExchangeActiveSync/Source/Common/ActiveSyncClient/SchemaValidation/` | 41 ActiveSync `.xsd` ([MS-ASCMD] and the per-class [MS-AS*] schemas) |
+## Investigate a failure
 
-  (Upstream counts "56" for EWS because the directory also holds `SchemaValidation.cs`, which is not
-  vendored; it is only read to see how Microsoft composes the schema set.)
-- **Byte-identical:** every file matches `git show fe87ed3:<path>` exactly. Do not edit them; a schema
-  that disagrees with what a real client accepts is handled in
-  `known_violations.py`, not by patching the XSD.
+Run the affected test from the repository root. To include known violations in a diagnostic
+report, use a fresh file. The validator appends one JSON object per violation.
 
-## `ews-spec/`: schemas Microsoft's validation suite does not ship
+```bash
+report_dir=$(mktemp -d)
+PYEXCHANGE_SCHEMA_REPORT="$report_dir/violations.jsonl" uv run pytest tests/ews/test_ews_folders.py
+```
 
-Microsoft's EWS validation set stops at the 55 files above. Four protocols the server implements
-are not among them, so their responses were never schema-checked (and the first thing the check
-found was an `m:OofSettings` that has to be `t:OofSettings`, a rules answer in the wrong order and
-a service-configuration envelope no client could read). Their schemas are in the specifications
-themselves (Appendix B, "Full XML Schema"), and `ews-spec/` holds them:
+If nothing violates a schema, the report file may never be created. The pytest summary gives
+the number of responses checked. To exercise the validator itself, run
+`uv run pytest tests/harness/test_schema_validation.py`.
 
-| File | Specification |
+| Response | What gets checked |
 |---|---|
-| `MS-OXWAVLS-messages.xsd`, `MS-OXWAVLS-types.xsd` | [MS-OXWAVLS] Availability Web Service (GetUserAvailability) |
-| `MS-OXWOOF-messages.xsd`, `MS-OXWOOF-types.xsd` | [MS-OXWOOF] Out of Office Web Service (Get/SetUserOofSettings) |
-| `MS-OXWSRULES-messages.xsd`, `MS-OXWSRULES-types.xsd` | [MS-OXWSRULES] Inbox Rules Web Service (Get/UpdateInboxRules) |
-| `MS-OXWCONFIG-messages.xsd`, `MS-OXWCONFIG-types.xsd` | [MS-OXWCONFIG] Web Service Configuration (GetServiceConfiguration) |
+| EWS HTTP 200 | The SOAP header and body children, including captured chunks from a stream. |
+| EAS HTTP 200 with a body | WBXML decoded to XML, plus binary fields that must use WBXML `OPAQUE`. |
+| Empty EAS success, such as `SendMail` | Counted separately as empty. |
+| Other HTTP status or a stream with no captured body | Skipped. These counts don't establish schema coverage. |
 
-- **Source:** the May 20, 2025 release of each specification (the `.pdf` Appendix B). The text was
-  taken from the PDF and the page furniture (page numbers, running headers) removed; the schema
-  content is unchanged, and the files are parsed and composed exactly like the ones in `ews/`
-  (the harness composes both directories into one schema set).
-- Only the schemas the four protocols' operations need are here: [MS-OXWCONFIG]'s appendix also
-  carries the classification rule package and policy-nudge schemas, which `GetServiceConfiguration`
-  reaches only through `xs:any`, so they are left out.
-- They were extracted separately from `ews/` on purpose, so that directory stays byte-identical to
-  the upstream commit named above.
+**A new violation belongs in the server fix.** Leave the XSDs unchanged.
+[Known violations](known_violations.py) document existing exceptions, the reason for each one and
+the change that will remove it. Delete the entry with that fix. Only tests that deliberately
+provoke invalid responses use `@pytest.mark.no_schema_validation`.
 
-## How Microsoft composes the schema set
+### Where the schemas need help
 
-Both upstream `SchemaValidation.cs` files build **one** .NET `XmlSchemaSet` containing *every* schema,
-keyed by `targetNamespace`, and validate each response against that whole set:
+- EAS declares `email2:ConversationId` and `ConversationIndex` as `xs:string`. The
+  `check_eas_opaque` check uses a separate list of binary fields plus any declared as
+  `xs:base64Binary` (none in this set).
+- For an EWS operation without a schema, only its SOAP header can be checked. See
+  `EWS_OPERATIONS_WITHOUT_SCHEMA`. For the typed `ErrorInvalidRequest` reply to an
+  unimplemented operation, `ews_without_schema` identifies the expected batch form or
+  bare `ResponseMessageType`.
 
-- **EWS:** the 55 files are listed explicitly; each file has its `xs:include` elements removed and the
-  `schemaLocation` attribute stripped from its `xs:import`s, then it is added to the set under its
-  target namespace. The SOAP `Header` and `Body` children are validated separately.
-- **EAS:** the 41 files are all added; ActiveSync responses are decoded from WBXML to XML (code page
-  *N* becomes the namespace named by [MS-ASWBXML], e.g. `AirSync`, `Email2`, `FolderHierarchy` —
-  these are **plain names, not URIs**, and they equal the `targetNamespace` of the matching XSD) and
-  validated against the same set. Several XSDs share one namespace (`FolderHierarchy` has six), and the
-  set simply merges them.
+## Where the files came from
 
-`tests/support/schema_validation.py` mirrors that composition for libxml2 (via `lxml`): it applies the same
-include/import stripping, groups files by target namespace, and builds one compiled `XMLSchema` per
-protocol. libxml2 additionally insists that a document declare an `xs:import` for every namespace it
-references (the EAS XSDs declare none, relying on .NET's schema-set behaviour), so the composer injects
-namespace-only imports in memory; the files on disk are never modified.
+### Microsoft Interop test suites
 
-## Refreshing
+The [EAS](eas/) and [EWS](ews/) directories contain byte-for-byte copies from
+[OfficeDev/Interop-TestSuites at fe87ed3](https://github.com/OfficeDev/Interop-TestSuites/tree/fe87ed3).
+The upstream [MIT licence](LICENSE-Interop-TestSuites.txt) is included verbatim.
+Copyright (c) 2015 Office.
 
-Re-copy from a newer commit of the upstream repository, update the commit above, and run the full
-test suite: new violations either get fixed in the server or recorded (with the server change that
-removes them) in `known_violations.py`.
+| Directory | Upstream path | Schemas |
+|---|---|---:|
+| `ews/` | `ExchangeWebServices/Source/Common/SchemaValidation/` | 55 |
+| `eas/` | `ExchangeActiveSync/Source/Common/ActiveSyncClient/SchemaValidation/` | 41 |
 
-## How the suite uses them
+The 56th file in the upstream EWS directory is `SchemaValidation.cs`, which describes how
+Microsoft assembles the schemas. We don't ship that file here.
 
-`tests/support/schema_validation.py` holds the validators and `tests/conftest.py` installs them as an aiohttp
-middleware on every EAS/EWS app a test builds, so **every response is validated without editing the
-tests**; the session summary prints how many were checked.
+### Additional EWS specifications
 
-- A violation fails the test at teardown, listing the offending element paths.
-- `@pytest.mark.no_schema_validation` opts a test out (it deliberately provokes invalid shapes).
-- `known_violations.py` records violations that cannot be fixed safely yet, each with a reason and the
-  server change that removes it; that change deletes the entry. A new regression must be fixed, not
-  listed.
-- `PYEXCHANGE_SCHEMA_REPORT=/path/report.jsonl uv run pytest` appends every violation (including the
-  known ones) as JSONL, for triage.
-- An EWS operation that no schema in either directory covers gets its SOAP header checked only; see
-  `EWS_OPERATIONS_WITHOUT_SCHEMA` (empty once every implemented operation has a schema). The typed
-  `ErrorInvalidRequest` answer of an operation the server does NOT implement has no schema of its
-  own and is validated as the shape it must have (a batch answer, or a bare `ResponseMessageType`
-  for the operations whose response element is the message itself); see `ews_without_schema`.
-- The EAS XSDs type `email2:ConversationId`/`ConversationIndex` as `xs:string`, so the "binary must be
-  WBXML OPAQUE" check (`check_eas_opaque`) uses a curated list plus any `xs:base64Binary` element the
-  XSDs declare (none today).
+The Interop set omits four protocols used by this server. [ews-spec](ews-spec/) contains
+the `-messages.xsd` and `-types.xsd` pair from Appendix B, “Full XML Schema”, of each
+[specification](../../docs/protocol-specs.md#exchange-web-services) dated May 20, 2025.
+The extraction removed PDF page numbers and running headers and kept the schema content intact.
+
+| File prefix | What it checks |
+|---|---|
+| `MS-OXWAVLS` | Free/busy information (`GetUserAvailability`) |
+| `MS-OXWOOF` | Out of Office (`GetUserOofSettings` and `SetUserOofSettings`) |
+| `MS-OXWSRULES` | Inbox rules (`GetInboxRules` and `UpdateInboxRules`) |
+| `MS-OXWCONFIG` | Service configuration (`GetServiceConfiguration`) |
+
+The classification and policy-nudge schemas in MS-OXWCONFIG are only reached through
+`xs:any` for this operation, so we leave them out.
+
+## How the validator combines the files
+
+Microsoft's validators build a .NET `XmlSchemaSet` for each protocol. Files with the same
+`targetNamespace` contribute to a single namespace. For example, six EAS files define
+`FolderHierarchy`. The WBXML code pages map to plain namespace names such as `AirSync`,
+`Email2` and `FolderHierarchy` as specified in MS-ASWBXML.
+
+The Python validator reproduces this with `lxml` and libxml2. It groups files by namespace,
+removes `xs:include` and strips `schemaLocation` from imports, then compiles one schema per
+protocol. Both EWS directories contribute to the same set. libxml2 requires an explicit
+`xs:import` for each referenced namespace, so the validator adds missing imports in memory.
+
+To refresh the upstream set, copy the originals from the chosen revision, update its commit
+and licence details here and run the [full suite](../../docs/testing.md#running-the-full-suite).
+Check new failures against the specification and the client's actual requests.

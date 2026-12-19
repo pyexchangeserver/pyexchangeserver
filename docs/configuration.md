@@ -1,165 +1,243 @@
-# Configuration
+# Changing server settings
 
-This page lists every setting the server reads. Most installs never touch the environment file: the setup wizard
-and the admin panel set what is needed. Read this when you want to change something the panel does not offer, or to
-see what a setting means before you change it in the panel.
+Start in the **admin panel → Settings** for changes that affect everyone, such as how much
+mail an account can send. For your own signature, calendar preferences or app passwords,
+open **Settings** in webmail. You can usually leave the server's environment file alone
+after setup.
+
+| What you want to do | Look here |
+|---|---|
+| Find a setting by its name on screen | [Admin panel labels](#settings-the-admin-panel-can-edit) |
+| Change a value that's read-only in the panel | [Where settings come from](#where-settings-come-from) |
+| Put the server behind a proxy | [Listener defaults](#listener-defaults) and [Exchange and TLS](#exchange-and-tls) |
+| Use another server to send mail | [Sending and DKIM](#sending-and-dkim) |
+| Check sign-in limits or restrict admin access | [Sign-in and logging](#sign-in-and-logging) |
+| Find a variable or its default | [Environment settings](#environment-settings) |
 
 ## Where settings come from
 
-Settings come from two places, and the **environment wins**.
+**The environment takes priority.** At startup the server looks for a value in the environment,
+then in the `server_setting` database table saved by the admin panel, then uses the built-in
+default. The panel shows environment values as read-only and hides secrets. To make a setting
+editable again, remove it from the environment and restart. Check for a saved value in the panel
+afterwards.
 
-1. **The environment.** Every name starts with `PYEXCHANGE_`.
-   * Docker: the image sets the paths and ports it needs (for example `PYEXCHANGE_DEPLOYMENT=docker`,
-     `PYEXCHANGE_DATABASE_URL`, `PYEXCHANGE_STATE_DIR`). Your own go in `pyexchange.env` next to `compose.yaml`
-     (Compose reads it if it exists), or under `environment:` in `compose.yaml`
-     ([install-docker.md](install-docker.md)).
-   * systemd: `/etc/pyexchangeserver/pyexchange.env`, which the server unit loads as its `EnvironmentFile`
-     ([install-systemd.md](install-systemd.md)). The installer writes it once and never overwrites it.
-2. **The admin panel.** A setting changed in the panel's Settings page is stored in the database (the table
-   `server_setting`). It is used only for a setting the environment does not set. A setting that the environment
-   sets shows read-only in the panel, with the environment's value (a secret is shown as empty).
+| Installation | Where to edit | Apply from a terminal | Check startup |
+|---|---|---|---|
+| [Docker](install-docker.md) | `pyexchange.env` next to `compose.yaml`. Also check the service's `environment` section. | `docker compose up -d` | `docker compose logs --tail 50 pyexchange` |
+| [systemd](install-systemd.md) | `/etc/pyexchangeserver/pyexchange.env` | `sudo systemctl restart pyexchangeserver` | `sudo journalctl -u pyexchangeserver -f` |
 
-So a server whose environment file sets everything behaves exactly as the file says, whatever the panel stored.
-To hand a setting over to the panel, remove its line from the environment file and restart.
-
-## Listener defaults
-
-Running `pyexchange` with no settings binds the development listeners to `127.0.0.1`. The Docker and
-systemd installers enable the first-run wizard. Its HTTPS and ACME listeners use `0.0.0.0` unless
-`PYEXCHANGE_HTTP_HOST` selects specific addresses. After setup, direct TLS also defaults to `0.0.0.0`.
-Both direct TLS and trusted proxy installations accept SMTP on all IPv4 interfaces by default.
-
-For a manual installation, set the bind addresses explicitly. Every non-loopback Exchange or web
-listener requires sign-in rate limiting. Use a TLS certificate and key for a public listener. A proxy
-backend can use plain HTTP on a private address with `PYEXCHANGE_TRUSTED_PROXIES` set to the proxy's
-source address. Restrict access to that backend to the proxy. An older proxy configuration with no
-bind address now uses loopback. For a proxy on a separate host set `PYEXCHANGE_HTTP_HOST` to the
-server's private address.
-
-Use 587 or 465 for authenticated SMTP submission. If an existing device requires submission on
-port 25, set `PYEXCHANGE_SMTP_MX_AUTH=1` and configure TLS. The server offers AUTH on that port only
-after STARTTLS. Receiving mail from other servers still works without authentication.
+The Docker image supplies paths and ports. Compose reads `pyexchange.env` if present. The
+systemd installer writes the file once and leaves your edits in place. Keep these files private.
+Review logs before sharing them, especially during setup.
 
 ## When a change takes effect
 
-The configuration is read once, when the server starts. A change to the environment file needs a restart:
-`systemctl restart pyexchangeserver`, or `docker compose up -d` (Compose recreates the container when its
-environment changed).
+- **From the admin panel**, choose **Apply**. The service restarts and checks that it can start
+  with the new values. If startup fails, the helper on systemd or the server in Docker restores
+  the previous settings. The admin IP allowlist is read on each request and changes immediately.
+- **From an environment file**, use the command above. Keep the previous values handy. If the
+  service fails to start, inspect the log, undo the edit and apply again. A service configured
+  to restart automatically can keep retrying while both mail and sync are unavailable.
 
-The panel's **Apply** does the restart for you and keeps the previous values: if the new ones keep the server from
-starting, the previous ones are put back and the page says so (the helper does this under systemd, the server itself
-in Docker; see [operations.md](operations.md)). The one exception is the admin allow-list
-(`PYEXCHANGE_ADMIN_ALLOW_IPS`), which is read for every request and takes effect at once.
+Many invalid values produce a startup warning and fall back to a default. A bad port or a missing
+security setting can prevent startup altogether. If webmail won't start, check its public HTTPS
+origin, the TLS mode and the trusted proxies first. [Operations and recovery](operations.md)
 
-A value that cannot be read (a word where a number belongs) falls back to the default and is named in the log at
-start. A few combinations make the server refuse to start, and the log names the setting: the web UI on without
-`PYEXCHANGE_WEB_ORIGIN`, without `PYEXCHANGE_TRUSTED_PROXIES` (unless direct TLS is on), or with an origin that is
-not `https://`. Under `Restart=always` that is a restart loop in which every protocol is down, so after editing the
-web lines watch `journalctl -u pyexchangeserver -f` until the web UI line appears.
+## Listener defaults
 
-## The reference
+A bare `pyexchange` command binds to `127.0.0.1` for development. The installers enable the
+setup wizard, which listens on `0.0.0.0` unless you set `PYEXCHANGE_HTTP_HOST`. After setup,
+the defaults depend on who handles HTTPS.
 
-The two tables below are generated from the code by `scripts/settings_reference.py` and checked by
-`tests/repo/test_settings_reference.py`. Do not edit between the markers; run
-`uv run python scripts/settings_reference.py --write` after a change in the code.
+| Installation | Exchange and webmail | SMTP |
+|---|---|---|
+| Direct TLS | The server listens on all IPv4 interfaces by default. Provide the certificate, key, `PYEXCHANGE_DIRECT_WEB_HOST` and `PYEXCHANGE_WEB_ORIGIN`. | All IPv4 interfaces |
+| Reverse proxy | Exchange and the separate webmail listener default to loopback. Set `PYEXCHANGE_WEB_PORT`, `PYEXCHANGE_WEB_ORIGIN` and `PYEXCHANGE_TRUSTED_PROXIES`. | All IPv4 interfaces |
+| Local development | Exchange uses port 8443, with plain HTTP until configured for TLS. Webmail is off by default. | Loopback, with inbound mail on 8025 and authenticated submission on 1587 and 1465 once TLS is configured |
+
+Keep sign-in limits enabled for every non-loopback HTTP listener. Use TLS for any public listener.
+For a proxy on another host, set `PYEXCHANGE_HTTP_HOST` to the server's private address and
+restrict backend access to the proxy. Trust only the IPs that actually connect from the proxy.
+Plain HTTP is suitable only on a protected connection to that backend.
+
+Use 587 or 465 for authenticated submission. Port 25 accepts mail from other servers. If an
+older device has to submit there too, set `PYEXCHANGE_SMTP_MX_AUTH=1` and supply a certificate
+and key. The server offers AUTH on port 25 only after STARTTLS.
+
+## Reference
 
 <!-- settings -->
 ### Environment settings
 
-Every name starts with `PYEXCHANGE_`. A switch is on for `1`, `true`, `yes` or `on`
-and off for `0`, `false`, `no` or `off`. The last column says whether the admin panel
-can also set it.
+- [Storage](#storage)
+- [Exchange and TLS](#exchange-and-tls)
+- [Message structure](#message-structure)
+- [SMTP listeners](#smtp-listeners)
+- [Sending and DKIM](#sending-and-dkim)
+- [Sender checks and forwarding](#sender-checks-and-forwarding)
+- [Spam and greylisting](#spam-and-greylisting)
+- [SMTP limits](#smtp-limits)
+- [Sign-in and logging](#sign-in-and-logging)
+- [Webmail](#webmail)
+- [Direct TLS and setup](#direct-tls-and-setup)
+- [Test recordings](#test-recordings)
 
-| Setting | Default | What it does | Panel |
+Enable with `1`, `true`, `yes` or `on`. Disable with `0`, `false`, `no` or `off`.
+Defaults apply to a bare server. The installers and setup wizard add their own values.
+
+The **Admin panel** column shows how you can change each setting when the environment
+leaves it unset. **Apply** restarts the service. **Live** takes effect immediately.
+**Anti-spam** follows the Rspamd controls. A dash means you need the environment file.
+
+#### Storage
+
+| Setting | Default | What it controls | Admin panel |
 |---|---|---|---|
-| `PYEXCHANGE_ADMIN_ALLOW_IPS` | empty | Comma-separated addresses and CIDR ranges that may reach `/admin`; empty means everyone. Others get a plain 404. | hot |
-| `PYEXCHANGE_ARC_TRUSTED_SEALERS` | empty | Comma-separated domains whose ARC seals are believed: a valid chain from one of them that saw a DMARC pass can override a DMARC failure back to the Inbox. Empty: ARC is verified and recorded but never overrides. | no |
-| `PYEXCHANGE_AUTH_LIMIT` | on | Limit failed sign-ins to SMTP, ActiveSync, EWS, Autodiscover and webmail. Required for non-loopback HTTP listeners. A trusted proxy provides the client IP. Direct TLS and standalone network listeners use the socket peer. | yes |
-| `PYEXCHANGE_AUTH_LIMIT_BLOCKS` | 900, 3600, 21600, 86400 | Block lengths in seconds, comma-separated: the first block uses the first, each further offence the next, the last is the cap. | yes |
-| `PYEXCHANGE_AUTH_LIMIT_THRESHOLD` | 5 | Distinct wrong credentials from one address, within the window, that block the address. | yes |
-| `PYEXCHANGE_AUTH_LIMIT_WINDOW` | 900 | The window, in seconds. | yes |
-| `PYEXCHANGE_CAPTURE_DIR` | captures | Directory for that recording. | no |
-| `PYEXCHANGE_CAPTURE_MAILBOXES` | empty | Comma-separated addresses whose ActiveSync, EWS and Autodiscover traffic is recorded (redacted) to the capture directory. Empty: capture is off. For test accounts only. | no |
-| `PYEXCHANGE_DATABASE_URL` | sqlite+pysqlite:///pyexchange.db | SQLAlchemy URL of the one SQLite database. | no |
-| `PYEXCHANGE_DEPLOYMENT` | empty | `docker` (set by the image): the admin panels name `docker compose` commands, and applying settings restarts the server by itself. Any other value is ignored. | no |
-| `PYEXCHANGE_DIRECT_HTTPS_PORT` | 443 | In direct mode, the HTTPS port (443). | no |
-| `PYEXCHANGE_DIRECT_HTTP_PORT` | 80 | In direct mode, the plain HTTP port: it answers the ACME challenge and redirects the rest to HTTPS (80). | no |
-| `PYEXCHANGE_DIRECT_TLS` | off | Direct TLS mode (set by the setup wizard): this server owns the HTTPS port and the HTTP port, with no proxy in front. | no |
-| `PYEXCHANGE_DIRECT_WEB_HOST` | empty | In direct mode, the Host name served as the web UI (`webmail.example.org`). Required with direct TLS. | no |
-| `PYEXCHANGE_DKIM_DIR` | /etc/pyexchangeserver/dkim | Directory where the keys made by the admin panel and the setup wizard are kept. | no |
-| `PYEXCHANGE_DKIM_DOMAIN` | empty | Primary DKIM signing domain. Signing is on only when this, the selector and the key path are all set. | no |
-| `PYEXCHANGE_DKIM_KEYS` | empty | More DKIM keys, one per mail domain: comma-separated `domain:selector:key-path`. A message is signed with the key of its From domain, else with the primary key. | no |
-| `PYEXCHANGE_DKIM_KEY_PATH` | empty | Path of the primary DKIM private key (PEM). | no |
-| `PYEXCHANGE_DKIM_SELECTOR` | empty | Selector of the primary DKIM key. | no |
-| `PYEXCHANGE_DMARC_REPORT_ADDRESS` | empty | Mailbox that receives the DMARC aggregate reports (the `rua=` address). Unset: the one local user named `dmarc-reports@...`. | yes |
-| `PYEXCHANGE_FORWARDER_PROVIDERS` | empty | Comma-separated `domain=authserv-id` pairs added to the built-in providers (Outlook.com and Gmail) of the trusted-forwarders setting in webmail, for example a Google Workspace domain: `example.com=mx.google.com`. A user can list an address of these domains as an account they forward from. Empty: only the built-in providers. | no |
-| `PYEXCHANGE_GREYLIST` | on | Answer `451 4.7.1` at the end of DATA when rspamd asks for a deferral. Does nothing without rspamd. | yes |
-| `PYEXCHANGE_GREYLIST_MIN_WAIT` | 300.0 | Seconds after the first deferral from which the same message is accepted whatever rspamd says. | yes |
-| `PYEXCHANGE_HELO_FORGERY_REJECT` | on | Refuse (`550 5.7.1`, at MAIL FROM) an unauthenticated client that greets with this server"s own name, one of its mail domains or its address. | yes |
-| `PYEXCHANGE_HELO_NAME` | empty | Name the server gives in its SMTP greeting and in outbound EHLO. Set it to the mail host name (`mail.example.org`); the reverse DNS of the sending address should match it. | no |
-| `PYEXCHANGE_HELO_OWN_NAMES` | empty | Comma-separated host names, domains or addresses to treat as this server"s own for that check, besides those derived from the other settings. | no |
-| `PYEXCHANGE_HTTP_HOST` | 127.0.0.1 | Bind address of the listener for ActiveSync, EWS and Autodiscover. Comma-separated; list one IPv4 and one IPv6 address (`0.0.0.0,::`) for both families, because a bare `::` is IPv6 only. The first-run wizard and direct TLS default to `0.0.0.0`. | no |
-| `PYEXCHANGE_HTTP_MAX_BODY_BYTES` | 67108864 | Largest request body of that listener, in bytes (64 MiB: room for a 32 MiB message in base64 inside an EWS request). | no |
-| `PYEXCHANGE_HTTP_MAX_CONNECTIONS` | 512 | Most open connections in all on the direct-mode listeners (443 and 80). Connections past it are closed as they open. | no |
-| `PYEXCHANGE_HTTP_MAX_CONNECTIONS_PER_ADDRESS` | 64 | Most open connections per client address (IPv6 per /64) on the direct-mode listeners. | no |
-| `PYEXCHANGE_HTTP_PORT` | 8443 | Port of that listener. It serves TLS when `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` are set, plain HTTP otherwise. | no |
-| `PYEXCHANGE_INBOUND_AUTH` | on | Check SPF, DKIM, DMARC and ARC on inbound mail and stamp an Authentication-Results header; a message that fails its sender domain's DMARC policy goes to Junk. Off: `0`, `false` or `no` (only behind another filter that already did these checks). | yes |
-| `PYEXCHANGE_INBOUND_AUTHSERV_ID` | empty | The authserv-id in that header. Unset: `PYEXCHANGE_HELO_NAME`, else the host name of the machine. | no |
-| `PYEXCHANGE_LOG_LEVEL` | INFO | Level of the server"s own log: DEBUG, INFO, WARNING, ERROR or CRITICAL. An invalid value falls back to INFO. | yes |
-| `PYEXCHANGE_MAX_HEADER_BYTES` | 262144 | Largest header block of a message, in bytes, at every way in (SMTP, EWS, ActiveSync). | no |
-| `PYEXCHANGE_MAX_HEADER_FIELDS` | 1024 | Most header fields in one header block. | no |
-| `PYEXCHANGE_MAX_HEADER_FIELD_BYTES` | 32768 | Largest single header field, in bytes. | no |
-| `PYEXCHANGE_MAX_MIME_PARTS` | 500 | Most MIME parts in one message. | no |
-| `PYEXCHANGE_MIGRATIONS_DIR` | empty | Directory of the Alembic migrations the server applies when it starts. Unset: the `migrations` directory next to the code. | no |
-| `PYEXCHANGE_MSA_HOST` | 127.0.0.1 | Bind addresses of the submission listeners, comma-separated. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | no |
-| `PYEXCHANGE_MSA_SMTPS_PORT` | 1465 | Port of authenticated submission with implicit TLS (465 in production). Needs a certificate. | no |
-| `PYEXCHANGE_MSA_SUBMISSION_PORT` | 1587 | Port of authenticated submission with STARTTLS (587 in production). Needs a certificate. | no |
-| `PYEXCHANGE_OUTBOUND_SOURCE_IP` | empty | Local address to bind for outbound delivery. Pins the sending address (for reverse DNS and SPF) and forces its family. Unset: the operating system chooses. | no |
-| `PYEXCHANGE_RSPAMD_CONTROLLER_URL` | empty | Base URL of rspamd"s controller. Unset: the host of `PYEXCHANGE_RSPAMD_URL` on port 11334. | no |
-| `PYEXCHANGE_RSPAMD_PASSWORD` | empty | rspamd controller password, used to teach rspamd from the user"s Junk moves. Secret. | managed |
-| `PYEXCHANGE_RSPAMD_TIMEOUT` | 5.0 | Seconds to wait for rspamd on each request. | no |
-| `PYEXCHANGE_RSPAMD_URL` | empty | Base URL of rspamd"s scanning worker (`http://127.0.0.1:11333`). Empty: no spam filtering, and no request is ever made. | managed |
-| `PYEXCHANGE_SELF_RESTART` | off | Restart by itself to apply settings (as in Docker) under systemd with `Restart=always` and no helper. | no |
-| `PYEXCHANGE_SETUP_PORT` | empty | Port of the first-run wizard. The wizard runs only while this is set, setup is not finished and the database has no user. | no |
-| `PYEXCHANGE_SMARTHOST` | empty | `host:port` of a relay for outbound mail. Unset: the server delivers directly to each recipient"s mail exchanger. | yes |
-| `PYEXCHANGE_SMARTHOST_PASSWORD` | empty | SMTP AUTH password for the smarthost. Secret. | yes |
-| `PYEXCHANGE_SMARTHOST_USER` | empty | SMTP AUTH user for the smarthost. Unset: no authentication. | yes |
-| `PYEXCHANGE_SMTP_AUTH_MESSAGES_PER_HOUR` | 500 | Most messages per signed-in account in an hour (an authenticated session is limited by account, not by address). | yes |
-| `PYEXCHANGE_SMTP_AUTH_RECIPIENTS_PER_MESSAGE` | 500 | Most recipients in one message from a signed-in account. | yes |
-| `PYEXCHANGE_SMTP_CONNECTIONS_PER_MINUTE` | 30 | Most new connections per client address in a minute. | yes |
-| `PYEXCHANGE_SMTP_DATA_MEMORY_MIB` | 128 | MiB of message data that SMTP connections may hold in memory at once while a message is still arriving (`451 4.3.2` for the message that goes over). Keep it well below the server's memory. | no |
-| `PYEXCHANGE_SMTP_DATA_TIMEOUT` | 900.0 | Seconds one message may take to arrive after DATA; the connection is dropped after it. | no |
-| `PYEXCHANGE_SMTP_HOST` | 127.0.0.1 | Bind address(es) of the inbound SMTP listener (port 25 in production), comma- separated like `PYEXCHANGE_HTTP_HOST`. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | no |
-| `PYEXCHANGE_SMTP_INBOUND_AUTH_CONCURRENCY` | 3 | Most inbound messages at once in their SPF, DKIM and DMARC checks (whose DNS lookups can take seconds each); the others wait, then get `451 4.3.2`. Keeps a sender with dead name servers from using up the workers that sign-ins and syncs share. | no |
-| `PYEXCHANGE_SMTP_LIMITS` | on | Turn the SMTP connection and message limits on or off. | yes |
-| `PYEXCHANGE_SMTP_LIMIT_EXEMPT` | empty | Comma-separated addresses and CIDR ranges that no SMTP limit and no HELO check applies to. Loopback and the server"s own addresses are always exempt. | yes |
-| `PYEXCHANGE_SMTP_MAX_CONNECTIONS` | 10 | Most open connections per client address (IPv6 per /64). | yes |
-| `PYEXCHANGE_SMTP_MAX_TOTAL_CONNECTIONS` | 200 | Most open SMTP connections in all, whatever the client addresses (`421 4.3.2` above it). | no |
-| `PYEXCHANGE_SMTP_MESSAGES_PER_CONNECTION` | 100 | Most messages in one SMTP session. | yes |
-| `PYEXCHANGE_SMTP_MESSAGES_PER_HOUR` | 200 | Most messages per client address in an hour. | yes |
-| `PYEXCHANGE_SMTP_MIN_FREE_MIB` | 512 | MiB that must stay free on the database's volume for mail to be accepted; below it `MAIL FROM` and the end of DATA are answered `452 4.3.1` and the sender retries. Keep it above a few of the largest messages. | no |
-| `PYEXCHANGE_SMTP_MX_AUTH` | off | Offer SMTP AUTH after STARTTLS on the inbound listener for older devices that can only submit on port 25. Requires a TLS certificate and key. | no |
-| `PYEXCHANGE_SMTP_PORT` | 8025 | Port of the inbound SMTP listener. The default is for development; production uses 25. | no |
-| `PYEXCHANGE_SMTP_RECIPIENTS_PER_MESSAGE` | 100 | Most recipients in one message from an unauthenticated client. | yes |
-| `PYEXCHANGE_SRS_DOMAIN` | empty | Domain under which rewritten return addresses are made. | no |
-| `PYEXCHANGE_SRS_SECRET` | empty | Secret for Sender Rewriting, used when a rule forwards mail. Unset: SRS is off. Secret. | no |
-| `PYEXCHANGE_STATE_DIR` | empty | Directory for what the server makes itself: the setup certificate, the ACME account and the certificates it orders. Also holds the restart marker used to apply settings. | no |
-| `PYEXCHANGE_TLS_CERT` | empty | Certificate chain (PEM) for SMTP STARTTLS, submission and the HTTPS listeners. Submission on 587 and 465 starts only when a certificate is set. | no |
-| `PYEXCHANGE_TLS_KEY` | empty | Private key (PEM) of that certificate. | no |
-| `PYEXCHANGE_TLS_RELOAD_INTERVAL` | 3600.0 | Seconds between checks for a renewed certificate file; `0` turns the check off. A renewed pair is loaded without a restart. | no |
-| `PYEXCHANGE_TRUSTED_PROXIES` | empty | Comma-separated addresses and CIDR ranges of reverse proxies whose `X-Real-IP` and `X-Forwarded-For` headers are believed. Empty: no header is believed. The web UI refuses to start with a port set and this empty, unless direct TLS is on (then the client address is the socket"s). | no |
-| `PYEXCHANGE_WEB_DEV` | off | Development only: an `http://` loopback origin, no `Secure` cookie. Refused unless the web host is a loopback address. Never set it on a server. | no |
-| `PYEXCHANGE_WEB_HOST` | the value of `PYEXCHANGE_HTTP_HOST` | Bind address(es) of the web UI listener. | no |
-| `PYEXCHANGE_WEB_MAX_BODY` | the value of `PYEXCHANGE_HTTP_MAX_BODY_BYTES` | Largest upload to the web UI, in bytes. A message carries at most 35 MiB of attachments in all, so a value below that lowers the limit. | no |
-| `PYEXCHANGE_WEB_MAX_STREAMS` | 200 | Most open live-update streams across all users. | no |
-| `PYEXCHANGE_WEB_ORIGIN` | empty | The public origin of the web UI, `https://webmail.example.org`. Required when the web UI is on; used for origin checks and cookies, never taken from the Host header. | no |
-| `PYEXCHANGE_WEB_PORT` | empty | Port of the web UI"s own listener. Empty: the web UI is off, unless direct TLS is on. | no |
-| `PYEXCHANGE_WEB_REQUIRE_TOTP` | off | Send a user without two-step sign-in to set it up before anything else opens. An unreadable value counts as on. | no |
-| `PYEXCHANGE_WEB_WARM_INTERVAL` | 60 | Seconds between the web UI's keep-warm reads: for each user with a live web session (a few at most per round) the server reads and renders the Inbox page as the page itself does and throws the result away, so that the first open after a quiet period does not wait for code and database pages to come back from swap. It writes nothing. `0` turns it off. | no |
+| `PYEXCHANGE_DATABASE_URL` | sqlite+pysqlite:///pyexchange.db | SQLAlchemy connection URL for the SQLite database. | — |
+| `PYEXCHANGE_STATE_DIR` | empty | Directory for the setup certificate, ACME account, issued certificates and restart marker. Keep it private and persistent. | — |
+| `PYEXCHANGE_MIGRATIONS_DIR` | empty | Directory of Alembic migrations applied at startup. Defaults to the `migrations` directory beside the code. | — |
+
+#### Exchange and TLS
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_HTTP_HOST` | 127.0.0.1 | Bind addresses for ActiveSync, EWS and Autodiscover. Separate addresses with commas. Use `0.0.0.0,::` for both IP families. A bare `::` only covers IPv6. Setup and direct TLS default to `0.0.0.0`. | — |
+| `PYEXCHANGE_HTTP_PORT` | 8443 | Exchange port outside direct TLS mode. Serves HTTPS with a certificate and key, otherwise plain HTTP. | — |
+| `PYEXCHANGE_HTTP_MAX_BODY_BYTES` | 67108864 | Maximum request size in bytes. The default leaves room for a 32 MiB message encoded as base64 in EWS. | — |
+| `PYEXCHANGE_HTTP_MAX_CONNECTIONS` | 512 | Maximum open connections across the direct HTTP and HTTPS listeners. Excess connections close immediately. | — |
+| `PYEXCHANGE_HTTP_MAX_CONNECTIONS_PER_ADDRESS` | 64 | Simultaneous connections per client on those listeners. IPv6 clients share a limit per /64. | — |
+| `PYEXCHANGE_TLS_CERT` | empty | Path to the PEM certificate chain for HTTPS, SMTP STARTTLS and submission. Both submission listeners need a certificate and key. | — |
+| `PYEXCHANGE_TLS_KEY` | empty | Path to the matching private key in PEM format. | — |
+| `PYEXCHANGE_TLS_RELOAD_INTERVAL` | 3600.0 | Seconds between checks for a renewed certificate and key. The server loads the new pair without restarting. Use `0` to disable checks. | — |
+| `PYEXCHANGE_TRUSTED_PROXIES` | empty | Comma-separated proxy IPs or CIDR ranges allowed to supply `X-Real-IP` and `X-Forwarded-For`. Leave empty to ignore forwarded headers. Required for webmail behind a proxy. | — |
+
+#### Message structure
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_MAX_HEADER_BYTES` | 262144 | Maximum combined header size in bytes for messages from SMTP, EWS and ActiveSync. | — |
+| `PYEXCHANGE_MAX_HEADER_FIELD_BYTES` | 32768 | Maximum bytes in a single header field. | — |
+| `PYEXCHANGE_MAX_HEADER_FIELDS` | 1024 | Maximum header fields in one block. | — |
+| `PYEXCHANGE_MAX_MIME_PARTS` | 500 | Maximum MIME parts per message. | — |
+
+#### SMTP listeners
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_SMTP_HOST` | 127.0.0.1 | Comma-separated addresses for incoming mail. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | — |
+| `PYEXCHANGE_SMTP_PORT` | 8025 | Port for mail from other servers. Use 25 in production. | — |
+| `PYEXCHANGE_SMTP_MX_AUTH` | off | Allow authenticated submission on the incoming mail port after STARTTLS. Only needed for older devices. Requires a TLS certificate and key. | — |
+| `PYEXCHANGE_MSA_HOST` | 127.0.0.1 | Comma-separated addresses for authenticated submission. Defaults to `0.0.0.0` with direct TLS or trusted proxies. | — |
+| `PYEXCHANGE_MSA_SUBMISSION_PORT` | 1587 | Submission port with STARTTLS. Use 587 in production. | — |
+| `PYEXCHANGE_MSA_SMTPS_PORT` | 1465 | Submission port with implicit TLS. Use 465 in production. | — |
+
+#### Sending and DKIM
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_SMARTHOST` | empty | Send outgoing mail through a relay at `host:port`. Leave empty to deliver directly to each recipient's mail exchanger. | Apply |
+| `PYEXCHANGE_SMARTHOST_USER` | empty | SMTP username for the relay. Leave empty for unauthenticated delivery. | Apply |
+| `PYEXCHANGE_SMARTHOST_PASSWORD` | empty | Private SMTP password for the relay. | Apply |
+| `PYEXCHANGE_HELO_NAME` | empty | Name in SMTP greetings and outgoing EHLO. Match the sending IP's reverse DNS, for example `mail.example.org`. | — |
+| `PYEXCHANGE_OUTBOUND_SOURCE_IP` | empty | Local IP to use for outbound delivery. This fixes the address and IP family for SPF and reverse DNS. Otherwise the operating system chooses. | — |
+| `PYEXCHANGE_DKIM_DOMAIN` | empty | Primary signing domain. Set this, the selector and the key path together to enable DKIM signing. | — |
+| `PYEXCHANGE_DKIM_SELECTOR` | empty | Selector for the primary DKIM key. | — |
+| `PYEXCHANGE_DKIM_KEY_PATH` | empty | Path to the primary DKIM private key in PEM format. | — |
+| `PYEXCHANGE_DKIM_KEYS` | empty | Additional keys as comma-separated `domain:selector:key-path` entries. The server signs with the From domain's key when available, otherwise the primary key. | — |
+| `PYEXCHANGE_DKIM_DIR` | /etc/pyexchangeserver/dkim | Directory where setup and the admin panel save DKIM keys. | — |
+
+#### Sender checks and forwarding
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_INBOUND_AUTH` | on | Check SPF, DKIM, DMARC and ARC, add `Authentication-Results` and move mail that fails the sender's DMARC policy to Junk. Disable only if an upstream filter already checks mail. | Apply |
+| `PYEXCHANGE_INBOUND_AUTHSERV_ID` | empty | Identifier for the service that adds the header. Defaults to `PYEXCHANGE_HELO_NAME` or the machine's host name. | — |
+| `PYEXCHANGE_ARC_TRUSTED_SEALERS` | empty | Comma-separated domains whose valid ARC chains can restore Inbox delivery after a DMARC failure if they saw a pass. Without this list, the server checks and records ARC only. | — |
+| `PYEXCHANGE_FORWARDER_PROVIDERS` | empty | Add comma-separated `domain=authserv-id` pairs to the Outlook.com and Gmail providers available in trusted forwarders. For Google Workspace, for example, use `example.com=mx.google.com`. | — |
+| `PYEXCHANGE_SRS_SECRET` | empty | Private key for rewriting return addresses on mail forwarded by rules. Leave empty to disable Sender Rewriting Scheme (SRS). | — |
+| `PYEXCHANGE_SRS_DOMAIN` | empty | Domain for rewritten return addresses. | — |
+| `PYEXCHANGE_HELO_FORGERY_REJECT` | on | Reject unauthenticated clients claiming this server's name, address or mail domain in their greeting. The reply at MAIL FROM is `550 5.7.1`. | Apply |
+| `PYEXCHANGE_HELO_OWN_NAMES` | empty | Extra host names, domains or addresses to protect from forged greetings, separated by commas. | — |
+| `PYEXCHANGE_DMARC_REPORT_ADDRESS` | empty | Mailbox receiving aggregate DMARC reports (the `rua=` address). If empty, the server looks for a single local `dmarc-reports` user. | Apply |
+
+#### Spam and greylisting
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_RSPAMD_URL` | empty | Base URL of the Rspamd scanner, for example `http://127.0.0.1:11333`. Leave empty to disable scanning. | Anti-spam |
+| `PYEXCHANGE_RSPAMD_TIMEOUT` | 5.0 | Seconds to wait for each Rspamd request. | — |
+| `PYEXCHANGE_RSPAMD_PASSWORD` | empty | Private controller password for training Rspamd when someone moves mail into or out of Junk. | Anti-spam |
+| `PYEXCHANGE_RSPAMD_CONTROLLER_URL` | empty | Base URL of the controller. Defaults to the scanner's host on port 11334. | — |
+| `PYEXCHANGE_GREYLIST` | on | Ask the sender to retry with `451 4.7.1` after DATA when Rspamd requests a delay. Requires Rspamd. | Apply |
+| `PYEXCHANGE_GREYLIST_MIN_WAIT` | 300.0 | Seconds after the first deferral before the same message can bypass further greylisting. | Apply |
+
+#### SMTP limits
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_SMTP_LIMITS` | on | Enable per-client and account SMTP limits. | Apply |
+| `PYEXCHANGE_SMTP_MAX_CONNECTIONS` | 10 | Maximum open connections per client IP. IPv6 clients share a limit per /64. | Apply |
+| `PYEXCHANGE_SMTP_CONNECTIONS_PER_MINUTE` | 30 | New connections per client IP per minute. | Apply |
+| `PYEXCHANGE_SMTP_MESSAGES_PER_CONNECTION` | 100 | Messages per SMTP session. | Apply |
+| `PYEXCHANGE_SMTP_RECIPIENTS_PER_MESSAGE` | 100 | Recipients per message for an unauthenticated client. | Apply |
+| `PYEXCHANGE_SMTP_MESSAGES_PER_HOUR` | 200 | Messages per hour from one unauthenticated client IP. | Apply |
+| `PYEXCHANGE_SMTP_AUTH_MESSAGES_PER_HOUR` | 500 | Messages per hour for a signed-in account, across client addresses. | Apply |
+| `PYEXCHANGE_SMTP_AUTH_RECIPIENTS_PER_MESSAGE` | 500 | Recipients per message for a signed-in account. | Apply |
+| `PYEXCHANGE_SMTP_MAX_TOTAL_CONNECTIONS` | 200 | Maximum open SMTP connections across all clients. Additional connections receive `421 4.3.2`. | — |
+| `PYEXCHANGE_SMTP_DATA_MEMORY_MIB` | 128 | Total MiB available to buffer incoming SMTP DATA. Leave room for the rest of the server. Messages over budget get `451 4.3.2`. | — |
+| `PYEXCHANGE_SMTP_DATA_TIMEOUT` | 900.0 | Seconds allowed for a message to arrive after DATA before the connection closes. | — |
+| `PYEXCHANGE_SMTP_INBOUND_AUTH_CONCURRENCY` | 3 | Concurrent SPF, DKIM and DMARC checks. Other messages wait, then get `451 4.3.2`. This leaves workers available for sign-in and sync during slow DNS lookups. | — |
+| `PYEXCHANGE_SMTP_MIN_FREE_MIB` | 512 | Minimum free MiB on the database volume. Below this, MAIL FROM and the end of DATA get `452 4.3.1` for retry. Reserve room for several large messages. | — |
+| `PYEXCHANGE_SMTP_LIMIT_EXEMPT` | empty | Comma-separated IPs and CIDR ranges exempt from per-client limits and HELO checks. Loopback and the server's own addresses are already exempt. | Apply |
+
+#### Sign-in and logging
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_LOG_LEVEL` | INFO | Log detail. Choose DEBUG, INFO, WARNING, ERROR or CRITICAL. Invalid values fall back to INFO. | Apply |
+| `PYEXCHANGE_AUTH_LIMIT` | on | Limit failed sign-ins across SMTP, ActiveSync, EWS, Autodiscover and webmail. Required for HTTP listeners beyond loopback. | Apply |
+| `PYEXCHANGE_AUTH_LIMIT_THRESHOLD` | 5 | Distinct bad credentials from a single IP within the time window that trigger a block. | Apply |
+| `PYEXCHANGE_AUTH_LIMIT_WINDOW` | 900 | Seconds over which failed sign-ins count. | Apply |
+| `PYEXCHANGE_AUTH_LIMIT_BLOCKS` | 900, 3600, 21600, 86400 | Block durations in seconds, separated by commas. Repeat offences advance through the list up to the final duration. | Apply |
+| `PYEXCHANGE_ADMIN_ALLOW_IPS` | empty | Comma-separated IPs or CIDR ranges that may reach `/admin`. Other addresses get HTTP 404. Empty allows any IP to reach the sign-in check. | Live |
+
+#### Webmail
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_WEB_PORT` | empty | Separate webmail port. Leave empty to disable this listener. Direct TLS serves webmail on the shared HTTPS port. | — |
+| `PYEXCHANGE_WEB_HOST` | Same as `PYEXCHANGE_HTTP_HOST` | Bind addresses for the separate webmail listener. | — |
+| `PYEXCHANGE_WEB_ORIGIN` | empty | Required public origin for cookies and origin checks, for example `https://webmail.example.org`. The server never infers it from the Host header. | — |
+| `PYEXCHANGE_WEB_MAX_BODY` | Same as `PYEXCHANGE_HTTP_MAX_BODY_BYTES` | Maximum web upload in bytes. Lowering it can further restrict the 35 MiB total attachment limit per message. | — |
+| `PYEXCHANGE_WEB_REQUIRE_TOTP` | off | Require two-step sign-in before opening webmail. An unrecognised value turns this on. | — |
+| `PYEXCHANGE_WEB_MAX_STREAMS` | 200 | Maximum simultaneous live update streams across all users. | — |
+| `PYEXCHANGE_WEB_WARM_INTERVAL` | 60 | Seconds between read-only Inbox renders for a few active sessions. This can speed up the first visit after the server has been idle. Use `0` to disable. | — |
+| `PYEXCHANGE_WEB_DEV` | off | Local development only. Allows an HTTP loopback origin and omits the Secure cookie flag. Requires a loopback web host. Leave off on a live server. | — |
+
+#### Direct TLS and setup
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_DIRECT_TLS` | off | Serve HTTP and HTTPS directly. The setup wizard enables this mode for installations without a reverse proxy. | — |
+| `PYEXCHANGE_DIRECT_WEB_HOST` | empty | Webmail host name in direct TLS mode, for example `webmail.example.org`. Required in this mode. | — |
+| `PYEXCHANGE_DIRECT_HTTPS_PORT` | 443 | Shared HTTPS port for Exchange and webmail in direct mode. | — |
+| `PYEXCHANGE_DIRECT_HTTP_PORT` | 80 | HTTP port for ACME challenges and redirects to HTTPS in direct mode. | — |
+| `PYEXCHANGE_SETUP_PORT` | empty | First-run wizard port. The wizard starts only when this is set, setup is incomplete and the database has no user. | — |
+| `PYEXCHANGE_DEPLOYMENT` | empty | The image sets `docker` to show Compose commands in the admin panel and let the server restart itself. Other values have no effect. | — |
+| `PYEXCHANGE_SELF_RESTART` | off | Let the server restart itself to apply settings under systemd with `Restart=always` and no helper. | — |
+
+#### Test recordings
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYEXCHANGE_CAPTURE_MAILBOXES` | empty | Record ActiveSync, EWS and Autodiscover requests and replies for these comma-separated test addresses. Leave empty on a live server. Recordings can contain private data. | — |
+| `PYEXCHANGE_CAPTURE_DIR` | captures | Private directory for test recordings. Set a path outside the repository before enabling capture. | — |
 
 ### Settings the admin panel can edit
 
-The key is the environment name without `PYEXCHANGE_`. A secret is write-only once saved.
+Look up the label you see on screen. The corresponding environment name is the key
+with `PYEXCHANGE_` in front. You can replace saved secrets without seeing the old value.
 
 | Key | Label | Help | Kind | Secret | Takes effect |
 |---|---|---|---|---|---|
@@ -187,8 +265,9 @@ The key is the environment name without `PYEXCHANGE_`. A secret is write-only on
 | `DMARC_REPORT_ADDRESS` | DMARC report mailbox | the rua= mailbox on this server | address | no | after a restart |
 | `ADMIN_ALLOW_IPS` | Admin allow-list | IPs or CIDRs that may reach /admin; empty = all | networks | no | at once |
 
-These two are written by the Anti-spam panel when it starts or stops the bundled
-rspamd, and cannot be typed in:
+### Settings managed by Anti-spam
+
+The Anti-spam page sets these values when you start or stop the bundled Rspamd service.
 
 | Key | Label | Help | Secret |
 |---|---|---|---|
@@ -196,9 +275,20 @@ rspamd, and cannot be typed in:
 | `RSPAMD_PASSWORD` | rspamd password | the controller password | yes |
 <!-- /settings -->
 
-## Things that are not settings
+## Fixed limits
 
-Some limits are constants in the code, not environment variables: a message of at most 32 MiB on port 25 and 48 MiB
-on submission (587 and 465), 20 refused recipients before a session is cut, at most 100 TLS handshakes at once on
-port 465 and 10 seconds to finish one, and 35 MiB of attachments in a message from the web UI. Change them by
-changing the code.
+Some limits live in the code. The server accepts messages up to 32 MiB on port 25 and 48 MiB
+on the submission ports. A webmail message can have up to 35 MiB of attachments in total.
+SMTP ends a session after 20 refused recipients. Port 465 allows 100 simultaneous TLS handshakes
+and gives each one 10 seconds to finish.
+
+## Updating this reference
+
+The [generator](../scripts/settings_reference.py) reads the setting names and defaults from
+the server and the labels from the admin panel. Edit the descriptions there, then regenerate
+and check the tables.
+
+```bash
+uv run python scripts/settings_reference.py --write
+uv run pytest tests/repo/test_settings_reference.py
+```

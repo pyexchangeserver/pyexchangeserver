@@ -1,48 +1,72 @@
 # Contributing
 
-Thank you for helping. This file says how a change gets in.
+A useful contribution can be as small as telling us what happened when you accepted an
+invitation. Did the organiser see your response? Did the event move on the Mac but stay put
+on the phone? Those details help us find the part of the conversation that went wrong.
+
+## Report a problem
+
+Open a [GitHub issue](https://github.com/pyexchangeserver/pyexchangeserver/issues) with
+the server version, client and OS versions, what you did, what you expected and what you
+saw. For a documentation problem, include the page and the step where you got stuck.
+
+**Keep your own mail private.** Recreate the problem with test accounts if you can.
+Leave raw device captures, message bodies, identifiers, passwords and tokens out of issues.
+[Report security problems privately](SECURITY.md).
 
 ## Set up
 
-You need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
+Install Python 3.12 or newer, Git and [uv](https://docs.astral.sh/uv/). For a first look
+at the five browser apps, start the local server.
 
 ```bash
-git clone https://github.com/pyexchangeserver/pyexchangeserver
+git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
 uv sync
-uv run pytest tests/eas tests/ews -q        # some areas; docs/testing.md has the layout
+uv run python scripts/web_dev_instance.py
 ```
 
-## The gate for every change
+Use the URL and disposable credentials in your terminal. Messages sent here go to a
+local sink. Stop with Ctrl+C. To follow a request through the code, start with
+[the architecture guide](docs/architecture.md) or the [web app guide](src/pyexchangeserver/web/apps/README.md).
+
+## Test your change
+
+Find the matching area in the [test directory](tests/README.md). Start with a test
+that demonstrates the problem. For example, after changing app navigation, run
+
+```bash
+uv run pytest tests/web/test_shell.py tests/web/test_components.py
+```
+
+Run neighbouring tests as well. Before submitting a change, check the whole tree.
 
 ```bash
 uv run ruff format --check .
 uv run ruff check
 uv run ty check
-uv run pytest <the tests of the area you touched, and their neighbours>
+uv run pytest tests/repo
 ```
 
-The whole suite (`scripts/test_in_image.sh`, which runs `scripts/full_suite.sh` on the shipped Python; about three hours on two cores) runs before each release and in
-CI on every pull request. The Microsoft Interop protocol suites (`.github/workflows/interop-*.yml`) run on
-Windows runners for changes to EAS, EWS or the store: they are the acceptance gate for protocol behaviour.
+The [testing guide](docs/testing.md) explains device replays, the full release run and
+which checks run in CI. Microsoft's Interop suites on Windows are the acceptance tests
+for protocol behaviour.
 
-## Rules that keep the project healthy
+## What reviewers look for
 
-* **A behaviour change comes with its test.** If you change behaviour on purpose, change the tests that
-  pinned the old one in the same pull request and say so in its description.
-* **Never weaken a test to make it pass**: no skipping, `xfail`, loosened assertion or deleted test to get
-  a green run. A strict `xfail` in `tests/security/` means a known weakness; fixing it means removing it
-  from the list in `tests/security/conftest.py`.
-* **Never edit `interop/` or a workflow's test-case list to get a suite green.** Fix the server.
-* **No personal data**: examples and test data use `example.org`, `example.com`, `example.net`, `*.test`
-  and the documentation address ranges. `tests/repo/` checks this, and that no file points at a document
-  that is not in the repository.
-* **Dependencies**: `uv add`, then `uv run python scripts/third_party.py --write` so `THIRD_PARTY.md` stays
-  true; a new licence must fit MIT.
-* Comments say *why*, in place. Keep lines at 100 characters (ruff enforces it).
+- **Keep changes focused.** Explain who benefits, what you changed and which checks you
+  ran. If the old behaviour was deliberate, update its tests in the same pull request
+  and explain why. A draft pull request is a good place to discuss a larger change.
+- **Preserve the tests.** Don't skip a test, add an `xfail` or loosen an assertion to make a
+  failure go away. For a known weakness in `tests/security/`, remove the strict `xfail` from
+  `tests/security/conftest.py` when the fix lands. Leave `interop/` and the workflow case
+  lists alone. Fix the server.
+- **Use fictional data.** Choose `example.org`, `example.com`, `example.net`, `*.test` or the
+  documentation IP ranges. [Repository checks](tests/repo/) catch signs of personal data
+  and links to missing documents.
+- **Explain choices where they matter.** Use comments to explain why, keep code lines to
+  100 characters and record larger trade-offs in [Design decisions](docs/decisions.md).
+- **Check licences.** Add dependencies with `uv add`. Check compatibility with MIT and
+  run `uv run python scripts/third_party.py --write` to update [the dependency list](THIRD_PARTY.md).
 
-## Pull requests
-
-Small and focused is best: one change, its tests, a description of what and why. Draft pull requests are
-welcome for discussion. By contributing you agree that your contribution is licensed under the MIT
-licence of the project.
+By contributing, you agree to license your contribution under the project's [MIT licence](LICENSE).

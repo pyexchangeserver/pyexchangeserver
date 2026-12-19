@@ -1,905 +1,1098 @@
 # Operations
 
-How to run a server day to day, once it is installed: the admin panel, backups and restores, upgrades, monitoring,
-the web UI behind a proxy or on its own, front-door limits, and what to do when something breaks.
+If you just finished setup, send a message to another mailbox and reply to it. Then
+[connect your devices](getting-started.md#2-get-your-sign-in-details), make a [backup](#4-backups) and
+[try a restore](#52-check-that-a-restore-works) while the mailbox is still small.
 
-Everything the server owns is **one SQLite database** (mail, calendar, contacts, tasks, notes, device state) plus a few
-files outside it (DKIM keys, certificates, secrets). This page covers both installs:
+| I want to… | Start here |
+|---|---|
+| Add someone, an alias or a domain | [Admin pages](#the-pages) · [DNS and mail tests](dns-and-deliverability.md) |
+| Sign in on a new phone or retire an old one | [App passwords](#app-passwords) · [Account recovery](#recovery) |
+| Get mail moving again | [Troubleshooting](#13-troubleshooting) · [SMTP replies](#9-mail-front-door-hardening) |
+| Protect my data or recover a mailbox | [Backups](#4-backups) · [Restoring](#5-restoring) · [Storage checks](#11-the-blob-store) |
+| Maintain the server | [Upgrades](#6-upgrading-and-rolling-back) · [Alerts](#7-monitoring-and-alerts) · [TLS and proxies](#8-the-web-ui-behind-a-proxy-or-on-its-own) |
+| Work from a terminal | [Run a command](#1-running-pyexchange-admin) · [Command list](#10-the-pyexchange-admin-commands) · [Settings](configuration.md) |
 
-* **Docker** ([install-docker.md](install-docker.md)): the recommended one. Commands start with `docker compose`.
-* **systemd** ([install-systemd.md](install-systemd.md)): the server as a service under the `pyexchange` account, with
-  the ops tooling (deploy, rollback, monitor, Litestream) and the root helper. Commands start with `systemctl`,
-  `journalctl`, `pyx-deploy`.
-
-Where a section applies to one only, it says so. For DNS see [dns-and-deliverability.md](dns-and-deliverability.md),
-for every setting [configuration.md](configuration.md).
-
-This is a young project with one maintainer. The ops tooling is tested on Debian and Ubuntu.
+Most everyday tasks work the same on [Docker](install-docker.md) and
+[systemd](install-systemd.md). Docker commands run beside `compose.yaml`. The systemd
+examples assume a root shell on Debian or Ubuntu unless marked otherwise.
 
 ## 1. Running `pyexchange-admin`
 
-`pyexchange-admin` is the command-line tool for what the panel does and some things it does not (section 10 lists the
-commands).
+Start with `list-users` to check that you're looking at the right server.
 
-```
-# Docker
-docker compose exec pyexchange pyexchange-admin <command>
+**Docker**
 
-# systemd (as root; the server's account and environment)
-runuser -u pyexchange -- bash -c 'set -a; . /etc/pyexchangeserver/pyexchange.env; set +a; exec /opt/pyexchangeserver/.venv/bin/pyexchange-admin <command>'
+```bash
+docker compose exec pyexchange pyexchange-admin list-users
 ```
 
-It is safe to run against a database the live server has open: it uses the same WAL mode and short write transactions.
-A command that deletes or rewrites data does nothing unless you add `--apply` (or says so in its help).
+**systemd**
+
+```bash
+runuser -u pyexchange -- bash -c '
+  set -a
+  . /etc/pyexchangeserver/pyexchange.env || exit 1
+  set +a
+  exec /opt/pyexchangeserver/.venv/bin/pyexchange-admin list-users'
+```
+
+Throughout this guide, `pyexchange-admin` stands for the invocation above. Replace
+`list-users` with the command and arguments you need. For repeated work on systemd, use
+[the shell function](install-systemd.md#8-running-pyexchange-admin).
+
+Most commands work while the server runs. Check `pyexchange-admin <command> --help`
+before making changes. Some maintenance commands preview changes until you add `--apply`.
+Password resets and many other commands take effect immediately.
 
 ## 2. The admin panel
 
-The panel is a set of pages under `/admin` on the webmail address, `https://webmail.example.org/admin`. It does almost
-everything `pyexchange-admin` does: accounts, aliases, domains and DNS, DKIM, the mail queue, spam filtering, health,
-backups, logs, settings, and who is an admin. It never shows a message body or a subject, and there is no way to read
-or act as another person's mailbox from it.
+Sign in to webmail and choose **Admin** from the account menu, or open
+`https://webmail.example.org/admin` with your webmail name. The panel manages the service
+without opening another person's mailbox. It doesn't show message subjects or bodies.
 
 ### Who is an admin
 
-Admin is a role on an ordinary mailbox account (`user.is_admin`); there is no separate admin identity.
+Your first password-enabled user becomes an admin. Rooms and receive-only mailboxes don't
+get that role automatically. On a small team, you can give a second person access or use
+**Admins → Transfer** to hand over your role in one step.
 
-* The first account made with a password (in the wizard, or `add-user` on an empty database) becomes admin. A
-  `--no-login` or Room mailbox never does.
-* From the web, an admin is picked from the real accounts that are active, of type User and have two-step sign-in on,
-  so the new admin can really sign in. Several accounts can be admin. **Transfer** (Admins page) grants the other
-  account and revokes you in one step.
-* The last active admin cannot be revoked, disabled or deleted, from the web or the command line.
-* `grant-admin <address>` works for any account and is the way back if no admin can sign in. `revoke-admin`,
-  `list-admins` and `set-password` are there too. These changes are audited with the actor `cli`.
+The panel offers active User accounts with two-step sign-in already enabled. The final
+active admin can't be removed, disabled or deleted. If everyone loses access, use
+[recovery](#recovery). Command-line role changes appear in the audit log under `cli`.
 
 ### Reaching it
 
-1. Sign in to webmail as the admin. The account menu shows an **Admin** entry for admins only.
-2. `/admin` asks for the password and a fresh two-step code (elevation). A webmail session alone gives no admin access.
-3. Anyone who is not an admin, and anyone outside the IP allow-list, gets the plain 404 of an unknown page.
+Enter your password and a fresh two-step code even if you're signed in to webmail.
+The admin session uses a new cookie, so reload other tabs. A plain **404** can mean your
+account lacks the role or your address is outside the [allow-list](#the-ip-allow-list).
 
-| Window | Length | Opened by |
-|---|---|---|
-| Elevation, idle | 30 minutes, renewed while you use the pages | password and code at `/admin/elevate` |
-| Elevation, absolute | 8 hours | the same |
-| Step-up | 5 minutes | elevation, or repeating password and code at `/admin/confirm` |
+| When | What to expect |
+|---|---|
+| After 30 minutes idle or 8 hours total | Enter your password and code again at `/admin/elevate`. |
+| More than five minutes after confirming your identity | Sensitive actions send you to `/admin/confirm`. Confirm and repeat the action. |
+| When you sign out, change your password or lose the role | Admin access ends immediately. |
 
-Sensitive actions need the step-up: a password reset, creating an account, adding or removing an alias, granting or
-revoking admin, disabling or deleting a user, emptying a mailbox, DKIM changes, adding or removing a domain, changing
-settings or the allow-list, anything that changes state through the helper, and the outbound test mail. Without it the
-action sends you to `/admin/confirm`; repeat it afterwards. A delete also needs the address typed exactly.
+Sensitive actions include changing accounts, aliases, roles, domains, DKIM, settings or
+the allow-list, emptying mailboxes, making changes through the helper and sending test mail.
+Deletion also requires typing the exact address.
 
-Elevation moves the session to a new cookie, so a second tab needs a reload. Signing out of webmail, changing the
-password or losing the admin role ends the elevation at once.
-
-An admin whose account has no two-step can set it up only with a one-time **enrolment code**
-(`pyexchange-admin admin-enrol-code <address>`, valid for one hour, usable once). `grant-admin` and the first
-`add-user` print one when needed. This is so that a stolen mailbox password cannot be turned into an admin by choosing the
-second factor.
+An admin who hasn't set up two-step sign-in needs a one-time enrollment code. The first
+`add-user` or `grant-admin` prints one when needed. For a replacement, use
+`pyexchange-admin admin-enrol-code alex@example.org`. It lasts an hour.
 
 ### The pages
 
-| Page | What it does |
+| Open | To do this |
 |---|---|
-| Dashboard | Health summary, the launch checklist (publish MX last, inbound and outbound mail tests), the last audit rows. |
-| Users | List and search; create (User, Room, or no-login); reset a password; disable, enable, delete (disable first, address typed); per user: aliases, devices, reset sync, sign out of the web, reset two-step, empty the mailbox. |
-| Domains | Add a domain (makes the row and a DKIM key); remove one (refused while an address uses it, and for the primary domain); the live DNS check against public resolvers and the zone's own servers, with a plain diagnosis per record; zone export; staged DKIM key change. |
-| Mail queue | Filter by state; retry or remove a deferred message. Envelope addresses, state, attempts and the last error only. |
-| Forwarding | Every enabled inbox rule that forwards, redirects or auto-replies (user, kind, destinations, since when; never a message), and per domain the switch "allow forwarding to outside addresses" (on by default). Off: a rule of that domain's mailboxes that names an address outside the hosted domains is refused when written (webmail and Outlook alike) and skipped when mail is delivered. Rules that send are also limited to 5 addresses each, 20 per mailbox and 100 sends an hour per mailbox, never send Junk or spam, and every change that adds or enables one is told to the account in its own Inbox. See [rules-editor.md](rules-editor.md). |
-| Anti-spam | rspamd on and off (through the helper under systemd), status and statistics, greylisting and HELO settings. |
-| Health | In-process checks (queue, database, disk, certificate, rspamd), the monitor's last results, integrity checks run as jobs. |
-| Backups | S3 settings, the encryption key (shown once), last backup and drill, alert setup and a test push. |
-| Logs | The last lines of one fixed unit, by level, from the helper's journal call. |
-| Settings | The allow-listed settings with pending state and safe apply; the IP allow-list. A setting also set in the environment shows read-only. |
-| Admins | List, grant, revoke, transfer. |
-| Audit log | Filter, verify the chain and the anchors, CSV export. |
+| Dashboard | Follow the launch checklist, see health and recent admin activity. |
+| Users | Create a User, Room or receive-only mailbox. Manage aliases, devices, sharing, passwords, sign-in, sync and [mailbox cleanup](#12-emptying-a-mailbox). Disable an account before deleting it. |
+| Domains | Add a domain and signing key, check or export DNS, test delivery or rotate DKIM. Remove unused secondary domains after moving their addresses. |
+| Mail queue | See delivery attempts, envelope addresses and errors. Retry or remove deferred mail. [Scheduled mail](#121-scheduled-messages-send-later) has separate controls. |
+| Forwarding | Review forwarding, redirects and automatic replies by user and destination. Set each domain's policy on outside forwarding. |
+| Anti-spam | Check rspamd, greylisting and HELO settings. |
+| Health | Review the queue, disk, database, certificate, spam filter and monitor. Run integrity checks. |
+| Backups | Review the most recent backup and drill. On systemd configure backups and send a test alert. |
+| Logs | Read recent journal entries by service and level or find the Docker log command. |
+| Settings | Review pending changes, apply them and restrict access by IP. |
+| Admins | List, grant, revoke or transfer the admin role. |
+| Audit log | Filter changes, verify records and export CSV. |
 
-Under Docker the pages that need the host (rspamd on and off, monitor and backup switches, the journal) say so and show the
-`docker compose` command to run by hand. Under systemd the same pages ask the helper (section 3), and say so and show
-the command when the helper is not running.
+**For a shared domain**, decide whether people can forward mail outside your hosted
+domains. This is on by default. Turning it off blocks new outside rules in webmail and
+Outlook and skips existing ones during delivery. [Rules that send mail](rules-editor.md)
+skip spam and Junk. Limits are five destinations per rule, 20 per mailbox and 100 sends
+per mailbox per hour. Adding or enabling a sending rule triggers an Inbox notice.
+
+Host actions use [the systemd helper](#3-the-root-helper-systemd-only). Under Docker or
+when the helper is unavailable, the panel gives you a command to run on the host.
 
 ### Settings: safe apply
 
-A change is checked by building a real configuration from it, then kept as *pending*. **Apply** restarts the server.
-The values in force are kept first. If the server does not answer within 60 seconds, they are put back
-(`pyexchange-admin settings-revert` does the same by hand) and the page shows what happened. Under systemd the helper does
-the restart and the revert; under Docker the server exits cleanly and the container's restart policy brings it back
-(this needs `restart: unless-stopped` or `always`, as `compose.yaml` has; under systemd without a helper, set
-`PYEXCHANGE_SELF_RESTART=1` and `Restart=always`). If even the reverted start fails the page says `failed` and changes
-nothing more: read the log. Domains, DKIM keys and the allow-list change at once, without a restart. The environment
-always wins over a stored value ([configuration.md](configuration.md)).
+The panel validates each change and keeps it pending. **Apply** saves the working values
+and restarts the service. If startup fails, recovery depends on how you installed it.
+
+- **systemd** uses the helper to restart. It reverts the change after 60 seconds without an answer.
+  Without the helper, self-restart needs `PYEXCHANGE_SELF_RESTART=1` and `Restart=always`.
+- **Docker** exits cleanly. Keep `restart: unless-stopped` or `always`. If the new settings
+  prevent the listeners from opening, the following start restores the old values.
+
+If the reverted start fails, check the [logs](#13-troubleshooting). To revert manually,
+run `pyexchange-admin settings-revert` and restart. Environment values override the panel
+and appear read-only. Change them in [your environment file](configuration.md) and restart
+or recreate the container. Domain, DKIM and admin allow-list changes take effect immediately.
 
 ### The IP allow-list
 
-`PYEXCHANGE_ADMIN_ALLOW_IPS` (Settings page; addresses or CIDR ranges; empty means everyone). A list that leaves out the
-address you are using is refused. If you lock yourself out anyway: `pyexchange-admin admin-allow-clear`.
+Under **Settings**, set `PYEXCHANGE_ADMIN_ALLOW_IPS` to addresses or CIDR ranges.
+An empty list permits admin sign-in from any address. The panel refuses a list that
+excludes your current address. To recover after an address change, run
+`pyexchange-admin admin-allow-clear` and check for a matching environment override.
 
 ### The audit log
 
-Every state change writes a row (time, who, address, action, target, detail) in the same transaction; sign-ins to the
-panel and refused elevations are rows too. No password, code or key is ever written. Each row covers the hash of the
-one before, which catches accidents. Against tampering the server also sends each row's id and hash, after it commits,
-to the helper, which keeps them in a file the server cannot write (section 3). **Verify** compares the database with
-that file and reports an anchored row that is gone or changed. Without the helper (Docker) only the chain is checked, and
-the page says so. Each row is also a log line (logger `pyexchangeserver.admin.audit`) at a level `LOG_LEVEL` cannot
-silence.
+**Verify** checks a chain of hashes covering each row and its predecessor. Changes record
+the time, actor, address, action, target and details in the same transaction. Admin sign-ins
+and refused attempts are recorded too. Passwords, codes and keys stay out of the log.
+
+The logger `pyexchangeserver.admin.audit` also records each row regardless of `LOG_LEVEL`.
+On systemd, Verify checks [a separate record](#the-audit-anchor) held by the helper.
+On Docker only the database chain is available.
 
 ### Notices
 
-Every admin gets a message in their Inbox (and a push notification if alerts are set up) when an admin elevates from an
-address not seen for that account in 30 days, an admin is granted or revoked, an account is made, an alias moves, DKIM is
-rotated, or a domain is added or removed. A password reset tells the person whose password it was, naming the admin.
+Admins receive Inbox notices and configured alerts for access from an address new to that
+admin in the past 30 days, role changes, new accounts, moved aliases, DKIM rotations and
+domain changes. A password reset tells the affected user which admin made the change.
 
 ### Recovery
 
-* Lost two-step, ordinary user: an admin resets it on the user's page, or `pyexchange-admin web-totp-reset <address>`;
-  the next sign-in sets it up again.
-* Lost two-step, admin: `pyexchange-admin admin-enrol-code <address>`.
-* Locked out by the allow-list: `pyexchange-admin admin-allow-clear`.
-* A settings change broke the server: `pyexchange-admin settings-revert`, then restart.
-* The setup token is lost or an hour old: `pyexchange-admin setup-url` (it says "no setup is waiting" once an account
-  exists).
-* No admin can sign in at all: `list-admins`, then `set-password <address>` and `grant-admin <address>`.
+If you still have a recovery code, try it before resetting two-step sign-in. Verify the
+account holder's identity before helping someone else recover access.
 
-What stays command-line only, by design: deploy and rollback (they replace the code the panel runs from), restore
-(replaces the database), the blob-store maintenance commands (destructive, run with the service stopped or on purpose),
-capture mode (writes raw client traffic) and the development switch `PYEXCHANGE_WEB_DEV`. The panel has no raw
-environment editor and no free path or URL field.
+| Situation | What to do |
+|---|---|
+| Lost device | Revoke that [app password](#app-passwords) in webmail. Use `web-sessions-revoke <address>` if the device also had an open browser session. |
+| Lost authenticator and recovery codes | Reset two-step on **Users** or run `web-totp-reset <address>`. For an admin, then run `admin-enrol-code <address>`. Enroll again promptly. |
+| Nobody can open Admin | Run `list-admins` and `list-users`. Recover an active admin with `set-password <address>` if needed, or use `grant-admin <address>` for a trusted account. |
+| A new IP address gives a 404 | [Clear the allow-list](#the-ip-allow-list) from the host. |
+| The setup token expired | Run `setup-url`. It replaces the old token only while setup is pending. |
+
+**Resetting two-step signs the user out and revokes all app passwords.** Devices can use
+the regular password until enrollment resumes. Change a potentially exposed password
+**before** resetting two-step. After enrollment, [replace the device passwords](#app-passwords).
+
+Deploys, restores, storage conversions, raw traffic capture and `PYEXCHANGE_WEB_DEV` require
+host access. Treat captures as private mail and credentials.
 
 ## 3. The root helper (systemd only)
 
-The server runs as an unprivileged account with a read-only file system, so it cannot restart itself, start rspamd or
-read the journal. `pyx-admin-helper` does those, as root, on the socket `/run/pyx-admin-helper.sock` (mode 0660, group
-the server's account). It starts when the server connects and leaves after two idle minutes, so "inactive" between
-calls is normal.
+The server runs with limited permissions. The helper handles specific host actions as
+root on `/run/pyx-admin-helper.sock` (0660, service account group). It starts on demand
+and exits after two idle minutes. Check the socket if the panel can't reach it.
 
-* **What it may do** is a fixed table of verbs: `status`; `restart-server` (restart, wait for an answer, revert settings
-  if there is none); `rspamd-enable` and `rspamd-disable`; `monitor-enable` and `monitor-disable`; `alerts-configure`,
-  `alerts-test` and `alerts-send`; `backup-configure`, `backup-enable` and `backup-disable`; `journal` (at most 500
-  lines of one of a fixed list of units); `audit-anchor` and `audit-anchors`. Every argument is checked against a strict
-  pattern. It never takes a path, a command or a shell string, and it runs only absolute system binaries from a PATH of
-  system directories, never anything from a tree the server can write.
-* **Who may call:** it checks the caller's user id against `PYX_HELPER_ALLOWED_UIDS` (root and the server's account).
-* **It logs** one line per call (verb, caller, outcome), never a value.
-* **See it:** `systemctl status pyx-admin-helper.socket`; `journalctl -u pyx-admin-helper --since -1h --no-pager`;
-  `ls -l /run/pyx-admin-helper.sock`. Start it with `systemctl enable --now pyx-admin-helper.socket`.
-* **Installed** by `deployment/ops/install.sh` (to `/usr/local/lib/pyx-ops/`, with its socket and service units and the
-  state directory `/var/lib/pyx-admin-helper`); that script starts nothing. A change to the helper or to the rspamd
-  script under `deployment/rspamd/` reaches the box only when `install.sh` is run again.
-* **Without it** the server runs normally. The panels that need the machine say so and give the command to run by hand.
-* **A restart it made** leaves its outcome (`ok`, `reverted` or `failed`) in `/var/lib/pyx-admin-helper/restart.json`, which
-  the Settings page reads after the server is back.
-* `alerts-configure` writes `/etc/pyexchangeserver/backup/ntfy.env`, the file the monitor reads. It refuses a loopback,
-  private or link-local host.
+```bash
+systemctl status pyx-admin-helper.socket
+journalctl -u pyx-admin-helper --since -1h --no-pager
+ls -l /run/pyx-admin-helper.sock
+```
+
+Run `systemctl enable --now pyx-admin-helper.socket` to start the socket. To update the
+helper or the installed rspamd scripts, rerun [the tools installer](install-systemd.md#6-the-ops-tooling).
+
+| Allowed calls | Scope |
+|---|---|
+| `status`, `restart-server` | Check, restart and revert if necessary. The panel reads `ok`, `reverted` or `failed` from `/var/lib/pyx-admin-helper/restart.json`. |
+| `rspamd-enable`, `rspamd-disable`, `monitor-enable`, `monitor-disable` | Manage the corresponding services. |
+| `alerts-configure`, `alerts-test`, `alerts-send` | Store settings in `/etc/pyexchangeserver/backup/ntfy.env` and send alerts. Loopback, private and link-local destinations are refused. |
+| `backup-configure`, `backup-enable`, `backup-disable` | Manage backup settings and units. |
+| `journal` | Read up to 500 lines from an allowed unit. |
+| `audit-anchor`, `audit-anchors` | Record and check audit hashes. |
+
+The helper checks `PYX_HELPER_ALLOWED_UIDS` (root and the service account), validates
+arguments and runs fixed system binaries. Callers can't pass commands or paths. Logs show
+the action, caller and outcome without argument values.
 
 ### The audit anchor
 
-After every committed audit row the server sends its id and hash to the helper, which appends `<id> <hash> <time>` to
-`/var/lib/pyx-admin-helper/audit-anchors.log` (mode 0600, append only, at most 4 MiB; an id must rise, and by no more than
-100 000 at a time). It does not cover rows written while the helper was down.
+After each commit, the helper can append `<id> <hash> <time>` to its private
+`/var/lib/pyx-admin-helper/audit-anchors.log`. The file uses mode 0600 and a 4 MiB cap.
+IDs must increase by at most 100,000. Rows committed during helper downtime lack anchors.
 
-After a database restore (section 5) the restored log is shorter than the anchors, so Verify reports the rows after the
-restore point as missing. That is correct. The helper then refuses new anchors until the row ids pass the last anchor's,
-so rows written meanwhile are not anchored. To start afresh on purpose, move the file aside:
-`mv /var/lib/pyx-admin-helper/audit-anchors.log{,.<date>}`. The file is not in the config bundle; copy it with the
-pre-deploy backups if you want it off the box.
+After a restore, Verify can report missing rows newer than the backup. Investigate first.
+New anchors resume when row IDs exceed the last recorded ID. To start a new record
+deliberately, preserve the original by moving it aside. Save it separately off-site if
+needed. The configuration backup omits it.
+
+```bash
+mv /var/lib/pyx-admin-helper/audit-anchors.log{,.$(date +%F-%H%M%S)}
+```
 
 ## 4. Backups
 
+A working backup gives you **mailbox data, server configuration and the key to read them**.
+Keep an independent copy of the key outside the server and practice a restore.
+
+- **Docker** users should [back up the volume and keys](install-docker.md#7-backups-of-the-one-volume)
+  and enable the [monitor profile](install-docker.md#10-optional-components) for drills.
+  Docker has no nightly configuration archive.
+- **systemd** users can [make a local copy now](#make-a-local-copy-on-systemd) and
+  [set up encrypted off-site backups](#setting-it-up) in **Admin → Backups**.
+
+### Make a local copy on systemd
+
+Before changing mailbox data, run this in a root shell. It prints the path to a private,
+integrity-checked copy. Check free space first. The copy contains the entire unencrypted
+mail database. Protect it and keep a separate backup of keys and settings.
+
+```bash
+cd /usr/local/lib/pyx-ops
+venv/bin/python -m pyxops.dbbackup --dest-dir /var/backups/pyexchangeserver
+```
+
 ### What is backed up
 
-| What | How | Frequency and retention |
+| What | When | Retention |
 |---|---|---|
-| The database | Litestream replicates the live SQLite file continuously to an S3-compatible bucket. | Every second; point-in-time restore for the last 31 days; a full snapshot every 24 hours. |
-| Configuration and secrets | `pyx-config-backup.timer` makes a bundle: `pyx-ops`'s `pyxops.config_backup`. | Nightly at 03:15; 30 daily bundles and the first of each of the last 12 months. |
-| Restore drill | `pyx-restore-drill.timer` restores the latest backup to a scratch file and checks it. | Sundays at 04:30. Nothing is stored. |
+| SQLite database including mail, calendars, contacts, tasks, notes and device state | Litestream sends changes to S3 every second and takes a daily snapshot. | 31 days of point-in-time recovery with the supplied settings. |
+| systemd configuration and secrets | `pyx-config-backup.timer` at 03:15 nightly | 30 daily bundles and the first of each of the last 12 months. |
+| Test restore | Sundays at 04:30 | Scratch files are removed after checks. |
 
-On Docker the database is the `pyx-data` volume and the backup is the Litestream profile or the copy lines in
-[install-docker.md](install-docker.md), section 7. The bundle below is a systemd-install tool and does not exist under
-Docker (the state is the one volume). The drill, the monitor and the DMARC digest run under Docker too, in the `monitor`
-compose profile (install-docker.md, section 10).
+The systemd bundle contains `/etc/pyexchangeserver/` except `ssec.key`, service units,
+a best-effort rspamd Redis dump and extra files listed in `PYX_BUNDLE_EXTRA_FILES` in
+`ops.env` (colon-separated). Its `MANIFEST.json` records sizes and SHA-256 hashes.
 
-The **config bundle** (`/etc/pyexchangeserver/` except the key `ssec.key`; the systemd units of the server and the ops
-tooling; the rspamd Redis dump, best effort; any file listed in `PYX_BUNDLE_EXTRA_FILES` in `ops.env`, separated by
-colons) is a `.tar.gz` with a `MANIFEST.json` of the size and SHA-256 of every file. **Not backed up:** the certificates
-and ACME account under the state directory (they are ordered again), rspamd's generated configuration
-(`deployment/rspamd/run_rspamd_docker.sh` makes it), the pre-deploy database copies (a convenience, not a backup), and
-the git checkout itself.
+Plan separately for the encryption key, certificates and ACME account, generated rspamd
+configuration, checkout and local pre-deploy copies. A new host can reissue certificates
+and regenerate the spam filter configuration.
 
 ### The backup key: the one thing never to lose
 
-Every object in the bucket is encrypted with a 32-byte key (S3 server-side encryption with a customer-provided key,
-"SSE-C"). The bucket holds only ciphertext. **Without the key the backups cannot be read, by anyone.** The server keeps
-a copy in `/etc/pyexchangeserver/backup/ssec.key`; keep a second copy somewhere else (a password manager). The key is
-deliberately **not** in the nightly bundle and not in git. If the machine and your copy are both lost, the backups are
-gone. Check now that your copy opens: it is one line of base64 text, 44 characters ending in `=`.
+S3 encrypts each object with a customer-provided 32-byte key (SSE-C). Save
+`/etc/pyexchangeserver/backup/ssec.key` or Docker's `secrets/ssec.key` in a password manager.
+Check that your saved copy is a single 44-character base64 line ending in `=`.
+**Losing every copy makes recovery impossible.**
 
-SSE-C means the storage provider sees the key on each request. It protects against a leaked bucket credential, a
-misconfigured bucket or someone reading disks, not against a malicious provider. A leaked write credential could still
-delete backups: keep the S3 keys out of chat, and consider the provider's bucket versioning or a second credential.
+The storage provider sees the key on each request. A leaked bucket credential alone can't
+decrypt the backups, but write access may allow deletion. Consider bucket versioning and
+keep credentials out of Git, support issues and chat.
 
 ### Setting it up
 
-The admin panel's Backups page (or the wizard's optional step) takes the S3 settings and makes the key if there is none,
-showing it once behind a "saved it" box. By hand, put the files in `/etc/pyexchangeserver/backup/` (mode 0600):
+On systemd, [install a verified Litestream 0.5.x binary](install-systemd.md#6-the-ops-tooling).
+Enter the S3 settings in setup or **Admin → Backups**. Save the generated key when shown.
+Check `region:` in `/etc/pyexchangeserver/litestream.yml` against your provider.
 
-* `s3.env`: `LITESTREAM_ACCESS_KEY_ID=`, `LITESTREAM_SECRET_ACCESS_KEY=`, `PYX_BACKUP_BUCKET=`,
-  `PYX_BACKUP_ENDPOINT=https://...`;
-* `ssec.key`: the key, for example `head -c 32 /dev/urandom | base64 > ssec.key`;
-* `ntfy.env` for alerts (section 7).
+For manual setup, create these root-only files in `/etc/pyexchangeserver/backup/` with
+mode 0600. Set `umask 077` before creating files.
 
-Litestream's binary is not in the repository. Download a 0.5.x release, check its checksum, and install it with
-`deployment/ops/install.sh --litestream-bin FILE` (it refuses a binary whose version is not 0.5.x). Check `region:` in
-`/etc/pyexchangeserver/litestream.yml` against your provider. Then:
+| File | Contents |
+|---|---|
+| `s3.env` | One assignment per line for `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`, `PYX_BACKUP_BUCKET` and `PYX_BACKUP_ENDPOINT` (HTTPS). |
+| `ssec.key` | For a new backup only, run `head -c 32 /dev/urandom \| base64 > ssec.key` in this directory. Never replace the key for an existing replica. |
+| `ntfy.env` | [Notification settings](#7-monitoring-and-alerts). |
 
-```
+**Check the first snapshot.** Use `pyx-litestream` to load the host configuration and
+credentials. A bare `litestream` can report "bucket required".
+
+```bash
 systemctl start litestream.service
-sleep 20; pyx-litestream list                  # "replicating", last_sync_at within seconds
-journalctl -u litestream -n 20 --no-pager      # no level=ERROR lines
-systemctl start pyx-config-backup.service      # one bundle now
-systemctl start pyx-restore-drill.service      # one drill now
-(cd /usr/local/lib/pyx-ops && venv/bin/python -m pyxops.monitor --dry-run)   # what the monitor would say; sends nothing
+sleep 20
+pyx-litestream list
+journalctl -u litestream -n 20 --no-pager
+```
+
+Wait for `replicating` and a recent `last_sync_at`. If you see `level=ERROR`, resolve it
+before proceeding. Run each job once and check the results before enabling the schedule.
+
+```bash
+systemctl start pyx-config-backup.service
+systemctl start pyx-restore-drill.service
+(cd /usr/local/lib/pyx-ops && venv/bin/python -m pyxops.monitor --dry-run)
 systemctl enable --now litestream.service pyx-config-backup.timer pyx-restore-drill.timer pyx-monitor.timer
 ```
 
-`pyx-litestream <args>` is the Litestream binary with the box's configuration and credentials loaded. Use it instead of a
-bare `litestream`, which fails with "bucket required". `install.sh` keeps an edited `litestream.yml` and writes the
-shipped one beside it as `litestream.yml.new`.
-
 ### Why 31 days, and what it costs
 
-Litestream stores the database as small files of changed pages, compacted at 30 seconds, 5 minutes and 1 hour, plus a
-full snapshot every `snapshot.interval` (24 h). Snapshots older than `snapshot.retention` (768 h, 32 days) are deleted
-with every file older than the oldest kept snapshot. A restore to time *T* needs a snapshot before *T*, so the window is
-768 h minus 24 h, 31 days. The bucket holds a snapshot per day plus a month of change files. The count of files grows with
-activity, which only makes a `--timestamp` restore spend a minute listing them. To widen the window, raise
-`snapshot.retention` in `/etc/pyexchangeserver/litestream.yml` and restart `litestream`.
+A restore needs a snapshot taken before your chosen time and the changes since. Snapshots
+are 24 hours apart and retained for 768 hours, leaving 31 days. Budget for daily snapshots
+plus a month of changed pages. Litestream compacts changes at 30 seconds, five minutes
+and one hour. Listing a busy replica during restore can take a minute. To keep more history,
+raise `snapshot.retention` in `litestream.yml` and restart Litestream.
 
 ### Litestream next to the running server
 
-Litestream keeps one long read transaction and does its own passive checkpoints (never blocking readers or writers).
-The server's settings (WAL, `synchronous=NORMAL`, `busy_timeout=5000`) need no change. Know these:
+Keep the default WAL mode, `synchronous=NORMAL` and `busy_timeout=5000`. Litestream keeps a
+long read transaction and performs passive checkpoints. Leave its `_litestream_seq` and
+`_litestream_lock` tables in place, including during Alembic autogeneration. Local metadata
+on systemd lives in `/var/lib/litestream/pyexchange`.
 
-* Litestream adds two small tables, `_litestream_seq` and `_litestream_lock`. The server ignores them; an Alembic
-  autogenerate would want to drop them, so ignore that part.
-* Never run `PRAGMA wal_checkpoint(TRUNCATE|RESTART)` or `VACUUM` on the live database, and never copy the file with `cp`
-  while the server runs. For a copy use SQLite's backup API: `python -m pyxops.dbbackup`, which `pyx-deploy` uses.
-* If the disk fills, Litestream pauses ("disk full while staging ltx file") and resumes when space returns. The monitor
-  alerts on the disk and on replication lag.
-* Its local bookkeeping is in `/var/lib/litestream/pyexchange`, outside the checkout on purpose.
+- Never copy the live file with `cp`, truncate or restart the WAL manually, or run a live
+  `VACUUM`. Use [SQLite's online backup API](#make-a-local-copy-on-systemd) for a live copy.
+- If you see "disk full while staging ltx file", free space and confirm replication resumes.
+  Check snapshot age and replication lag before relying on the replica again.
 
 ### The blob store in a backup
 
-Every message body and attachment is kept once, in two tables of the same database file (`blob`: hash, size, reference
-count; `blob_data`: the bytes). It is not a second store: Litestream, the pre-deploy copy and every restore carry it, and
-there is no extra directory or bucket prefix. The file does not shrink when mail is deleted (freed pages are reused),
-and it is never vacuumed live; the only way to shrink it is an offline `VACUUM` with the service stopped.
-`PRAGMA integrity_check` says the file is a sound database; `pyexchange-admin check-blobs --deep` says every blob's bytes
-are the ones its hash is of and every count and length is right. The weekly drill runs both on the restored copy.
+Message bodies and attachments live in the same database, in `blob` and `blob_data`.
+Every database backup includes them. SQLite reuses free pages, so deleting messages doesn't
+shrink the file. Shrinking it requires an offline `VACUUM` with the server stopped.
+A [restore drill](#52-check-that-a-restore-works) checks both SQLite integrity and the
+[stored content](#11-the-blob-store).
 
 ## 5. Restoring
 
-Restoring never needs the live server stopped *unless you replace the live database* (5.3). 5.1 and 5.2 write only to
-scratch files. Times are UTC.
+**Start with a copy.** If someone deleted one message, you can inspect the backup without
+interrupting anyone. Replacing the live database rolls back **every** mailbox, password
+and device to the selected time.
+
+For Docker, use [the volume restore](install-docker.md#restore-to-an-empty-volume).
+The commands below assume **systemd**, the default paths and a root shell. Times are UTC.
+Stop at any error.
 
 ### 5.1 Look at the past
 
-```
-pyx-litestream restore -timestamp 2026-01-15T09:30:00Z -o /var/tmp/restore-test.db /var/lib/pyexchange/pyexchange.db
-#   no -timestamp = the very latest;  -txid 0000000000000010 = an exact transaction
-PYEXCHANGE_DATABASE_URL=sqlite:////var/tmp/restore-test.db /opt/pyexchangeserver/.venv/bin/pyexchange-admin list-users
-rm /var/tmp/restore-test.db        # it contains mail: delete it when done
+Pick a time within the last 31 days. Omit `-timestamp` for the latest state, or replace
+it with `-txid 0000000000000010` for a particular transaction.
+
+```bash
+umask 077
+work=$(mktemp -d /var/tmp/pyx-restore-XXXXXXXX)
+pyx-litestream restore -timestamp 2026-01-15T09:30:00Z \
+  -o "$work/restored.db" /var/lib/pyexchange/pyexchange.db
+PYEXCHANGE_DATABASE_URL="sqlite:///$work/restored.db" \
+  /opt/pyexchangeserver/.venv/bin/pyexchange-admin list-users
 ```
 
-The window is the last 31 days. The file is a normal database; open it with Python's `sqlite3`, or point
-`pyexchange-admin` at it as above. To get one lost message back, read it out of the scratch file (the `item`,
-`item_property` and `attachment` tables). Do not copy rows into the live database by hand.
+Keep the same shell if you'll use this copy in [5.3](#53-replace-the-live-database).
+For a single message, inspect the scratch database with Python's `sqlite3`. Its `item`,
+`item_property`, `attachment` and blob tables hold the content. Avoid inserting rows by
+hand into the live database. The private directory holds everyone's mail. Remove the
+scratch files when you're done.
 
 ### 5.2 Check that a restore works
 
-`systemctl start pyx-restore-drill.service` restores the latest backup into a private temporary directory, runs
-`PRAGMA integrity_check`, `pyexchange-admin check-folders` and `pyexchange-admin check-blobs --deep` on it, compares
-per-mailbox item counts with the live database (a few items of drift are fine), verifies the newest config bundle, proves
-both are unreadable without the key, and deletes the copies. The result is in the journal and in
-`/var/lib/pyx-monitor/last_restore_drill.json`. A failed drill sends an alert naming the failing step.
+Both installations can test a Litestream replica while everyone keeps working. The drill
+checks for free space of four times the database size plus 64 MiB.
+
+**Docker** uses the [monitor profile](install-docker.md#10-optional-components). With
+the backup files in place, run this beside `compose.yaml` and look for `restore drill ok`.
+
+```bash
+docker compose run --rm monitor python -m pyxops.drill
+```
+
+**systemd** uses the restore drill service.
+
+```bash
+systemctl start pyx-restore-drill.service
+journalctl -u pyx-restore-drill -n 30 --no-pager
+cat /var/lib/pyx-monitor/last_restore_drill.json
+```
+
+The drill restores the latest database privately, runs `PRAGMA integrity_check`,
+`check-folders` and `check-blobs --deep`, and compares counts per mailbox with the live
+server. A few items can change while it runs. The systemd drill also verifies the latest
+configuration archive and checks both backups are unreadable without the key. Both drills
+delete their copies and alert on a failed step. Investigate a failed restore immediately.
 
 ### 5.3 Replace the live database
 
-Only when the live data is damaged or you really want to go back; it loses everything after the restore point. Restore to
-a scratch file first and check it (5.1), then:
+**Every change since the restore point will be lost.** Tell everyone using the server,
+allow space for the old and restored data, and restrict client access until you've
+reviewed credentials. First [restore to a private directory](#51-look-at-the-past)
+and check that you've chosen the right copy.
 
+```bash
+test -n "$work" && test -s "$work/restored.db" &&
+  PYEXCHANGE_DATABASE_URL="sqlite:///$work/restored.db" \
+  /opt/pyexchangeserver/.venv/bin/pyexchange-admin check-folders
 ```
-cd /opt/pyexchangeserver
-pyx-litestream restore [-timestamp 2026-01-15T09:30:00Z] -o /var/tmp/restored.db /var/lib/pyexchange/pyexchange.db
-PYEXCHANGE_DATABASE_URL=sqlite:////var/tmp/restored.db .venv/bin/pyexchange-admin check-folders
 
-# swap it in: the server first, so nothing writes; Litestream second, so it flushes
-systemctl stop pyexchangeserver
-systemctl stop litestream
-cd /var/lib/pyexchange
-mv pyexchange.db /var/tmp/pyexchange.db.replaced-$(date +%F-%H%M)     # keep the old file until you are sure
-rm -f pyexchange.db-wal pyexchange.db-shm
-mv /var/tmp/restored.db pyexchange.db && chown pyexchange:pyexchange pyexchange.db && chmod 600 pyexchange.db
-pyx-litestream reset /var/lib/pyexchange/pyexchange.db           # forget local state; the next sync is a full snapshot
+If that succeeds, stop the server first to stop writes, then Litestream so it can flush.
+Keep the old database and any SQLite side files together in a private directory. These
+commands use the same `work` variable as the preview.
+
+```bash
+(
+  set -e
+  test -n "$work" && test -s "$work/restored.db" || exit 1
+  systemctl stop pyexchangeserver
+  systemctl stop litestream
+  cd /var/lib/pyexchange
+  previous=$(mktemp -d /var/tmp/pyx-replaced-XXXXXXXX)
+  printf 'Keeping previous database in %s\n' "$previous"
+  mv pyexchange.db "$previous/"
+  for file in pyexchange.db-wal pyexchange.db-shm; do
+    if test -e "$file"; then mv "$file" "$previous/"; fi
+  done
+  install -o pyexchange -g pyexchange -m 600 "$work/restored.db" pyexchange.db
+  pyx-litestream reset /var/lib/pyexchange/pyexchange.db
+)
+```
+
+Before starting the service, complete both checks below. They protect different parts of
+the account.
+
+1. **Review sign-ins.** A restore can bring back old passwords, two-step settings, web
+   sessions and revoked app passwords. Review changes since the backup. Change affected
+   passwords, revoke sessions and [recover two-step access](#recovery) as needed.
+2. **Reset sync for every mailbox.** Clients hold tokens from after the restore point.
+   Without this reset they may silently miss changes. It leaves credentials intact.
+
+```bash
+runuser -u pyexchange -- bash -c '
+  set -a
+  . /etc/pyexchangeserver/pyexchange.env || exit 1
+  set +a
+  exec /opt/pyexchangeserver/.venv/bin/pyexchange-admin reset-sync --all'
+```
+
+Start replication and wait for `replicating` before starting the server.
+
+```bash
 systemctl start litestream
-sleep 15; pyx-litestream list                                    # replicating again
-systemctl start pyexchangeserver
-
-# a restore rolls the change counters back: make every client start over
-runuser -u pyexchange -- bash -c 'set -a; . /etc/pyexchangeserver/pyexchange.env; set +a; /opt/pyexchangeserver/.venv/bin/pyexchange-admin reset-sync --all'
+sleep 15
+pyx-litestream list
 ```
 
-The last step matters. The server does not notice a restore: the backup carries each mailbox's old sync epoch. Clients hold sync tokens from after the restore point, and without a new sync epoch they would
-silently miss changes. After `reset-sync` each device starts over (Apple's clients do it by themselves within minutes).
-The replica afterwards holds both timelines; a later `-timestamp` restore to a time before the restore you just did
-returns the old timeline, after it the new one.
-
-A restore also brings back the account credentials from that date. Before reopening access, review
-any two-step changes and device revocations since the backup. Reset affected account passwords to
-revoke all their app passwords. `reset-sync` alone leaves credentials intact.
+Run `systemctl start pyexchangeserver`. Test with one device, then reopen client access.
+Apple clients should begin a fresh sync within minutes. Check [audit anchors](#the-audit-anchor).
+The next replication writes a full snapshot. Timestamps before the replacement follow
+the old history and later ones follow the new one. Keep the previous files until verified.
 
 ### 5.4 Disaster recovery: the machine is gone
 
-You need the backup key, the S3 access key and secret (create a new pair at the provider if the old ones are lost), and a
-new Debian or Ubuntu machine. Its public address will differ: update DNS as in
-[dns-and-deliverability.md](dns-and-deliverability.md) (the A and AAAA records of `mail.`, reverse DNS at the provider).
+You'll need your **saved encryption key**, the bucket and its credentials, and a new Debian
+or Ubuntu host. You can replace lost bucket credentials at the provider. You can't regenerate
+the encryption key. If the IP changed, [update DNS and PTR](dns-and-deliverability.md#2-the-records).
+Keep client traffic off the new host while you recover.
 
-```
-# 1. install the code and tooling as in install-systemd.md, but stop before the wizard is used
-git clone https://github.com/pyexchangeserver/pyexchangeserver.git && cd pyexchangeserver && git checkout v0.1.5
-sudo deployment/install-server.sh --no-start
+**Install the matching release without starting it.** Use the version that wrote your
+backup. Verify the Litestream 0.5.x binary before installing it.
 
-# 2. the two secrets you hold, so the bucket can be read
+```bash
+git clone https://github.com/pyexchangeserver/pyexchangeserver.git
+cd pyexchangeserver
+git checkout v0.1.5
+deployment/install-server.sh --no-start
+deployment/ops/install.sh --no-credentials-yet --litestream-bin /path/to/litestream
+umask 077
 install -d -m 700 /etc/pyexchangeserver/backup
-printf '%s\n' '<the 44-character base64 key>' > /etc/pyexchangeserver/backup/ssec.key
-cat > /etc/pyexchangeserver/backup/s3.env <<'EOF'
-LITESTREAM_ACCESS_KEY_ID=<access key>
-LITESTREAM_SECRET_ACCESS_KEY=<secret>
-PYX_BACKUP_BUCKET=<bucket>
-PYX_BACKUP_ENDPOINT=https://s3.example.net
-EOF
-chmod 600 /etc/pyexchangeserver/backup/*
-deployment/ops/install.sh --litestream-bin /path/to/litestream
+```
 
-# 3. the config bundle: list, download and verify, look, then extract
+**Restore the saved key and bucket settings.** Use a private editor to write the original
+44-character key to `/etc/pyexchangeserver/backup/ssec.key`. Create `s3.env` beside it
+using [the same four settings](#setting-it-up). Keep secrets out of shell history.
+
+```bash
+chmod 600 /etc/pyexchangeserver/backup/*
 cd /usr/local/lib/pyx-ops
 venv/bin/python -m pyxops.fetch list
-venv/bin/python -m pyxops.fetch bundle --out /var/backups/pyexchangeserver/config-bundle.tar.gz      # newest; --date YYYY-MM-DD for another
-tar -tzf /var/backups/pyexchangeserver/config-bundle.tar.gz | head -30
-tar -xzf /var/backups/pyexchangeserver/config-bundle.tar.gz -C /          # /etc/pyexchangeserver/*, unit files; extra/ lands under /extra/
-# (the bundle records each file's owner and mode, so the DKIM keys and pyexchange.env come back owned by the
-# `pyexchange` account, which install-server.sh must have made first; an older bundle has everything as root:
-# then run: chown -R pyexchange: /etc/pyexchangeserver/dkim; chown root:pyexchange /etc/pyexchangeserver/pyexchange.env;
-# chmod 640 /etc/pyexchangeserver/pyexchange.env)
-chmod 600 /etc/pyexchangeserver/backup/*
-
-# 4. the database: the latest state (or add -timestamp ...)
-pyx-litestream restore /var/lib/pyexchange/pyexchange.db
-chown pyexchange:pyexchange /var/lib/pyexchange/pyexchange.db; chmod 600 /var/lib/pyexchange/pyexchange.db
-
-# 5. optional: rspamd and the spam-filter learning
-bash /opt/pyexchangeserver/deployment/rspamd/run_rspamd_docker.sh
-docker cp /extra/rspamd-redis-dump.rdb rspamd-redis:/data/dump.rdb && docker restart rspamd-redis
-
-# 6. services and schedules; then `reset-sync --all` as in 5.3
-systemctl daemon-reload
-systemctl enable --now pyx-admin-helper.socket litestream.service pyexchangeserver.service pyx-config-backup.timer pyx-restore-drill.timer pyx-monitor.timer
+venv/bin/python -m pyxops.fetch bundle --out /var/backups/pyexchangeserver/config-bundle.tar.gz
+tar -tzf /var/backups/pyexchangeserver/config-bundle.tar.gz
 ```
 
-The bundle's `s3.env` and `ntfy.env` replace the ones you typed; `ssec.key` stays as you wrote it (it is never in a
-bundle). The certificates are not in the bundle. With direct TLS, once DNS points at the new machine and before the
-service starts, order one: `pyexchange-admin tls-order` (as the `pyexchange` account; it answers the challenge on port
-80 itself and writes `<state dir>/tls/fullchain.pem` and `privkey.pem`, the paths `PYEXCHANGE_TLS_CERT` and
-`PYEXCHANGE_TLS_KEY` should name; the daily renewal keeps it from then on). With a proxy, restore the proxy's. Afterwards run the smoke test
-(`/usr/local/lib/pyx-ops/venv/bin/python -m pyxops.smoke`), send a test message in and out, check that devices reconnect
-and that `pyx-litestream list` shows replicating. Litestream writes a new timeline on top of the old replica: keep the old
-bucket contents until you are sure.
+**Check for `verified` and inspect the paths** before extracting as root. Add
+`--date YYYY-MM-DD` to `fetch bundle` for an earlier archive. Extraction replaces local
+configuration, service units, `s3.env` and `ntfy.env`. It leaves `ssec.key` alone.
+Extra files appear under `/extra/`. If you obtained fresh bucket credentials, put those
+back into `s3.env` before restoring the database.
+
+```bash
+tar -xzf /var/backups/pyexchangeserver/config-bundle.tar.gz -C /
+chmod 600 /etc/pyexchangeserver/backup/*
+systemctl daemon-reload
+```
+
+The installer created the service account before extraction so file ownership can be
+restored. For older archives with root-only ownership, run
+`chown -R pyexchange: /etc/pyexchangeserver/dkim`,
+`chown root:pyexchange /etc/pyexchangeserver/pyexchange.env` and
+`chmod 640 /etc/pyexchangeserver/pyexchange.env`.
+
+**Restore the database.** Add `-timestamp` to select a time if needed.
+
+```bash
+pyx-litestream restore /var/lib/pyexchange/pyexchange.db
+chown pyexchange:pyexchange /var/lib/pyexchange/pyexchange.db
+chmod 600 /var/lib/pyexchange/pyexchange.db
+```
+
+**Recover TLS before startup.** For a proxy, restore its certificate and the SMTP key
+pair. For direct TLS, the archive omits certificates. Once DNS points here and port 80
+is reachable and free, order a certificate. This temporary unit gives `tls-order` the
+same low-port permission as the service.
+
+```bash
+systemd-run --wait --pipe --collect --uid=pyexchange --gid=pyexchange \
+  -p AmbientCapabilities=CAP_NET_BIND_SERVICE \
+  -p EnvironmentFile=/etc/pyexchangeserver/pyexchange.env \
+  /opt/pyexchangeserver/.venv/bin/pyexchange-admin tls-order
+```
+
+Check `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` point to `fullchain.pem` and
+`privkey.pem` under the state directory's `tls/`. If you used rspamd, recreate it and
+restore the learning data when present.
+
+```bash
+bash /opt/pyexchangeserver/deployment/rspamd/run_rspamd_docker.sh
+docker cp /extra/rspamd-redis-dump.rdb rspamd-redis:/data/dump.rdb && docker restart rspamd-redis
+```
+
+**Review credentials and run `reset-sync --all`** as in [5.3](#53-replace-the-live-database).
+Then bring back the services and any timers you used.
+
+```bash
+systemctl enable --now pyx-admin-helper.socket litestream.service pyexchangeserver.service
+systemctl enable --now pyx-config-backup.timer pyx-restore-drill.timer pyx-monitor.timer
+cd /usr/local/lib/pyx-ops
+venv/bin/python -m pyxops.smoke
+pyx-litestream list
+```
+
+Verify replication, send and receive mail and check that devices reconnect. Keep the old
+bucket contents until you're confident the new host and its backups work.
 
 ## 6. Upgrading and rolling back
 
-Back up first (section 4). Read the release notes in `CHANGELOG.md`.
+Read the [release notes](../CHANGELOG.md), confirm people can sign in to webmail and
+[make a fresh backup](#4-backups). Upgrading from 0.1.4 or earlier changes
+[how devices sign in](#app-passwords).
 
 ### Docker
 
-Section 8 of [install-docker.md](install-docker.md): set `PYX_IMAGE` to the new tag, `docker compose pull pyexchange`,
-`docker compose up -d`. The server brings its own database schema up to date when it starts. To go back, set the previous
-tag and `docker compose up -d`; if the newer version changed the schema in a way the older one cannot read, restore the
-backup taken before the upgrade.
+Follow the [image upgrade](install-docker.md#8-upgrade-by-image-tag-and-roll-back).
+Keep the image and Compose file on the same release. Startup updates the schema. Before
+going back, verify that the previous image can read the newer database.
 
 ### systemd: `pyx-deploy` and `pyx-rollback`
 
-```
+Fetch your target tag and preview the change. Substitute the release you're installing.
+
+```bash
 git -C /opt/pyexchangeserver fetch --tags
-sudo pyx-deploy --dry-run v0.1.5       # read-only checks; prints every step
-sudo pyx-deploy v0.1.5
-sudo pyx-rollback                      # if you need to go back
+pyx-deploy --dry-run v0.1.5
 ```
 
-`pyx-deploy [--dry-run] [--merge | --checkout] [--no-db-backup] [--force] <ref>` takes a branch, tag or commit that exists
-in the checkout's repository. The default is **fast-forward only** (a newer release tag is); `--merge` allows a merge
-commit; `--checkout` does a detached checkout of any commit; the ref equal to HEAD is a plain redeploy. In order it:
+Look for the planned Alembic upgrade, `no migration` or a warning. Resolve warnings first.
+If the release changes `deployment/ops/`, [refresh the installed tools](install-systemd.md#6-the-ops-tooling)
+from the new release before deploying. They live outside the checkout.
 
-1. refuses if the work tree has uncommitted changes, or the ref is unknown, or the ref's code cannot read rows the
-   database holds in the blob store's form (below; `--force` goes on anyway);
-2. takes a consistent copy of the database with SQLite's backup API to `/var/backups/pyexchangeserver/` (mode 0600,
-   integrity-checked; a failed copy stops everything before anything changed);
-3. records the previous commit in `/var/lib/pyx-deploy/last_deploy.json` and opens a 15-minute **maintenance window**, so
-   the monitor does not alert about the planned restart;
-4. moves the code and runs `uv sync --frozen`;
-5. runs the **database migration** while the old code is still serving, if the database's revision differs from the new
-   code's Alembic head (`python -m pyxops.migrate plan` decides; then `alembic upgrade head` with the server's
-   environment);
-6. restarts the service (waits up to 90 s for `active`) and smoke-tests it: the service is active, EWS answers 405 and
-   ActiveSync OPTIONS 200 through the public name over IPv4 and IPv6, and `pyexchange-admin check-folders` is clean;
-7. on success closes the window and sends a low-priority notification. **On failure at step 5 or 6 it puts the previous
-   code back by itself**, restarts, smoke-tests again, sends an alert and prints the command that restores the database
-   copy. **It never restores or downgrades the database by itself.**
+Run `pyx-deploy v0.1.5` locally or use a separate unit so a dropped SSH session can't
+interrupt it. Inspect the journal and the deploy record afterwards.
 
-`--dry-run` runs only the read-only checks, prints every step, and says `would: alembic upgrade <current> -> <head>`,
-`no migration`, or a `WARNING` when the real deploy would be refused.
-
-The tooling runs from `/usr/local/lib/pyx-ops`, not from the checkout it is moving, so a change under `deployment/ops/`
-takes effect only after `deployment/ops/install.sh` is run again. Run it before a deploy whose scripts changed.
-
-**Run a real deploy detached.** It takes minutes, and an SSH session that drops can end a foreground command. Start it as
-its own transient unit and read the result afterwards:
-
-```
-sudo systemd-run --unit=pyx-deploy-$(date +%s) --collect --pipe --wait --setenv=HOME=/root \
+```bash
+systemd-run --unit=pyx-deploy-$(date +%s) --collect --setenv=HOME=/root \
     /usr/local/sbin/pyx-deploy v0.1.5
 journalctl -u 'pyx-deploy-*' -n 60 --no-pager
-cat /var/lib/pyx-deploy/last_deploy.json       # in-progress | ok | rolled-back | rollback-failed
+cat /var/lib/pyx-deploy/last_deploy.json
 tail -3 /var/lib/pyx-deploy/history.log
 ```
 
-If the process is interrupted (SIGHUP, SIGINT or SIGTERM) after the record exists, it counts as a failure: the code is put
-back, the record closes as `rolled-back` with a note naming the stage, and an urgent notification goes out. SIGKILL or a
-power cut cannot be handled: if the record stays `in-progress` with no `pyx-deploy` running, compare
-`git -C /opt/pyexchangeserver log -1` with the record's `previous_sha`, then run `pyx-rollback`.
+**What happens during a deploy**
 
-**One at a time.** `pyx-deploy` and `pyx-rollback` share one lock, `flock -n /run/pyx-deploy.lock`. A second run is refused
-at once (exit 1), naming the holder. Anything else that moves the checkout by hand takes the same lock:
-`flock /run/pyx-deploy.lock git -C /opt/pyexchangeserver ...`.
+1. The tool checks for a clean tree, a known branch, tag or commit, and compatible
+   [blob storage](#rolling-back-across-the-blob-store). The default is fast-forward only.
+   An equal ref redeploys. `--merge` allows a merge and `--checkout` detaches at a commit.
+2. SQLite's backup API makes an integrity-checked copy under `/var/backups/pyexchangeserver/`
+   (0600). A failure stops the deploy. Keep this protection enabled. `--no-db-backup`
+   skips it.
+3. The tool records the previous commit, opens a 15-minute maintenance window, changes
+   code and runs `uv sync --frozen`.
+4. `pyxops.migrate plan` checks the revision. If needed, `alembic upgrade head` runs with
+   the service environment while the old process still serves.
+5. After restart, the tool waits up to 90 seconds for `active`. It checks EWS (405),
+   ActiveSync OPTIONS (200) over the configured IP families and `check-folders`.
+6. Success closes the window and sends a notification. On migration or startup failure,
+   the tool tries the previous code, reruns checks, alerts and prints recovery commands.
 
-| Exit | Meaning |
+| Exit | What to do |
 |---|---|
-| 0 | deployed |
-| 1 | refused or failed before anything changed (including another run holding the lock) |
-| 2 | the deploy failed or was interrupted, was rolled back, and the service is healthy on the previous code |
-| 3 | the deploy failed **and** the rollback failed: the server may be down; the output names the previous commit and the database copy |
+| 0 | Verify delivery and devices on the new release. |
+| 1 | Resolve a refusal or early failure before retrying. |
+| 2 | The deploy failed or was interrupted. The previous code passed its checks. Read the failure before trying again. |
+| 3 | Rollback also failed. Check service status immediately. The output gives the previous commit and copy location. |
 
-`pyx-rollback [--dry-run] [--force] [<commit>]` puts the code back on the commit before the last deploy (or on
-`<commit>`), then `uv sync --frozen`, restart, smoke test, notification. It never touches the database.
+To return to the commit before the last deploy, preview `pyx-rollback --dry-run` then run
+`pyx-rollback`. Supply a commit to choose one explicitly. It syncs dependencies, restarts,
+tests and notifies. **Neither tool restores or downgrades the database automatically.**
+
+Both commands take `flock -n /run/pyx-deploy.lock`. A second run exits 1. Use that same
+lock for manual checkout changes (`flock /run/pyx-deploy.lock git -C /opt/pyexchangeserver …`).
+
+SIGHUP, SIGINT or SIGTERM after recording a deploy trigger recovery. A power cut or
+SIGKILL may leave `in-progress` behind. If no deploy is running, compare
+`git -C /opt/pyexchangeserver log -1` with `previous_sha` in the record before running
+`pyx-rollback`.
 
 ### Migrations: what a rollback can rely on
 
-The migration runs while the **old** code still serves, and the old code is what keeps running if the deploy is rolled
-back. So every migration must be **additive and backward compatible with the previous release**: add a nullable or
-defaulted column, a table or an index; do not drop, rename or retype what the old code reads. Anything else is done in two
-releases (one that works with both shapes, one that removes the old). "Compatible" covers the data as well as the schema:
-when a release keeps some state in step with other state (a flag, a derived table, a counter) that the previous release
-does not maintain, the new release must notice the gap itself on first use and repair it, with no operator step. If you
-ever suspect a rolled-back-and-forward server is out of step with its clients, `pyexchange-admin reset-sync <address>`
-(or `reset-sync --all`) makes a mailbox's clients start over; it is always safe.
+Each SQLite migration and its revision stamp share one transaction. An interruption leaves
+the last completed revision. The previous release must still understand the result because
+it serves during migration and may run again after rollback.
 
-Each SQLite migration runs in one real transaction together with its version stamp, so a failure or a kill leaves the
-database at the last completed revision, never half of one. Beyond that:
+For maintainers, add nullable or defaulted columns, tables and indexes. Stage removals,
+renames or type changes across releases. Code that introduces derived data, flags or
+counters must detect and repair gaps left by a rollback. If clients appear out of sync,
+use `reset-sync <address>` or `reset-sync --all`.
 
-* A failed migration stops before the restart: the code goes back, the old process is smoke-tested, an alert goes out, the
-  database copy's restore command is printed, exit 2.
-* A database with tables but no `alembic_version` row is refused; stamp it by hand (`alembic stamp <revision>`) only after
-  comparing the schema.
-* A database **newer** than the code (an older commit deployed with `--checkout`) is left alone and never downgraded.
-  "Newer" is proven: the database's revision must be in the target's history.
-* A database that has **diverged** (its revision is not in the new code's history, and the code has revisions it does not
-  descend from; typically a feature branch's migration that was test-deployed and rolled back) is refused with exit 2 and
-  nothing restarted. Find the revision in `last_deploy.json` and in `sqlite3 <db> 'select * from alembic_version'`, then
-  deploy the code that owns it or undo it deliberately.
-* `pyx-rollback` to a commit older than the database prints a warning with the exact commands for a downgrade (a scratch
-  `git worktree` of the newer commit and `python -m pyxops.migrate downgrade ...`). Whether to downgrade is a human
-  decision, because a downgrade can drop data. The alternative is restoring the pre-deploy copy, which also drops every
-  write since.
-* `pyx-rollback <commit>` refuses a commit the database has not caught up with (it would "roll forward without
-  migrating"). That is a deploy: `pyx-deploy --checkout <commit>`.
+| What you see | How to proceed |
+|---|---|
+| Migration failed | The deploy stops before restart, restores the old code and tests it. Check the alert and printed restore command. |
+| Tables but no `alembic_version` row | Compare schemas before considering `alembic stamp <revision>`. |
+| Database ahead of the target | Compatible older code leaves the newer database in place. Rollback prints downgrade commands using a scratch `git worktree` and `python -m pyxops.migrate downgrade …`. A downgrade can drop data. |
+| Divergent histories | The deploy refuses to migrate. Compare `last_deploy.json` with `sqlite3 <db> 'select * from alembic_version'`. Deploy the code that owns the revision or undo it deliberately. |
+| Rollback target needs migrations | Use `pyx-deploy --checkout <commit>` to bring the database forward. |
 
 ### Rolling back across the blob store
 
-Messages and attachments are stored as rows of the blob store (the "new form"). A release that wrote rows in that form
-cannot be rolled back to one that predates it without converting them first, because the older code reads such a row as a
-message with no content. A release 0.1.0 database is already in the new form, so this applies only to going back to code
-older than that. `pyx-rollback` and `pyx-deploy` count these rows before they move the code (`python -m pyxops.newform
-count`, read only). If there are any and the target cannot read them:
+Release 0.1.0 already uses blobs. Older code may show a stored message as empty. If you
+must cross that boundary, use the newer release to restore the old columns first.
 
-* `pyx-rollback` says how many and asks for `yes` on standard input before it changes anything (no answer, or no
-  terminal, is a no: exit 1). `--force` goes on without asking; `--dry-run` prints the warning and asks nothing.
-* `pyx-deploy` refuses with exit 1 before it changes anything (no copy, no record, no maintenance window). `--force`
-  deploys anyway.
-* The way across: stop the service, run `pyexchange-admin unshare-blobs --dry-run` and then `unshare-blobs` with the newer
-  release still installed (it writes the old form back from the store, byte for byte, then deletes the blobs nothing refers
-  to), then `pyx-rollback`. Or restore the pre-deploy database copy, which loses what arrived since.
-* If the count cannot be made (the installed tooling is older than the checkout, or the database is unreadable), the tools
-  say so with a `NOTE` and go on, because a rollback is the emergency exit. Run `deployment/ops/install.sh` and count by
-  hand.
+1. Run `python -m pyxops.newform count` from the tools directory. Deploy and rollback
+   also count automatically. If they print a `NOTE` that counting failed, refresh the
+   tools and check manually. They can proceed after that warning.
+2. Back up. Stop the service. With the newer code still installed, run
+   `pyexchange-admin unshare-blobs --dry-run` and review it. Then run
+   `pyexchange-admin unshare-blobs`. It restores bytes and removes unreferenced blobs.
+3. Run `pyx-rollback`. A pre-deploy database restore is another option if losing newer
+   writes is acceptable.
+
+For incompatible rows, deploy exits 1 before creating a copy or maintenance window.
+Rollback asks for `yes` and refuses without confirmation. `--dry-run` previews this.
+`--force` bypasses the protection and leaves incompatible data unreadable.
 
 ### Rehearsal on a restored copy
 
-`python -m pyxops.rehearsal` (run from `deployment/ops/` in a checkout of the release to be deployed) restores the latest
-backup, or copies a file you name with `--backup`, into a private scratch directory and runs the release's migrations and
-the blob-store conversions on it, then checks that every message and file kept its bytes and that the copy passes
-`integrity_check` and `check-folders` with the new code and with the previous one (`--previous-dir`). It never opens the
-live database and removes its scratch directory when it ends. It was written to rehearse the release that introduced the
-blob store; use it before a deploy whose migrations you do not trust. Run it as a detached unit like a deploy, under a
-memory cap, and read `python3 -m pyxops.rehearsal --help` for the options.
+For a large migration, run `python -m pyxops.rehearsal --help` from the target checkout's
+`deployment/ops/`. Use a separate unit with a memory limit. It restores the latest backup
+or copies `--backup FILE` privately, runs migrations and blob conversions, compares bytes
+and checks integrity and folders with the new and previous code (`--previous-dir`).
+It leaves the live database alone and removes its scratch files.
 
 ## 7. Monitoring and alerts
 
-`pyx-monitor.timer` runs `pyxops.monitor` three minutes after boot and every five minutes. Each run checks the list below,
-sends **at most one notification** for whatever changed, and, only if everything is healthy, pings an outside dead-man
-check. Try it without sending anything: `cd /usr/local/lib/pyx-ops && venv/bin/python -m pyxops.monitor --dry-run`.
+Try one pass first. A dry run shows what you'd hear about without sending alerts.
 
-**Under Docker** the same monitor, with the same checks, alerts and dead-man switch, runs in the `monitor` compose profile
-(`docker compose --profile monitor up -d`; install-docker.md, section 10). A small scheduler in that container replaces the
-timers, with the same times. It asks the server and rspamd over the compose network instead of asking systemd or Docker,
-reads `secrets/monitor.env` for the ntfy and dead-man addresses, and has no config-bundle check. One pass by hand:
-`docker compose run --rm monitor python -m pyxops.monitor --dry-run`.
+```bash
+# Docker
+docker compose run --rm monitor python -m pyxops.monitor --dry-run
 
-* **Set-up.** The monitor needs the public mail host: `PYX_OPS_PUBLIC_HOST` in `/etc/pyexchangeserver/ops.env` (it falls
-  back to `PYEXCHANGE_HELO_NAME` from the server's env file, then to the mail host the setup wizard stored in the
-  database, so the deploy smoke test works on an install-server.sh box with no `ops.env`). The checks and the smoke test
-  use the families in `PYX_OPS_IP_FAMILIES` (`v4 v6` by default; set `v4` on a host with no AAAA record). Set `PYX_OPS_WEBMAIL_HOST=webmail.example.org` there to check
-  the web sign-in page too. The admin panel's monitor switch writes both to `/etc/pyexchangeserver/backup/monitor.env`, which the monitor's unit loads.
-  Notifications go to an [ntfy](https://ntfy.sh)
-  topic: `PYX_NTFY_URL` (including the topic) and `PYX_HEALTHCHECK_URL` in `/etc/pyexchangeserver/backup/ntfy.env`, read on
-  every run. Pick a topic name that cannot be guessed; anyone who knows it can read your alerts. The panel's Backups page
-  sets the file and sends a test push.
-* **When it alerts.** A check must fail **two runs in a row** (5 to 10 minutes), except the certificate, disk, queue,
-  blob-store garbage, snapshot and job-freshness checks, which alert at once. A check that keeps failing is repeated every
-  6 hours. When it recovers you get one "OK". An unreachable phone is retried on the next run.
-* **What a message holds:** a title and one short line, such as a check name and a number. Never mail content, addresses,
-  passwords, keys or the topic.
-* **Dead-man switch.** The monitor pings `PYX_HEALTHCHECK_URL` after every healthy run. Create a check at a
-  [Healthchecks](https://healthchecks.io) service (or your own) with a period of 30 minutes and a grace of 1 hour, and
-  connect its alerts to the same ntfy topic. If the machine, its network or the monitor dies, the pings stop and the outside
-  service alerts after about 1.5 hours, which nothing on the machine can do. Pings are withheld while any check fails.
-* **Maintenance.** `pyx-deploy` opens its own window. By hand:
-  `cd /usr/local/lib/pyx-ops && venv/bin/python -m pyxops.maintenance on 30 "why"`, and `... off`. To silence everything:
-  `systemctl stop pyx-monitor.timer`.
-* Thresholds and schedules are in `deployment/ops/pyxops/checks.py` (`Thresholds`), `alerts.py` and the `*.timer` files.
+# systemd
+(cd /usr/local/lib/pyx-ops && venv/bin/python -m pyxops.monitor --dry-run)
+```
 
-| Alert | It means | What to do |
-|---|---|---|
-| pyexchangeserver service | `systemctl is-active` is not `active` | `journalctl -u pyexchangeserver -n 100 --no-pager`; `systemctl restart pyexchangeserver`; right after a deploy see section 6. |
-| EWS / ActiveSync over IPv4 / IPv6 | The public name did not answer `GET /EWS/Exchange.asmx` with 405, or `OPTIONS /Microsoft-Server-ActiveSync` with 200 | The detail says what came back. 502 means the proxy is up and the server is not; refused or a timeout means the proxy or network is down; a certificate error means the certificate (below). |
-| SMTP port 25 over IPv4 / IPv6 | No `220` banner on the public name | The server is down, or port 25 is blocked or misrouted. Inbound mail is being refused; senders retry for days, but act the same day. A `421 4.7.0` instead of the banner is the connection limiter (section 9). |
-| TLS certificate on 443 / SMTP 25 / submission 587 | Fewer than 14 days left, or the certificate is rejected | Check renewal (section 8). |
-| Outbound mail queue | A message not attempted for 10 minutes (the relay is stuck), queued for over 2 hours, or 5 or more sends failed in 24 hours | `journalctl -u pyexchangeserver --since -2h \| grep -i outbound`; the queue is also on the Mail queue page and in the `outbound_message` table (`state`, `attempts`, `last_error`). |
-| Blob store garbage | Deleted mail has waited more than an hour for the server's reclaim (normally seconds), or a blob has no reference while a row refers to it | Section 11. |
-| Disk space on / | 85% or more used | `df -h /`; `du -xh --max-depth=2 / \| sort -h \| tail -25`. Candidates: the journal (`journalctl --vacuum-size=500M`), Docker (`docker system df`), old pre-deploy copies in `/var/backups/pyexchangeserver`, the capture directory. |
-| Litestream service | The `litestream` unit is not active | `systemctl status litestream`; `journalctl -u litestream -n 50`. Bad credentials, a changed key file, a full disk. Nothing is lost while it is down; it catches up from the WAL. |
-| Litestream replication | The control socket does not answer, the status is not `replicating`, the last sync is over 3 minutes old, the replica is behind, or it cannot be listed | `pyx-litestream list`; `journalctl -u litestream -n 50`; the network, DNS and the bucket. |
-| Litestream daily snapshot | No snapshot in the last 36 hours | `pyx-litestream ltx -level 9 /var/lib/pyexchange/pyexchange.db`; restart `litestream`; look for compaction errors in its journal. |
-| Nightly config backup | No successful bundle in 36 hours (the job also alerts at once when it fails) | `journalctl -u pyx-config-backup -n 30`; `systemctl start pyx-config-backup.service`. Usual causes: bucket credentials, a missing DKIM directory, a file over 16 MiB. |
-| Weekly restore drill | No successful drill in 9 days (a failing one also alerts with the failing step) | `journalctl -u pyx-restore-drill -n 30`. If the step is "restore latest", the backup cannot be restored: treat it as an emergency. |
-| Container rspamd / rspamd-redis (and the front-door container, if `PYX_OPS_FRONT_DOOR_CONTAINER` names one) | The Docker container is not running or is unhealthy | `docker ps -a`; `docker logs <name> --tail 50`; for rspamd `bash deployment/rspamd/run_rspamd_docker.sh` (idempotent). Without rspamd, mail still arrives, unscored. |
-| Webmail sign-in page over IPv4 / IPv6 | `GET https://webmail.example.org/signin` did not answer 200 (checked only when `PYX_OPS_WEBMAIL_HOST` is set) | The detail says what came back. 502 with EWS and ActiveSync fine means the web listener is down: look for the web lines in the server's log (section 8). |
-| Webmail two-step lock | A user's two-step sign-in is locked (10 wrong codes after a correct password), or has a wrong code on record | The alert names the address and when the lock ends. Ask the user; to unlock at once, `pyexchange-admin web-totp-reset <address>`. |
+### Choose what to check
 
-**Weekly DMARC digest.** `pyx-dmarc-digest.timer` (Mondays at 08:00) summarises the aggregate DMARC reports in the report
-mailbox into one notification (counts, source addresses and reporter names, never mail content). Enable it once the
-report mailbox exists ([dns-and-deliverability.md](dns-and-deliverability.md)): `systemctl enable --now
-pyx-dmarc-digest.timer`; try `python -m pyxops.dmarc_digest --dry-run`.
+**Docker** uses the [monitor profile](install-docker.md#10-optional-components). It checks
+services over the Compose network, uses IPv4 by default and skips systemd bundle checks.
 
-**The monitor's code does not travel with `pyx-deploy`.** It lives in `/usr/local/lib/pyx-ops`, a separate installed copy,
-so new checks arrive only when `deployment/ops/install.sh` is run again (as root, from the updated checkout; it starts
-nothing).
+**systemd** uses `pyx-monitor.timer`. Set `PYX_OPS_PUBLIC_HOST` in
+`/etc/pyexchangeserver/ops.env` or let it use `PYEXCHANGE_HELO_NAME` and then the wizard's
+mail host. Set `PYX_OPS_IP_FAMILIES=v4` if you have no AAAA record. The default checks
+IPv4 and IPv6. Set `PYX_OPS_WEBMAIL_HOST=webmail.example.org` to include web sign-in.
+The panel's monitor switch writes its choices to `/etc/pyexchangeserver/backup/monitor.env`.
+
+### Get notified even if the server stops
+
+Set a private ntfy topic URL in `PYX_NTFY_URL`. On systemd use **Admin → Backups** to
+send a test push, or edit `/etc/pyexchangeserver/backup/ntfy.env`. On Docker use
+`secrets/monitor.env`. Anyone with the URL may read alerts. Some alerts identify affected
+accounts. Keep the URL private.
+
+For an independent warning, set `PYX_HEALTHCHECK_URL` to an external service that alerts
+when pings stop. Choose a 30-minute period and one hour of grace. The monitor sends a ping
+after each healthy run. If your host or network dies, that service can still reach you.
+
+Checks start after three minutes and repeat every five. Most need two failures in a row.
+Disk, certificate, queue, blob garbage, two-step locks, snapshot and overdue job checks
+can alert immediately. Each run sends at most one notification about changes. Persistent
+problems repeat every six hours, recovery produces one OK and failed sends retry next run.
+
+### Read an alert
+
+| Alert | First action |
+|---|---|
+| Server inactive | Check [the logs](#13-troubleshooting) and any [recent deploy](#6-upgrading-and-rolling-back). |
+| EWS or ActiveSync | Expect 405 on GET `/EWS/Exchange.asmx` and 200 on OPTIONS `/Microsoft-Server-ActiveSync`. For a 502 check the upstream. For a timeout check DNS, routing and firewall for the affected IP family. |
+| Webmail | Expect 200 on `/signin`. If Exchange works but webmail returns 502, check the web listener and proxy route. |
+| SMTP 25 | No 220 greeting means incoming delivery is affected. Check the service and port today. [421 can indicate a limit](#9-mail-front-door-hardening). |
+| TLS on 443, 25 or 587 | Rejected certificate or fewer than 14 days left. [Check renewal](#8-the-web-ui-behind-a-proxy-or-on-its-own). |
+| Outbound queue | No attempt in 10 minutes, waiting over two hours or five failures in 24 hours. Read the last error under **Mail queue** and the outbound logs. |
+| Blob store garbage | Reclaim overdue by an hour or inconsistent references. [Run storage checks](#11-the-blob-store). |
+| Disk 85% full | Check `df -h` and `docker system df`. Review journal size, captures and old pre-deploy copies. Preserve verified backups. |
+| Litestream inactive or behind | Run `pyx-litestream list` and `journalctl -u litestream -n 50`. Check the socket, bucket access, disk and network if last sync is over three minutes old. |
+| No snapshot in 36 hours | Run `pyx-litestream ltx -level 9 /var/lib/pyexchange/pyexchange.db` and look for compaction errors. |
+| No configuration backup in 36 hours | Check `journalctl -u pyx-config-backup -n 30` for credentials, missing DKIM files or files over 16 MiB. Retry `systemctl start pyx-config-backup.service`. |
+| Restore drill failed or overdue by nine days | [Review the failed step](#52-check-that-a-restore-works). Treat a failed latest restore as urgent. |
+| rspamd, Redis or proxy container | Check `docker ps -a` and `docker logs --tail 50 <name>`. Mail still arrives unscored if rspamd stops. Set `PYX_OPS_FRONT_DOOR_CONTAINER` for a proxy on systemd. |
+| Two-step sign-in | A wrong code followed a correct password. Ten wrong codes can lock the account. Contact the owner and check for an exposed password before [recovery](#recovery). |
+
+### Plan maintenance and weekly reports
+
+`pyx-deploy` opens a maintenance window automatically. For a manual window on systemd,
+run these from `/usr/local/lib/pyx-ops`. Close the window when you're done.
+
+```bash
+venv/bin/python -m pyxops.maintenance on 30 "planned maintenance"
+# After maintenance
+venv/bin/python -m pyxops.maintenance off
+```
+
+`systemctl stop pyx-monitor.timer` pauses scheduled checks. Start it again afterwards
+and remember the independent ping service. Thresholds and alert rules live in
+[checks.py](../deployment/ops/pyxops/checks.py) and [alerts.py](../deployment/ops/pyxops/alerts.py).
+[Reinstall the tools](install-systemd.md#6-the-ops-tooling) for updates to reach the host.
+
+Once you have a [DMARC report mailbox](dns-and-deliverability.md#dmarc-reports), try
+`venv/bin/python -m pyxops.dmarc_digest --dry-run` there. Enable the Monday 08:00 summary
+with `systemctl enable --now pyx-dmarc-digest.timer`. It includes counts, source addresses
+and reporter names. Docker's monitor schedules it too.
 
 ## 8. The web UI: behind a proxy, or on its own
 
-Webmail, the admin panel, ActiveSync, EWS and Autodiscover are one process. The setup wizard asks how the web is reached;
-the answer is `PYEXCHANGE_DIRECT_TLS` or `PYEXCHANGE_TRUSTED_PROXIES` in the settings.
+Webmail, Admin, ActiveSync, EWS and Autodiscover share a process with SMTP. The wizard
+supports two ways to serve HTTPS.
 
-| | Direct (Let's Encrypt) | Your own proxy |
+| Question | Direct TLS (`PYEXCHANGE_DIRECT_TLS`) | Reverse proxy |
 |---|---|---|
-| Who owns 443 | This server: one listener, and the host name chooses webmail or the protocols. | Your proxy. |
-| Certificate | ACME HTTP-01 for the mail, webmail and autodiscover names, under the state directory (`tls/`). Port 80 answers the challenge and redirects. | Yours. The proxy's certificate does not reach port 25. |
-| Renewal | The server's own daily task; see below. | Yours. |
-| Client address | The socket's. No proxy header is read. | `X-Real-IP`, else the last `X-Forwarded-For` hop, believed only from `PYEXCHANGE_TRUSTED_PROXIES`. |
-| Also needed | Port 80 reachable from the internet. | The proxy forwards to the server's listeners; `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` set, for STARTTLS on 25 and 587 and for 465. |
+| Who answers on 443? | The server routes by host name. | Your proxy routes to two private listeners. |
+| Who renews the certificate? | The server uses Let's Encrypt and port 80. | You maintain the public and SMTP certificates. |
+| Which address counts for sign-in limits? | The socket peer. | A client address supplied by a trusted proxy. |
 
-**Direct mode, renewal.** A daily task (first check five minutes after start) renews the certificate when 30 days are
-left, using the same challenge answers as the port-80 listener; the new files are loaded at once, no restart. A failure is
-an ERROR in the log (`journalctl -u pyexchangeserver | grep -i renew`), is retried after 6 hours (Let's Encrypt allows five
-failed orders an hour per name), and is written to `<state dir>/tls/renewal.json`, which the monitor's certificate check
-reads, so a renewal that keeps failing alerts while weeks of validity are left. To retry by hand, fix the cause (port 80
-closed, the DNS record moved) and restart; it checks again within five minutes. Only a certificate the wizard made
-(`fullchain.pem` and `privkey.pem` side by side) is renewed by the server. **Renewal has been tested against a fake ACME
-server only, not a real certificate authority**; watch the log around the first real renewal, about 60 days after setup.
+### Watch the first renewal
 
-**Proxy mode.**
+Under direct TLS, leave port 80 reachable for HTTP-01 and HTTPS redirects. The server
+checks five minutes after startup and daily thereafter. At 30 days remaining it renews
+the setup certificate (`tls/fullchain.pem` and `tls/privkey.pem` under the state directory)
+and loads the new files immediately.
 
-* **Upgrading a custom installation.** Without an explicit bind, a standalone server now listens on
-  loopback. If the proxy runs on a different machine, set `PYEXCHANGE_HTTP_HOST` and `PYEXCHANGE_WEB_HOST`
-  to the private backend address and restrict those ports to the proxy. Check `PYEXCHANGE_SMTP_HOST`
-  and `PYEXCHANGE_MSA_HOST` on custom installations. Direct TLS and trusted proxy installations keep
-  their public mail listeners.
-* The server's protocol listener binds `PYEXCHANGE_HTTP_HOST` on `PYEXCHANGE_HTTP_PORT` (ActiveSync, EWS, Autodiscover) and
-  the web UI binds `PYEXCHANGE_WEB_HOST` on `PYEXCHANGE_WEB_PORT`. The wizard sets the web port (default 8444) and one
-  loopback or private bind address for both, and refuses `0.0.0.0` and public addresses. Never expose these ports to the
-  internet. When `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` are set, both listeners serve that same certificate, so the
-  proxy connects to them over HTTPS (it need not verify the certificate); without them they speak plain HTTP.
-* Send `mail.`, `autodiscover.` and `webmail.` names to the right listener, keep the `Host` header, and set `X-Real-IP` to
-  the client address and `X-Forwarded-For` to the incoming chain with that address appended last. Allow request bodies of
-  at least 64 MiB for the protocol names.
-* **The client-address rule.** The sign-in failure limiter and the web UI's limits key on the client address. Behind a
-  proxy the server sees only the proxy's address, so `PYEXCHANGE_TRUSTED_PROXIES` must list the proxy's address or network
-  (and only that): from any other peer the headers are attacker-controlled and ignored. A listener's own address is never
-  believed as a proxy. Without a proxy list, a standalone network TLS listener limits Exchange sign-ins
-  by the socket peer. Plain HTTP without trusted proxies is limited to loopback. The web UI in proxy mode
-  requires the list. If
-  your proxy runs in a container and its address is NATed away before it reaches the server, every client looks like the
-  proxy; fix that first. Docker's port driver has the same problem in the other direction, see
-  [install-docker.md](install-docker.md), section 3.
-* **Certificate reload.** The server re-checks the two files named by `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` every
-  `PYEXCHANGE_TLS_RELOAD_INTERVAL` seconds (default 3600; `0` turns it off). When the resolved path, modification time or
-  size changed, it validates the new pair in a throwaway context and then loads it into the one context shared by SMTP and
-  the HTTPS listeners: new connections get the new certificate, existing ones are untouched, and the log shows one INFO line
-  (`TLS certificate reloaded: ...`). A mismatched or half-written pair keeps the old certificate, logs one warning per change,
-  and is retried each interval. No restart is needed.
+**Renewal tests use a simulated certificate authority.** Around 60 days after setup,
+check the real renewal. Look at `tls/renewal.json` and the logs, for example
+`journalctl -u pyexchangeserver | grep -i renew`. Failure produces an error and a retry
+six hours later. Check port 80 and [the DNS names](dns-and-deliverability.md#7-the-certificate-and-the-autodiscover-names)
+first. A restart schedules another check within five minutes. Repeated failed orders can
+hit Let's Encrypt limits.
 
-**A web-setting mistake can take every protocol down.** The web listener shares a process with EAS, EWS and SMTP. The
-server refuses to start (exit status 2, "refusing to start" in the log, naming the setting) when the web port is set and
-`PYEXCHANGE_WEB_ORIGIN` is missing or not `https://`, when `PYEXCHANGE_TRUSTED_PROXIES` is empty (except in direct mode),
-or when `PYEXCHANGE_WEB_DEV` is on for a non-loopback host; a bind failure on the web port aborts startup the same way.
-Under `Restart=always` that is a restart loop. After any edit of the `PYEXCHANGE_WEB_*` lines, restart and watch
-`journalctl -u pyexchangeserver -f` until `web UI on:` appears and `systemctl is-active pyexchangeserver` stays `active`.
-In a loop, `journalctl -u pyexchangeserver -n 50 --no-pager` names the setting and `ss -ltnp | grep <port>` shows who
-holds a port. The quick relief is to comment out `PYEXCHANGE_WEB_PORT` and restart (the web UI is off unless it is set).
+### Route a reverse proxy
 
-**To switch the web UI off** without a restart, remove its host from the proxy; with a restart, remove the web lines.
+1. Bind `PYEXCHANGE_HTTP_HOST` and `PYEXCHANGE_WEB_HOST` to loopback or a private
+   address. Allow only the proxy to reach these ports. With a remote proxy, set that
+   private address explicitly. Custom installations now default to loopback. Check
+   `PYEXCHANGE_SMTP_HOST` and `PYEXCHANGE_MSA_HOST` too. Direct TLS and trusted proxy
+   installs retain public SMTP listeners by default.
+2. Send mail and Autodiscover HTTPS requests to `PYEXCHANGE_HTTP_PORT`, allowing bodies
+   of at least 64 MiB. Send webmail to `PYEXCHANGE_WEB_PORT` (wizard default 8444).
+   Preserve `Host` and set `PYEXCHANGE_WEB_ORIGIN` to the public HTTPS webmail origin.
+3. Configure `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` for SMTP STARTTLS on 25 and
+   587 and implicit TLS on 465. With this pair both web backends speak HTTPS too. Configure
+   the proxy for HTTPS and verify its upstream certificate. Without the pair the backends
+   use HTTP, and the submission listeners won't start.
+4. List only actual proxy source addresses or narrow networks in
+   `PYEXCHANGE_TRUSTED_PROXIES`. Have the proxy overwrite `X-Real-IP` with the client's
+   address and append it last in `X-Forwarded-For`. The server prefers `X-Real-IP` and
+   otherwise reads the last hop. It ignores headers from other peers.
+5. Check the logs from two different networks. If everyone appears as the proxy or gateway,
+   fix NAT or the [Docker port driver](install-docker.md#3-client-addresses-the-port-driver-read-this-first)
+   before relying on sign-in limits.
 
-**Web sessions and two-step.** Sessions are server-side: 12 hours idle, 30 days with "Keep me signed in"; a changed
-password ends them. Sign-in uses the primary address or an alias, the password, then a two-step code; the first sign-in
-sets two-step up (a QR code, then ten recovery codes shown once). Two-step accounts use [app passwords](#app-passwords)
-on devices. `pyexchange-admin web-sessions-revoke <address>|--all` signs people out of the web. `web-totp-reset <address>` is for a
-lost phone. A script sets a password with `set-password <address> --password-stdin` (one line of standard input);
-`--password VALUE` works but warns, because an argument is visible in the process list. Request logs are one line per
-request (`proto=WEB`: method, route pattern, status, user, address, duration; never ids, queries, subjects, bodies or
-addresses of mail).
+The wizard rejects public and wildcard proxy binds. The web listener requires a trusted
+proxy list in proxy mode. Exchange without trusted proxies permits plain HTTP only on
+loopback. A standalone TLS listener uses the socket peer for limits. Keep sign-in limits
+enabled for all network listeners.
 
-**Forwarded mail.** Under Settings -> Forwarded mail a user lists the Outlook.com or Gmail accounts they forward their own mail from; mail from them that failed DMARC only through forwarding goes to the Inbox, not Junk (`PYEXCHANGE_FORWARDER_PROVIDERS` adds domains; the reasoning is PD-8 in `docs/decisions.md`). Each such copy logs `trusted forwarder:` at INFO with the mailbox id and the two domains.
+For externally managed certificates, `PYEXCHANGE_TLS_RELOAD_INTERVAL` controls file checks
+(default 3600 seconds, 0 disables). A changed path, modification time or size triggers
+validation. A valid pair applies to new SMTP and HTTPS connections and logs
+`TLS certificate reloaded`. An invalid pair leaves the old certificate active, logs a
+warning and retries at each interval.
+
+### Check startup after a web change
+
+A bad web setting can stop **every protocol**. Check `journalctl -u pyexchangeserver -f`
+or `docker compose logs -f pyexchange` after a restart. Confirm the service stays active.
+For a restart loop or exit 2, look for "refusing to start" and check `ss -ltnp` for a
+port conflict. Verify the HTTPS origin and proxy settings. Keep `PYEXCHANGE_WEB_DEV` off
+on servers. It's restricted to loopback.
+
+To take webmail offline behind a proxy, remove its route. To stop the separate listener,
+unset `PYEXCHANGE_WEB_PORT` in the effective settings and restart. Direct TLS serves the
+web interface on its shared listener.
+
+### Web sign-in and forwarded mail
+
+Users can sign in with their primary address or an alias. Two-step setup uses an
+authenticator QR code and ten recovery codes shown once. `PYEXCHANGE_WEB_REQUIRE_TOTP`
+can require enrollment on first sign-in. Sessions expire after 12 hours idle or 30 days
+with **Keep me signed in**. Changing the password ends sessions. To sign people out,
+use `web-sessions-revoke <address>` or `web-sessions-revoke --all`.
+
+For scripts, send one line to `set-password <address> --password-stdin`. A password passed
+as an argument is visible in process listings. Request logs (`proto=WEB`) include method,
+route pattern, status, user, IP and duration. Treat logs as private even though message
+bodies, subjects and query strings are excluded.
+
+Under **Settings → App settings → Forwarded mail**, list Outlook.com or Gmail accounts that forward your
+mail here. This can keep mail in the Inbox when forwarding alone broke DMARC. Extend the
+provider list with `PYEXCHANGE_FORWARDER_PROVIDERS`. The log records `trusted forwarder`,
+mailbox ID and domains. See [the design decision](decisions.md).
 
 ### App passwords
 
-**Upgrading from 0.1.4 or earlier.** Check that users with two-step sign-in can reach webmail and have
-their authenticator or recovery codes before upgrading. The upgrade adds an empty `app_password` table.
-As soon as the new server starts, those users need app passwords on their devices, including the
-administrator created by the wizard. Accounts without two-step continue to use the mailbox password.
+**With two-step sign-in, each iPhone, Mac or SMTP app needs its own password.**
+Your regular password and code still sign you in to webmail. Accounts without two-step
+use their regular password on devices.
 
-1. Sign in to webmail with the account password and a code. Open **Settings → App passwords**.
-2. Name the device, enter the account password and a fresh code, and copy the password shown once.
-3. On the iPhone or Mac, update the password on the existing Exchange account. Keep the address,
-   server and calendars as they are. For a separate SMTP client, create another password and use
-   port 587 with STARTTLS or 465 with TLS. Repeat for each device.
+1. In webmail, open **Settings → Sign-in and security → App passwords**.
+   Give the device a recognizable name.
+2. Enter your account password and a fresh authenticator or recovery code. If you just
+   signed in, wait for the next code. Choose **Create app password** and copy it now.
+   You won't see it again.
+3. [Add the Exchange account](getting-started.md#2-get-your-sign-in-details) or update the password on the existing
+   account. Keep the address, server and calendars as they are. For a separate SMTP app,
+   create another password and choose 587 with STARTTLS or 465 with TLS.
 
-Each app password gives access to the same mailbox over ActiveSync, EWS, Autodiscover and SMTP.
-It cannot sign in to webmail. Treat it like a password even after copying it into the device.
-To retire a phone or replace a lost credential, revoke its entry on the same page. The next protocol
-request or SMTP submission checks the change. Other app passwords keep working. Each account can
-have up to 20.
+Each app password gives mailbox access through ActiveSync, EWS, Autodiscover and SMTP.
+It can't open webmail. Each user can have up to 20. To retire a phone or replace a lost
+password, revoke its entry on that page. The next protocol request or SMTP submission
+checks the change. Other devices keep their passwords.
 
-Changing or resetting the account password revokes **all** app passwords. Removing or resetting
-two-step also revokes them and allows the account password on devices until enrollment resumes.
-If the account password may have leaked, change it before resetting two-step. A rollback to an
-older server also restores the old sign-in behavior.
+**Changing or resetting the account password revokes every app password.** Removing or
+resetting two-step also revokes them and allows the regular password on devices until
+enrollment resumes. [Check recovery steps](#recovery) if a password may have leaked.
+
+**Upgrading from 0.1.4 or earlier?** Before upgrading, check that everyone with two-step
+can open webmail and has an authenticator or recovery codes. The new `app_password`
+table starts empty. Those users, including the wizard-created admin, need device passwords
+as soon as the new release starts. Rolling back restores the older sign-in behavior.
 
 ## 9. Mail front-door hardening
 
-Port 25 receives mail from other servers. Use 587 with STARTTLS or 465 with TLS for submission.
-If an older device can submit only on port 25, set `PYEXCHANGE_SMTP_MX_AUTH=1` with a TLS certificate
-and key and restart. This makes AUTH available to all clients of the inbound listener after STARTTLS.
+Port **25** receives mail from other servers. Use **587 with STARTTLS** or **465 with TLS**
+for submission. Only if a legacy client requires it, set `PYEXCHANGE_SMTP_MX_AUTH=1`
+with a certificate and key and restart. This enables AUTH after STARTTLS for **all**
+clients on the inbound listener.
 
-Layers in front of the mailboxes, on the inbound port 25 and, where it makes sense, the submission ports. None needs a
-schema change; each has a switch in the settings ([configuration.md](configuration.md)) and takes effect after a restart.
+### Understand a delayed or rejected message
 
-| Layer | What it does | Reply | Switch |
-|---|---|---|---|
-| Greylisting | Honours rspamd's "defer" for unauthenticated internet mail | `451 4.7.1 Try again later` after DATA | `PYEXCHANGE_GREYLIST=0` |
-| Rate limits | Per client address: connections, connection rate, messages, recipients | `421 4.7.0` instead of the greeting, `451 4.7.1`, `452 4.5.3` | `PYEXCHANGE_SMTP_LIMITS=0` |
-| HELO forgery | A stranger that opens with **our** name | `550 5.7.1` at MAIL FROM | `PYEXCHANGE_HELO_FORGERY_REJECT=0` |
-| Reverse DNS and HELO sanity | Scored by rspamd, never refused (RFC 5321 4.1.4) | none; it moves mail towards Junk | rspamd's settings |
-| DMARC reports | Aggregate reports parsed into a weekly digest | none | `systemctl disable --now pyx-dmarc-digest.timer` |
+A 4xx reply asks the sender to retry. A 5xx reply is permanent. Check the reply and the
+client address before adjusting [limits](configuration.md). Restart after changing settings.
 
-**Greylisting.** rspamd's greylist module is adaptive: it looks at a message only after every other filter has scored it at
-or above the `greylist` threshold (4; add-header is 6 and reject 15). For a sender it has not seen, it answers "soft reject"
-until the record is 300 seconds old. The retry of the same message, from the same or another network, then passes. Mail
-that scores below 4 (valid SPF and DKIM, a forward-confirmed reverse name, a proper HELO) is never delayed; what lands in
-the band is mostly bots, cheap virtual servers and misconfigured senders. A real mail server keeps the message and retries;
-a fire-and-forget bot does not. The server turns the request into `451 4.7.1` at the end of DATA, with nothing stored.
-**Never deferred:** authenticated submission, a client that is not a global address, the null sender (bounces and
-auto-replies about mail your users sent), and a message addressed to an SRS return address. `PYEXCHANGE_GREYLIST_MIN_WAIT`
-(default 300 s) is how long after the first deferral the same message is accepted whatever rspamd says. Greylisting does
-nothing without rspamd. The shipped rspamd configuration is in `deployment/rspamd/local.d/`.
+| Reply | What it means |
+|---|---|
+| `451 4.7.1` after DATA | rspamd asked for a retry or the sender reached a rate limit. |
+| `421 4.7.0` | Too many connections or unknown recipients. |
+| `452 4.5.3` | Too many recipients on one message. |
+| `421 4.3.2` or `451 4.3.2` | Server-wide connection, memory or authentication capacity reached. |
+| `452 4.3.1` | Free space dropped below the reserve. |
+| `550 5.7.1` at MAIL FROM | Check whether the sender claimed one of your own names. |
+| `552` | Message too large. |
 
-**Limits.** Per client address (IPv6 by /64): at most 10 open connections and 30 new ones a minute (the 11th and 31st get
-`421 4.7.0` instead of the greeting and are closed; a refused attempt counts toward the minute, so a client that hammers
-stays out); 100 messages per connection; 100 recipients per message (`452 4.5.3`); 200 messages an hour. A session that
-asks for 20 recipients that do not exist is cut (`421 4.7.0`). An *authenticated* session is limited by **account** for
-the per-message numbers instead (500 recipients, 500 messages an hour), so a compromised mailbox is capped and a household
-behind one address does not share a budget. Never limited: loopback; a client connecting to the server's own address from
-that address (the monitor does); the addresses in `PYEXCHANGE_SMTP_LIMIT_EXEMPT`. The counters live in memory in one
-process; a restart resets them. The startup log has one `SMTP rate limits on:` line, and each refusal kind is logged once a
-minute per client (`journalctl -u pyexchangeserver | grep 'SMTP limit'`).
+### Greylisting and sender identity
 
-Three ceilings hold for the whole process, whatever the client addresses (a few hosts, or one routed IPv6 /48, get round
-the per-address numbers): `PYEXCHANGE_SMTP_MAX_TOTAL_CONNECTIONS` (200; `421 4.3.2`), `PYEXCHANGE_SMTP_DATA_MEMORY_MIB` (128: the
-message data DATA stages hold in memory at once; the message that goes over is read out and answered `451 4.3.2`, and the
-sender retries) and `PYEXCHANGE_SMTP_DATA_TIMEOUT` (900 s for one message to arrive after DATA, then the connection is
-dropped). Loopback and exempt clients are outside them. Size them to the host: the budget should stay well below its memory.
+With rspamd enabled, a score of 4 enters the greylist range. The header threshold is 6
+and rejection threshold 15. An unfamiliar message in the greylist range is deferred at
+the end of DATA without storage. Retrying the same message after 300 seconds can succeed
+from another network. `PYEXCHANGE_GREYLIST_MIN_WAIT` bounds the wait for the same message.
 
-`PYEXCHANGE_SMTP_INBOUND_AUTH_CONCURRENCY` (3) is how many inbound messages may be in their SPF, DKIM and DMARC checks at
-once. Their DNS lookups hold one of the few workers that EAS, EWS and sign-ins share, for as long as the sender's own
-name servers take, so the others wait for a turn on the event loop and, after 30 seconds, are answered `451 4.3.2`.
-`PYEXCHANGE_SMTP_MIN_FREE_MIB` (512) is the free space the database's volume must keep for mail to be accepted: below it
-`MAIL FROM` and the end of DATA are answered `452 4.3.1` (the sender retries) and one line is logged, so a sender cannot
-fill the disk that every other write needs.
+Authenticated clients, non-global addresses, null senders and SRS return addresses skip
+greylisting. Without rspamd it's inactive. `PYEXCHANGE_GREYLIST=0` turns it off.
+See the [shipped rspamd settings](../deployment/rspamd/local.d/).
 
-Message size: 32 MiB on port 25, 48 MiB on 587 and 465 (a web send of the 35 MiB of attachments the web UI allows is a
-47.9 MiB message). An oversized message is read to its end and refused `552`; a `MAIL FROM` that declares a larger `SIZE`
-is refused at once. These are constants in `smtp/datastage.py`, not settings. ActiveSync and EWS take a request body of
-`PYEXCHANGE_HTTP_MAX_BODY_BYTES` (64 MiB). The session timeout is 300 seconds between commands and re-arms as a message's
-bytes arrive, so a phone on a slow uplink is not cut off mid-message.
+A public, unauthenticated client claiming the server's name, a local mail domain or its
+address literal can trigger `HELO forgery refused`. The check accounts for the server's
+own addresses, configured outbound source and forward-confirmed reverse names. It uses
+`PYEXCHANGE_HELO_NAME`, `PYEXCHANGE_INBOUND_AUTHSERV_ID`, `PYEXCHANGE_SRS_DOMAIN`,
+`PYEXCHANGE_DKIM_DOMAIN`, local user and alias domains and `PYEXCHANGE_HELO_OWN_NAMES`.
+`PYEXCHANGE_HELO_FORGERY_REJECT=0` disables this check.
 
-**Port 465 (implicit TLS)** is limited on the raw connection before the handshake, because nothing can be said before TLS:
-a connection over a limit is closed without a reply. Two fixed numbers bound the handshake itself: at most 100
-connections in their handshake at once, whatever their address, and 10 seconds to finish it (`smtp/limits.py`). For a
-stricter host-level cap, `deployment/firewall/pyx-smtps-connlimit.service` adds iptables rules refusing a 21st
-simultaneous connection to port 465 from one address (IPv4) or /64 (IPv6) with a TCP reset. It needs `iptables` and
-`ip6tables`; read the unit before installing it:
+Other HELO and reverse DNS issues contribute to the rspamd score under RFC 5321 section 4.1.4.
+The server sends `Hostname` only after forward confirmation.
 
-```
+| Signal | rspamd hfilter score |
+|---|---|
+| No dot, `localhost` or `*.local` | 3.0 |
+| IP literal | 3.0 or 4.5 |
+| Name resolves elsewhere | 1.0 or 0.3 |
+| Dynamic-looking reverse name | 0.5 to 3.0 |
+| Missing reverse name | 2.5 plus 2.0, enough for greylisting |
+
+### Connection and message limits
+
+| Scope | Default |
+|---|---|
+| Client IP or IPv6 /64 | 10 open connections and 30 new ones per minute. Refusals count too. |
+| Session | 100 messages. After 20 unknown recipients the server closes the connection. |
+| Incoming sender by address | 100 recipients per message and 200 messages per hour. |
+| Authenticated user by account | 500 recipients per message and 500 messages per hour. |
+| SMTP message | 32 MiB on 25 and 48 MiB on 587 or 465, including encoding. |
+| Webmail and Exchange | 35 MiB of attachments in webmail. `PYEXCHANGE_HTTP_MAX_BODY_BYTES` defaults to 64 MiB for EAS and EWS. |
+
+SMTP checks a declared `SIZE` up front or drains an oversized message before refusing it.
+The 300-second idle timer resets on incoming message bytes. SMTP size limits are constants
+in `smtp/datastage.py`.
+
+Counters live in memory and reset on restart. Look for `SMTP rate limits on` at startup
+and `SMTP limit` refusals, logged once per minute per type and client. Loopback, self
+connections and `PYEXCHANGE_SMTP_LIMIT_EXEMPT` bypass limits. Exempt addresses also skip
+HELO checks. Keep exemptions narrow. `PYEXCHANGE_SMTP_LIMITS=0` disables rate limiting.
+
+### Protect a small host
+
+Keep the DATA memory budget well below available memory and leave space for incoming mail
+and database writes. These defaults govern the whole server.
+
+| Setting | Default and effect |
+|---|---|
+| `PYEXCHANGE_SMTP_MAX_TOTAL_CONNECTIONS` | 200 concurrent connections. |
+| `PYEXCHANGE_SMTP_DATA_MEMORY_MIB` | 128 MiB shared by incoming messages. Excess DATA is drained and deferred. |
+| `PYEXCHANGE_SMTP_DATA_TIMEOUT` | 900 seconds for a message after DATA, then disconnect. |
+| `PYEXCHANGE_SMTP_INBOUND_AUTH_CONCURRENCY` | Three SPF, DKIM and DMARC checks at once, leaving workers for sign-ins and sync. Others wait up to 30 seconds. |
+| `PYEXCHANGE_SMTP_MIN_FREE_MIB` | 512 MiB free on the database volume. Check at MAIL FROM and after DATA. |
+
+Port 465 applies connection limits before TLS, so over-limit connections can close silently.
+The handshake allows up to 100 concurrent connections and ten seconds to finish. For a
+stricter host limit, review the [firewall unit](../deployment/firewall/pyx-smtps-connlimit.service).
+It requires `iptables` and `ip6tables` and resets the 21st connection from an IPv4 address
+or IPv6 /64. On systemd, install it from the checkout if you need it.
+
+```bash
 install -m 0644 deployment/firewall/pyx-smtps-connlimit.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now pyx-smtps-connlimit.service
 ```
 
-Stopping the unit removes the rules; disabling it keeps them off after a reboot.
+Stopping the unit removes the rules. Disable it to keep them off after reboot.
 
-**HELO that claims to be this server.** A client that is not this server (a global address that is not the one it
-connected to, not the outbound source, and whose forward-confirmed reverse name is not the name it claims) and that opens
-with our host name, a mail domain a local user's address or alias uses, or our own address literal, is refused `550 5.7.1`
-at MAIL FROM. Authenticated sessions are never judged by their EHLO, nor are the addresses in
-`PYEXCHANGE_SMTP_LIMIT_EXEMPT`. The own names are derived from `PYEXCHANGE_HELO_NAME`, `PYEXCHANGE_INBOUND_AUTHSERV_ID`,
-`PYEXCHANGE_SRS_DOMAIN`, `PYEXCHANGE_DKIM_DOMAIN`, the users' domains and `PYEXCHANGE_HELO_OWN_NAMES`. One INFO line per
-refusal (`HELO forgery refused`); nothing the client typed is echoed.
+### See who's sending as your domain
 
-**Reverse DNS and HELO: scored, never refused.** A server may check the HELO against the client's address but must not
-refuse a message on that basis, and plenty of honest servers have no reverse name or a silly HELO. rspamd's `hfilter`
-module scores them: a HELO with no dot, `localhost` or `*.local` scores 3.0; a bare IP literal 3.0 or 4.5; a name that
-resolves elsewhere 1.0 or 0.3; a reverse name that looks dynamic (`dsl`, `pppoe`, `nat` ...) 0.5 to 3.0; no reverse name at
-all 2.5 plus 2.0. A sender with no reverse name therefore scores 4.5 on that alone: into the greylist band and no further.
-The server passes `Hostname` to rspamd only when the reverse name forward-confirms.
-
-**DMARC aggregate reports.** The `_dmarc` record's `rua=` address asks the big receivers for a daily XML report of who sent
-mail claiming to be your domain. Create the mailbox (`pyexchange-admin add-user dmarc-reports@example.org --no-login`; it
-only receives), publish the record ([dns-and-deliverability.md](dns-and-deliverability.md)), and read the result with
-`pyexchange-admin dmarc-report [--days 7] [--json] [--no-dns]`. Failing sources are hosts that sent mail claiming to be
-the domain without passing SPF or DKIM alignment: a forgotten server, a forwarder, or a spoofer. Docker: run it with
-`docker compose exec`.
+[Collect aggregate DMARC reports](dns-and-deliverability.md#dmarc-reports) and run
+`pyexchange-admin dmarc-report --days 7`. Options include `--json` and `--no-dns`.
+A failing source might be a forgotten sending service, a forwarder or a spoofed sender.
+To stop weekly notifications on systemd, use `systemctl disable --now pyx-dmarc-digest.timer`.
 
 ## 10. The `pyexchange-admin` commands
 
-`pyexchange-admin --help` lists them; `pyexchange-admin <command> --help` gives the options. Every address argument
-accepts a primary address or an alias unless it says otherwise.
+[Use your installation's command prefix](#1-running-pyexchange-admin). Run
+`pyexchange-admin --help` or `pyexchange-admin <command> --help` for exact arguments.
+Most commands accept a primary address or alias.
 
-| Command | What it does |
+### Accounts and access
+
+| Command | Use it to |
 |---|---|
-| `init-db` | Create the database tables. |
-| `add-user` | Create a user and mailbox (`--mailbox-type Room`, `--no-login`, `--password-stdin`). |
-| `set-password` | Change a user's password (asked for twice, or `--password-stdin`). |
-| `list-users` | List users. |
-| `disable-user` / `enable-user` | Stop an account signing in (mail still arrives) / let it sign in again. |
-| `delete-user` | Delete a **disabled** account and its mailbox, devices, rules and queue (`--confirm` with the address again). |
-| `grant-admin` / `revoke-admin` | Give or take the web admin role (not from the last active admin). |
-| `admin-enrol-code` | Print a one-time code for an admin without two-step to set it up (valid one hour). |
-| `list-admins` | List the web admins. |
-| `setup-url` | First run: a new one-hour token for the setup wizard. |
-| `tls-order` | Direct TLS: order the certificate now, for a restore or a move (server stopped, DNS already here; `--mail-host`, `--webmail-host`, `--email`). |
-| `settings-revert` | Restore the settings the panel kept before its last apply. |
-| `admin-allow-clear` | Remove the admin panel's IP allow-list. |
-| `add-alias` / `remove-alias` / `list-aliases` | Give a user another address (it may be in another mail domain; `--no-dns` skips the MX check), remove one, list them. |
-| `dkim-keygen` | Make a DKIM key for a mail domain and print its DNS TXT record (`--selector`, `--dir`). |
-| `dmarc-report` | Summarise the DMARC reports in the report mailbox (read only). |
-| `remove-device` | Remove a user's device partnership(s) and their sync state (`--device-id` for one). |
-| `reset-sync` | Make every client of one mailbox start over (rolls its sync epoch); `--all` does every mailbox, the step after a database restore. |
-| `check-folders` | Report mailboxes whose default folders (Inbox, Calendar ...) are missing or moved. |
-| `check-blobs` | Audit the blob store, read only; exits 1 on a violation (`--deep` hashes every blob again, `--compare-legacy` compares rows held in both forms). |
-| `repair-blobs` | Recount the blob reference counts (a dry run unless `--apply`); deletes nothing. |
-| `store-blobs` | Move messages and files still in the old columns into the blob store, online (`--dry-run`, `--verify`, `--release-legacy`). |
-| `unshare-blobs` | The inverse, for a code rollback (section 6): write the old form back from the store. Service stopped. |
-| `reparse-mail` | Re-read the stored MIME of mail delivered before a parser fix (dry run unless `--apply`; `--folder`, `--since`, `--before`, `--limit`). |
-| `empty-mailbox` | Delete every item created before `--before` (section 12). |
-| `repair-all-day` | Rewrite all-day events stored in the old shape as dates and a zone (dry run unless `--apply`). |
-| `get-folder-permission` / `set-folder-permission` | Print or set a grantee's access-rights role on a mailbox folder. |
-| `add-delegate` / `remove-delegate` / `list-delegates` | Grant, revoke and list delegates on a mailbox. |
-| `web-sessions-revoke` | Sign one user (or `--all`) out of the web UI. |
-| `web-totp-reset` | Turn two-step off, revoke app passwords and sign the user out. Devices can use the account password until re-enrollment. |
+| `list-users` | Check account status and primary addresses. |
+| `add-user` | Create a mailbox. Options include `--mailbox-type Room`, `--no-login` and `--password-stdin`. |
+| `set-password` | Reset a password interactively or with `--password-stdin`. This revokes app passwords. |
+| `enable-user`, `disable-user` | Allow or block sign-in. Disabled accounts still receive mail. |
+| `delete-user` | Delete a disabled account, mailbox, devices, rules and queue. Repeat the address with `--confirm`. |
+| `add-alias`, `remove-alias`, `list-aliases` | Manage other addresses, including across domains. `--no-dns` skips the MX check. |
+| `grant-admin`, `revoke-admin`, `list-admins` | Manage admin roles while keeping at least one active admin. |
+| `admin-enrol-code` | Issue a one-hour code for an admin without two-step. |
+| `web-sessions-revoke` | End web sessions for a user or `--all`. |
+| `web-totp-reset` | Turn off two-step, end web sessions and revoke app passwords. [Read recovery steps first](#recovery). |
+| `remove-device` | Remove device partnerships and sync state. `--device-id` selects one device. Revoke lost devices' app passwords separately. |
+| `reset-sync` | Start sync over for one mailbox or `--all` after a restore. |
+| `get-folder-permission`, `set-folder-permission` | View or change a person's role on a folder. |
+| `add-delegate`, `remove-delegate`, `list-delegates` | Manage delegates on a mailbox. |
+
+### Setup and maintenance
+
+| Command | Use it to |
+|---|---|
+| `init-db` | Create database tables. |
+| `setup-url` | Replace a pending setup token. |
+| `tls-order` | Issue a direct TLS certificate with the server stopped and DNS pointing here. Options include `--mail-host`, `--webmail-host` and `--email`. |
+| `settings-revert` | Restore settings saved before the last Apply. |
+| `admin-allow-clear` | Clear the stored admin IP allow-list. |
+| `dkim-keygen` | Generate a signing key and print the public TXT record (`--selector`, `--dir`). |
+| `dmarc-report` | Read and summarize aggregate reports. |
+| `check-folders` | Find missing or moved default folders. |
+| `check-blobs`, `repair-blobs` | [Check stored content and recount references](#11-the-blob-store). |
+| `store-blobs`, `unshare-blobs` | Convert between old and new storage formats. [Check rollback instructions](#rolling-back-across-the-blob-store). |
+| `reparse-mail` | Re-read stored MIME after a parser fix. Narrow by `--folder`, `--since`, `--before` or `--limit`. Preview before `--apply`. |
+| `repair-all-day` | Preview or `--apply` repairs to older all-day events. |
+| `empty-mailbox` | [Preview a mailbox cleanup](#12-emptying-a-mailbox) before deleting data. |
 
 ## 11. The blob store
 
-Message bodies and attachment content are kept once each, by hash, in the `blob` and `blob_data` tables. The server
-reclaims a blob when its last reference goes: normally within seconds of a deletion (and at the next start if it was
-stopped). The reclaim runs in short transactions. Deleted bytes stay in the database file as free pages, and in the
-replica and the backups for 31 days.
+The database keeps each unique message body and attachment once, identified by its hash.
+When its last reference goes away, the server normally reclaims the space within seconds
+or at next startup. The file keeps free pages for reuse. Old content can remain in
+replicas and backups for the retention period.
 
-* `pyexchange-admin check-blobs [--deep]` is read only. It checks counts, references, sizes and lengths, and with `--deep`
-  the SHA-256 of every blob. It prints counts and ids, never a byte of mail. The drill runs it weekly on a restored copy.
-* `repair-blobs` recounts the reference counts from the rows that refer to them. A count too high leaks a blob; one too
-  low is the dangerous direction, and the foreign keys still refuse a delete. It is a dry run unless `--apply`, exits 1
-  while a recount is pending, and names what a recount does not mend (a blob without data, data without a blob, a wrong
-  length). It deletes nothing and writes no message byte.
-* `store-blobs` and `unshare-blobs` convert rows between the blob store's form and the older columns. A 0.1.0 database
-  writes the blob form from the start, so you need them only for a database that came from an older build, or to go back
-  (section 6). `store-blobs --release-legacy --i-have-a-fresh-backup FILE` is **destructive**: it empties the old columns of
-  rows whose new form joins to exactly them, and refuses to start unless FILE is a backup that holds every byte it is about
-  to destroy and is newer than the last conversion. Take the backup with SQLite's backup API (`python -m pyxops.dbbackup`),
-  never `cp`. All of these work online, in slices of at most 8 MiB or 200 rows, and the options `--pause MS` and
-  `--dry-run` slow or preview them.
-* The monitor's "Blob store garbage" alert: look at `journalctl -u pyexchangeserver | grep reclaim`, run `check-blobs`, and
-  if a count is wrong, `repair-blobs`.
+**If Health reports blob garbage**, look for `reclaim` in the logs and run these in order.
+
+1. `pyexchange-admin check-blobs` checks references, counts and lengths without changing
+   data. Exit 1 indicates a problem. `--deep` recomputes every SHA-256 hash and
+   `--compare-legacy` checks rows present in both formats. Output contains counts and IDs.
+2. If counts disagree, preview `pyexchange-admin repair-blobs`. Exit 1 means a recount
+   is pending. A high count wastes space. A low count risks premature deletion, though
+   foreign keys still protect referenced data.
+3. After a backup, `repair-blobs --apply` recounts references. It leaves message bytes
+   alone. For missing data or incorrect lengths, investigate the [backups](#4-backups)
+   before proceeding.
+
+### Convert older data
+
+Databases created by 0.1.0 or later already use blobs. To migrate earlier columns,
+`store-blobs` works online in batches of up to 8 MiB or 200 rows. Use `--dry-run`,
+`--pause MS` or `--verify` to review and control the work.
+
+**`store-blobs --release-legacy --i-have-a-fresh-backup FILE` clears old columns.**
+Take an [online SQLite backup](#make-a-local-copy-on-systemd) after the final conversion.
+The command checks that the backup contains every affected byte and the new form matches
+before clearing old values. For the reverse direction, [stop the service before using
+`unshare-blobs`](#rolling-back-across-the-blob-store).
 
 ## 12. Emptying a mailbox
 
-`pyexchange-admin empty-mailbox <address> --before <instant>` deletes everything a mailbox holds that was **created on the
-server before an instant**, for example a test mailbox that becomes a real one. Items created after the instant are never
-touched.
+Use this for a test mailbox you're ready to hand over. **The cutoff uses creation time on
+the server** and applies to mail, contacts, calendars, reminders, notes and other items
+across all folders. Back up first. Preview with your address and UTC cutoff.
 
-```
-pyexchange-admin empty-mailbox alex@example.org --before 2026-01-15T12:00:00Z            # dry run
-pyexchange-admin empty-mailbox alex@example.org --before 2026-01-15T12:00:00Z --apply    # delete
-pyexchange-admin check-folders                                                           # afterwards
+```bash
+pyexchange-admin empty-mailbox alex@example.org --before 2026-01-15T12:00:00Z
 ```
 
-Take a backup-API copy first. The dry run prints counts per folder and kind (mail, calendar, contacts, tasks, notes,
-journal, other), the user folders it would remove, and the counts of what it never touches. It never prints subjects or
-names.
+Review counts by folder and item type. The preview omits names and subjects.
 
-* **Removes:** every item created before `--before` in every folder (Deleted Items, Sent, Drafts, Junk, hidden ones too)
-  with its attachments, recipients and properties; the server records that name it; user folders created before the
-  cut-off that end up empty; the mailbox's still-queued outbound messages created before the cut-off. The cut-off is the
-  server's creation time of the item, not the date the sender claims.
-* **Keeps:** the user, password, aliases, default and system folders, devices, delegates, folder permissions, out-of-office
-  settings, inbox rules, and other mailboxes (a meeting shared with another local mailbox stays there).
-* **Sends nothing:** no cancellations, bounces or read receipts.
-* **Clients:** the last step rolls the sync epoch (as `reset-sync`), so every client starts over. It is safe with the
-  server running (short transactions of `--batch-size` items) and idempotent.
-* The bytes it deleted stay in the database file as free pages until the server's reclaim has run (within seconds while
-  it runs, or at the next start), and in the backups for 31 days.
+- The cleanup removes older items including those in Drafts, Sent, Junk, Deleted Items
+  and hidden folders. It removes their attachments, recipients, properties and related
+  records, older queued mail, and older user folders left empty.
+- It keeps newer items, the account, password, aliases, default and system folders,
+  devices, permissions, delegates, automatic replies, rules and other people's copies.
+- No cancellation, bounce or read receipt is sent. All devices start a fresh sync.
+
+Only after confirming the preview, repeat with `--apply` and check folders afterwards.
+
+```bash
+pyexchange-admin empty-mailbox alex@example.org --before 2026-01-15T12:00:00Z --apply
+pyexchange-admin check-folders
+```
+
+This works online in short transactions (`--batch-size`) and can be repeated safely with
+the same cutoff. [Storage reclamation and backup retention](#11-the-blob-store) still apply.
 
 ### 12.1 Scheduled messages (send later)
 
-A message a user scheduled (web "Send later", or an EWS client's deferred-send time) is an `outbound_message` row
-in the state `scheduled` (its time is `next_attempt_at`) plus the message itself as an item in the user's Outbox.
-The admin panel's **Mail queue** shows these rows under *Scheduled*, with the sender and the time only (never the
-message or its recipients), and cannot retry or remove them: **disable or delete the account** to stop them (a
-disabled or deleted account's scheduled mail is never sent; the send is checked again when it is due). Each user
-may hold 50 messages and 50 MiB of them at once. The relay releases due ones in its pass (every 15 seconds); a
-message that the account's hourly send limit holds back is tried again every five minutes. A released row ends
-`sent`; one refused at its time ends `failed` with the reason in *Last error*, and the message goes back to the
-user's Drafts. Design and threat list: [send-later.md](send-later.md).
+**Mail queue → Scheduled** shows sender and scheduled time. The sender manages the message
+in their Outbox. Admins can't retry or remove it from the queue. To stop a compromised
+account from sending, disable it. The relay checks account status again at send time.
+
+Each user can schedule up to 50 messages totaling 50 MiB. A scheduled message has an
+`outbound_message` row with state `scheduled` and time `next_attempt_at`. The relay checks
+every 15 seconds. An hourly limit delays another attempt by five minutes. A released
+message becomes `sent`. A refusal at send time becomes `failed` with a reason under
+**Last error**, and the message returns to Drafts. See [Send later](send-later.md).
 
 ## 13. Troubleshooting
 
-| Symptom | Look at |
-|---|---|
-| The server does not start | `systemctl status pyexchangeserver` and `journalctl -u pyexchangeserver -n 50` (Docker: `docker compose logs --tail 100 pyexchange`). A refusal names the setting. |
-| It restarts in a loop after a settings change | `pyexchange-admin settings-revert`, restart; or comment out the line you added. Section 8. |
-| Every client says the password is wrong | `pyexchange-admin list-users` (is the account `active`?), then `set-password`. Check the sign-in limiter: many wrong passwords from one address block it for 15 minutes first; the log has the line. Wait or restart the server. |
-| Phones stop syncing after a restore or a rollback | `reset-sync` for each affected mailbox, or `reset-sync --all` (section 5.3). |
-| A sudden 403 from a public client | A reverse proxy or blocklist in front of the server is refusing the address. Check the proxy's log. |
-| Mail is not arriving | Port 25 reachable from outside? `ss -ltnp \| grep :25`; the host firewall and the provider's. Then the MX record and `journalctl -u pyexchangeserver --since -1h \| grep -i smtp`. |
-| Mail is not leaving | The Mail queue page (state and last error); outbound port 25 blocked by the provider; the reverse DNS and SPF ([dns-and-deliverability.md](dns-and-deliverability.md)). |
-| A deploy left `last_deploy.json` at `in-progress` | Section 6. |
-| The web sign-in page answers 502 | The web listener is down while the protocols are up: the server log's web lines, the proxy's upstream address. |
-| A monitor alert you do not understand | Run it once without sending: `pyxops.monitor --dry-run`. The table in section 7 names every check. |
+Start with the last few log lines from your installation. Keep tokens, IPs, account
+addresses, message details and private keys out of shared screenshots or issue reports.
 
-For anything else, open an issue at <https://github.com/pyexchangeserver/pyexchangeserver/issues> with the relevant log
-lines. Remove addresses and secrets first.
+```bash
+# Docker
+docker compose ps
+docker compose logs --tail 100 pyexchange
+
+# systemd
+systemctl status pyexchangeserver
+journalctl -u pyexchangeserver -n 50 --no-pager
+```
+
+| Symptom | Check next |
+|---|---|
+| A device rejects the password but webmail works | Use an [app password](#app-passwords) if two-step is on. Check for recent password changes. |
+| Everyone is locked out | Check `list-users` and the sign-in limiter in the logs. Stop repeated attempts, allow the initial 15-minute block to expire and verify real client addresses reach the server. |
+| Sync stalled after a restore | Run `reset-sync` for the affected mailbox or `reset-sync --all` [after replacing a database](#53-replace-the-live-database). |
+| Mail stopped arriving | Check [public port 25 and MX](dns-and-deliverability.md#5-testing-mail), `ss -ltnp` and recent SMTP logs. |
+| Mail won't leave | Read **Mail queue → Last error**. Check outbound 25, relay settings, PTR and SPF. |
+| The server keeps restarting | Check the named setting or occupied port. [Revert changes](#settings-safe-apply) and inspect environment overrides. |
+| A public client gets 403 or webmail returns 502 | Check proxy logs, blocklists and [upstream routing](#route-a-reverse-proxy). |
+| An upgrade still says `in-progress` | [Check the deploy record](#6-upgrading-and-rolling-back) before running another command. |
+| An unfamiliar alert arrives | [Try a dry run and look up the alert](#7-monitoring-and-alerts). |
+
+Still stuck? [Open an issue](https://github.com/pyexchangeserver/pyexchangeserver/issues)
+with your version, installation method, the steps you tried and only the redacted log
+lines needed to explain what happened.

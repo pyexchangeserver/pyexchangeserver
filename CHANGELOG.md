@@ -1,16 +1,29 @@
 # Changelog
 
-All notable changes to this project are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[Semantic Versioning](https://semver.org/) (before 1.0, a minor version may change behaviour).
+If you're upgrading, read the notes for every release since the version you're running.
+Start with the **upgrade actions** and [make a backup](docs/operations.md#4-backups).
+The [upgrade guide](docs/operations.md#6-upgrading-and-rolling-back) covers Docker and systemd.
+
+We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning](https://semver.org/). Before 1.0, a minor release may change behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- Webmail has new navigation, phone layouts and shortcuts for writing mail, adding contacts
+  and creating events. It follows your light, dark and reduced-motion preferences.
+- Open **Settings** to change the time zone, clock and start of the week across web apps.
+  The same choices remain available in Calendar. **App settings** takes you to individual
+  apps. Admins can still manage the server separately under **Admin**.
+- The [first mailbox guide](docs/getting-started.md) walks through an iPhone and Mac setup
+  and a meeting invitation test. Updated guides cover installation, recovery and testing.
+
 ## [0.1.5]
 
-Security hardening of device sign-in, the mail listeners, automatic replies, capture files and Docker
-backups. Accounts with two-step sign-in need an app password on each device after the upgrade (first item
-below).
+**If you use two-step sign-in, update every device after upgrading.** Your usual password
+still works in webmail. Each phone, Mac and SMTP client needs its own app password.
+Administrators should also check the ports clients use to send mail.
 
 ### Security
 
@@ -26,7 +39,13 @@ below).
 
 ## [0.1.4]
 
-Follow-ups from a third review, of 0.1.3; every fix has a regression test that failed on 0.1.3.
+Changing how much mail or calendar history your phone keeps now clears older items
+more reliably. A retry after a lost connection picks up edits and deletions made on
+another device. Editing one meeting in a series also preserves its own reminder time.
+
+<details>
+<summary>Sync and reminder fixes, each reproduced on 0.1.3</summary>
+
 
 * EAS Sync, mail and Calendar: narrowing a FilterType back mid-paging no longer leaves an older item on
   the phone. An item edited while hidden is sent as an Add by the widening's first page and may be older than
@@ -46,9 +65,17 @@ Follow-ups from a third review, of 0.1.3; every fix has a regression test that f
   An Add the server would send for an item the phone created itself (a GetChanges=0 Add) is now sent as a
   Change, not as a second Add of the same ServerId. See `docs/decisions.md` (PD-21).
 
+</details>
+
 ## [0.1.3]
 
-Follow-ups from a second review of the 0.1.2 fixes; every fix has a regression test that failed on 0.1.2.
+Switching a sync filter back while the phone was still catching up could leave gaps
+in mail, events and tasks. This release fixes those gaps and keeps reminders for one
+meeting separate from the rest of a series.
+
+<details>
+<summary>Fixes reproduced on 0.1.2 and a known limit on the number of changes in one response</summary>
+
 
 * EAS Sync, mail, Calendar and Tasks: turning a FilterType back while its backfill or SoftDelete paging is
   still going no longer loses the items the first pager had already sent at its cursor (13 completed tasks
@@ -74,10 +101,18 @@ Follow-ups from a second review of the 0.1.2 fixes; every fix has a regression t
   that pair (a WindowSize or MaxChangesReturned of 1, or a Sync-level WindowSize with one change left) returns
   both. Unchanged behaviour; a cursor inside one change number is deferred.
 
+</details>
+
 ## [0.1.2]
 
-Fixes from a read-only audit of 0.1.1's synchronization paths; every one has a regression test that failed
-on 0.1.1.
+A failed sync now rolls back earlier changes from the same request. Recurring meetings
+keep their length when moved, completed tasks stay complete, and renaming a contact
+preserves a custom filing name. Phone sync also avoids repeated wake-ups for changes
+outside the selected date range.
+
+<details>
+<summary>Sync, calendar, task and contact fixes, each reproduced on 0.1.1</summary>
+
 
 * EAS Sync: a request that fails as a whole (a root-level Status, such as 4 for a bad FilterType in a later
   collection) no longer keeps what its earlier collections did. The collections run in one savepoint that the
@@ -120,7 +155,17 @@ on 0.1.1.
 * Folders: a folder moved out of the folders a phone sees (to the mailbox root) and back reappears on the
   phone with every folder under it; before, only the top one came back. See `docs/decisions.md` (PD-15).
 
+</details>
+
 ## [0.1.1]
+
+Webmail opens faster after a quiet period on a small host. You can tell the server
+which accounts forward your own mail here. The update also improves mail authentication
+during DNS outages, delivery to large recipient lists and time zones with unusual
+clock changes.
+
+<details>
+<summary>Measurements, settings, database migration and delivery behaviour</summary>
 
 * Webmail: the first open after a quiet period is no longer slow. On a small host the server's memory sits in swap
   after hours idle and the first `/mail` took 1.4 s to 5 s against 0.1 s warm (measured: about 1.4 s median on a
@@ -154,9 +199,17 @@ on 0.1.1.
   many recipients` after the first) reaches all of them in one attempt: the relay sends the message again on the
   same connection to the recipients that got the 452 (RFC 5321 section 4.5.3.1.10), while each round delivers
   to somebody. Before, they arrived one per queue retry, an hour or more later. See `docs/architecture.md`.
+
+</details>
+
 ## [0.1.0]
 
-The first public release.
+The first public release brought the five built-in Apple apps together under one Exchange
+account, with webmail, an admin panel and a setup wizard for Docker or systemd.
+
+<details>
+<summary>Protocols, deployment options and features available at launch</summary>
+
 
 * Exchange ActiveSync 16.1 for iOS: mail, calendar, contacts, tasks (Reminders) and notes, push (Ping),
   search, the global address list, meeting requests and responses.
@@ -177,3 +230,5 @@ The first public release.
   view lists, cancels and edits them), and an EWS client's deferred-send time (`PidTagDeferredSendTime`) is
   honoured, in the Outbox, through the same queue. A scheduled message is checked again when it is sent
   (account, sender address, domain, limits). See `docs/send-later.md`.
+
+</details>

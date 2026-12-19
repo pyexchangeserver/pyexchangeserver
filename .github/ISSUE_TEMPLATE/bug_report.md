@@ -1,17 +1,29 @@
 ---
 name: Bug report
-about: Something does not work as it should
+about: Tell us where an app or the server did something unexpected
 labels: bug
 ---
 
-**What happened, and what did you expect?**
+<!-- Security problem? Choose Security → Report a vulnerability to send a private report. -->
 
-**How to reproduce it** (the client and what you did in it, or the request):
+## What happened?
 
-**Versions**
-- pyexchangeserver: (release or commit)
-- Install: Docker / systemd
-- Client: (for example iOS 26 Mail, macOS Calendar)
+What did you expect to see instead? If you're syncing devices, tell us what each one showed.
 
-**Log lines** (`docker compose logs pyexchange` or `journalctl -u pyexchangeserver`). Remove addresses,
-names and message content before you paste them.
+## How can we reproduce it?
+
+1.
+2.
+3.
+
+## What are you running?
+
+- Server version or commit
+- Installation method (Docker, systemd or another setup)
+- App and OS versions, or browser and version for webmail
+
+## Anything else that helps?
+
+A few relevant log lines or a screenshot can help. Please use test data and remove
+names, addresses, device IDs, passwords, tokens and message contents. Don't attach raw
+device recordings or full setup logs.

@@ -1,183 +1,208 @@
-# Inbox-rules editor (webmail) and the sending-rule safeguards
+<a id="inbox-rules-editor-webmail-and-the-sending-rule-safeguards"></a>
 
-Status: design note, written before the code. It says what is built, which data it reads and
-writes, where the trust boundaries are, and the threats with their mitigations. The tests named in
-the threat list pin each mitigation.
+# Organize incoming mail with rules
 
-## What it is
+You can file receipts in a folder, pass enquiries to a colleague or acknowledge a
+request while your laptop is closed. The server runs your rules as mail arrives.
+Changing a rule affects new arrivals. It leaves the mail you already have in place.
 
-Settings > Mail > **Rules** in webmail lists, creates, edits, enables, disables, reorders and
-deletes the user's server-side inbox rules. They are the **same rows** (`InboxRule`) that Outlook
-and Apple Mail manage through EWS `GetInboxRules` / `UpdateInboxRules` and that
-`rules/engine.py` runs at delivery. Nothing about a rule is stored for the web only.
+<a id="what-it-is"></a>
 
-* **Conditions** (what the engine evaluates; nothing else is offered): the sender contains, the
-  subject contains, the body contains, sent to (To) contains, or **all messages**. Several
-  conditions are ANDed; several values in one condition are ORed. The engine has no exceptions
-  (a non-empty `t:Exceptions` makes a rule inert), so the editor has none.
-* **Actions:** move to a folder, copy to a folder, mark as read, delete (a move to
-  Deleted Items, which can be got back), stop processing more rules, **forward** (a new message
-  from you, the original inline), **forward as an attachment**, **redirect** (the original is
-  resent untouched: same From, same DKIM signature, our SRS envelope and ARC seal), and **reply
-  with a template** (a draft of yours, used as the reply text).
-* **Categories** are Outlook labels that neither webmail nor Apple Mail shows, so the form has no
-  "Categorize as" field. A rule made in Outlook (or by the engine) with categories stays editable: the
-  form says it also adds the category and offers a checkbox to remove it; a save otherwise keeps the
-  stored categories as they are (taken from the stored rule, never from the posted form).
-* Forward and redirect are two separate, explained choices; the form says in one sentence what each
-  does to the sender, the recipient and the headers.
-* Reorder is up/down buttons (keyboard friendly, no drag); the order is the `priority` column.
+## Where to start
+
+| If you want to… | Open… |
+| --- | --- |
+| Sort your mail or forward messages from this account | **Mail → Inbox rules** in the sidebar, or **Mail settings → Rules** (`/mail/settings/rules`) |
+| Tell the server which other accounts forward mail *into* this inbox | **Settings → App settings → Forwarded mail** (`/settings/forwarding`) |
+| See who sends mail automatically or limit forwarding for a domain you host | **Admin → Forwarding** (`/admin/forwarding`) |
+
+On a phone, **Show mailboxes** beside search opens the Mail sidebar.
+
+### File receipts from a supplier
+
+Suppose the supplier sends both receipts and order updates. You want to put receipts
+and invoices in your **Receipts** folder and keep delivery updates in the Inbox.
+
+1. Create **Receipts** in Mail if you don't already have that folder.
+2. Open **Inbox rules → New rule**. Name it “File supplier receipts” and leave
+   **Rule is on** checked.
+3. Choose **Messages that meet all the conditions below**. Put
+   `billing@example.org` in **From contains**. In **Subject contains**, put
+   `receipt` on one line and `invoice` on the next.
+4. Under **Move to folder**, choose **Receipts**. If you want other rules to
+   leave those messages alone, check **Stop processing more rules**.
+5. Choose **Save rule**. Check the next receipt and the next delivery update to
+   make sure each went where you intended.
+
+Every filled box must match. Within a box, **any one line** is enough. You can
+also match **Body contains** or **Sent to (To) contains**. These are text matches,
+so a sender match alone doesn't prove who sent a message. To apply a rule to every
+arrival, choose **All messages** and leave the condition boxes empty.
+
+Use **Copy to folder** to keep the original where it arrived. You can also mark
+messages as read. **Delete** moves a message to Deleted Items and stops further
+processing. Leave **Move to folder** empty if you choose it.
+
+### Check the order
+
+Rules run from top to bottom. Use **Up** and **Down** to move one, or **Turn off**
+to pause it without losing the settings. If a message goes to the wrong folder,
+look for an earlier rule that deletes the message or stops processing.
+
+Order also affects privacy. For example, a rule that stops payroll mail can keep it
+away from a broad forwarding rule below it. Moving the forwarding rule above that
+stop changes which mail can leave your account. Webmail asks you to confirm the
+change even though you didn't edit a destination.
+
+## Send a message automatically
+
+Start with a narrow condition and a test message. Open **Forward, redirect or reply
+automatically** in the rule editor, then choose the action that fits the recipient.
+
+| Action | What the recipient gets |
+| --- | --- |
+| **Forward to** | A new message from your primary address with the original inline. Replies normally come to you. |
+| **Forward as an attachment to** | A new message from you with the original message attached as a file. |
+| **Redirect to** | The original message with its original sender. Replies normally go to that sender. Some receiving servers refuse redirected mail. |
+| **Reply with a template** | A reply to the sender using the subject and body of a draft you choose. |
+
+Forwards and redirects take **one address per line**. Use a bare address such as
+`orders@example.org`. Leave out display names, angle brackets, quotes and commas.
+You can't forward to your own primary address or an alias of this account.
+
+For a reply, first save a draft in your mailbox. Webmail copies the subject and body
+when you save the rule. Editing or deleting the draft later leaves that copy alone.
+To change the reply, save a revised draft, then select it in the rule and save again.
+A matching sender can receive several replies. For an absence, consider Mail's
+auto-reply settings instead.
+
+### Why webmail asks for your password
+
+A rule can send private messages to someone else. When you create, enable or change
+an active rule that sends mail, enter your **account password** and, if enabled,
+your **two-step code**. Confirm each such change separately. Adding a destination
+or changing a forwarding method can require confirmation even on a disabled rule.
+
+With two-step enabled, Exchange Web Services (EWS) clients sign in with an
+[app password](operations.md#app-passwords). If a change there would activate or
+change automatic sending, that rule waits for you in webmail. A client can report
+success while showing the rule as disabled.
+
+1. Open **Inbox rules** and find **Waiting for your confirmation**.
+2. Check the conditions, destinations and order. If you recognize the change, enter
+   your password and code, then choose **Confirm and turn on**.
+3. If you didn't request it, leave it off or delete it. Check for other unfamiliar
+   rules, review signed-in browsers and app passwords, and change your account
+   password if someone else may have access.
+
+The server delivers a notice to your Inbox when an active sending rule is added,
+changed or enabled, or one needs confirmation. It includes the rule, destinations,
+time, client, source address and how to undo the change. Notices bypass inbox
+rules, automatic replies and outbound relay.
+
+<a id="safeguards-owner-decision-outside-forwarding-allowed-for-everyone-with-safeguards"></a>
+
+## Manage forwarding for a domain
+
+**Admin → Forwarding** lists sending rules, including disabled rules and those
+waiting for confirmation. You can see the account, action, destinations, state and
+date. The page doesn't display message bodies. If you use ntfy, the alert tells you
+what happened without naming the account. Open the admin page for details.
+
+Outside forwarding starts enabled. In **Forwarding to outside addresses**, choose
+**Block outside forwarding** for the sending mailbox's domain to keep forwards and redirects
+within the server. Choose **Allow outside forwarding** to restore outside forwarding.
+
+- A local destination must resolve to a user or alias on this server. A domain you
+  host with an unassigned address or catch-all is insufficient.
+- The server refuses new outside destinations and checks existing rules at delivery.
+  Allowed local recipients can still get their copies.
+- A template reply goes to the incoming sender. The domain switch applies to
+  explicitly addressed forwarding and redirection.
+- Redirection needs both `PYEXCHANGE_SRS_SECRET` and `PYEXCHANGE_SRS_DOMAIN`.
+  See [sender checks and forwarding](configuration.md#sender-checks-and-forwarding).
+
+### Why a message might stay here
+
+| Check | What happens |
+| --- | --- |
+| Junk and spam | A delivery to Junk, a previous rule moving the message to Junk, or an `X-Spam-Status: Yes` result prevents automatic sending. |
+| Back-and-forth mail | The engine guards against automatic messages, sending to yourself and reflecting mail back to its source. |
+| Addresses in a rule | Up to 5 distinct destinations across that rule's forwarding and redirect actions. |
+| Addresses in a mailbox | Up to 20 rule-and-address pairs, including disabled rules. The same address in two rules counts twice. |
+| Outside sends | Up to 100 outside recipients per mailbox in a rolling hour. A send that would exceed the cap skips its outside recipients. Local recipients remain eligible. The owner gets a notice at most once per hour. |
+| Editor limits | Up to 100 rules, a name up to 100 characters and up to 10 values of 200 characters each in a condition box. |
+
+A mailbox that already exceeds a destination cap can still remove or disable rules
+and reduce its lists. A legacy client can resubmit an unchanged rule. Adding new
+destinations while over the cap is refused.
+
+<a id="not-done"></a>
+
+## Rules created by other clients
+
+Webmail and clients using EWS share the same server rules. If a rule uses a
+condition or action the editor can't preserve, webmail lists it and directs you to
+the original program for editing. You can still move it, disable it or delete it.
+A sending rule that can't be edited here may also need the original client to enable it.
+
+The engine doesn't implement exceptions or conditions based on importance, size,
+date or categories. A rule with non-empty exceptions is inactive. Webmail preserves
+existing Outlook category actions unless you choose to remove them. It doesn't offer
+a category picker or permanent deletion.
+
+An EWS client can name its own reply-template item. That item's lifecycle belongs
+to the client. The private snapshot described above applies to drafts selected in
+webmail. For accounts without two-step, EWS authenticates with the account password.
+
+## Implementation and checks
 
 ### Shared write path
 
-`rules/editor.py` holds the one model: `RuleSpec` (conditions, actions, name, enabled). The webmail
-form builds a `RuleSpec`; the editor makes the stored row from it by calling the very functions the
-EWS write path uses (`rules/lowering.py`: `predicate_query`, `verbatim_xml`, `in_sequence_order`,
-over a `t:Conditions` element built from the spec; `ews/operations/updateinboxrules.py` imports them
-from there). The web must never import `ews`, so `rules/lowering.py`, `editor.py`, `changes.py` and
-`safeguards.py` import nothing from it (a test pins that, and `tests/web/test_import_rules.py` lists
-them as what the web may import); the one `ews` thing the editor needs, the reply-template id, is
-made by `rules.engine.template_ref`, which the editor imports lazily. So the AQS predicate, `conditions_xml` and
-`actions_json` are byte-identical to what an EWS client's equivalent request would store.
-`spec_of()` goes the other way: it reads `conditions_xml` / `actions_json` back into a spec and
-**only returns one if re-lowering it reproduces the stored predicate and actions exactly**. A rule
-made in Outlook with a condition or exception the editor cannot show (importance, size, categories,
-exceptions...) is listed, can be enabled/disabled/reordered/deleted, and is marked "edit in
-Outlook"; the editor never rewrites what it cannot represent.
+[The editor](../src/pyexchangeserver/rules/editor.py) builds a `RuleSpec` from
+the form. It uses the same [XML conversion](../src/pyexchangeserver/rules/lowering.py)
+as [EWS UpdateInboxRules](../src/pyexchangeserver/ews/operations/updateinboxrules.py).
+The stored AQS predicate, `conditions_xml` and `actions_json` match the equivalent EWS
+request. `spec_of()` offers editing only when it can reproduce the stored predicate
+and actions exactly. `priority` controls delivery order. `rules.engine.template_ref`
+makes the reply-template ID without coupling the web app to EWS.
 
-The validation that protects against abuse (`rules/safeguards.py`) is shared by both write paths:
-destination syntax, own-address refusal, per-rule and per-mailbox caps, the per-domain outside
-switch. EWS `UpdateInboxRules` calls it from `_parse_actions`, so an Outlook rule gets the same
-refusals (as `InvalidValue` / `UnsupportedRule` validation errors) and the webmail cannot be used
-as a way round them or vice versa.
+[The web write path](../src/pyexchangeserver/web/apps/mail/rules_model.py) checks new
+destination and action pairs. It then compares [sending rules](../src/pyexchangeserver/rules/changes.py)
+before and after the change in a savepoint. A changed action, condition, stop flag
+or loss of a preceding stop or delete rule can trigger re-authentication.
+`SignIn.guarded_check` applies the sign-in limiter. Without the required credentials,
+the change rolls back. EWS applies the same [destination checks](../src/pyexchangeserver/rules/safeguards.py)
+and returns `InvalidValue` or `UnsupportedRule` for refusals. A two-step rule
+resubmitted unchanged while awaiting confirmation stays off without another notice.
 
-## Safeguards (owner decision: outside forwarding allowed for everyone, with safeguards)
+Forward and template replies use the mailbox owner's primary address. Redirect
+preserves the original message and DKIM signature, rewrites the envelope sender
+with SRS and adds an ARC seal when outbound signing and the authentication service ID are configured.
+The server doesn't add its own DKIM signature to the
+original. Rule sends use the existing durable `composing` queue.
 
-1. **Re-authentication (webmail).** Any change that adds, changes or turns on a rule that
-   **sends** mail (forward, forward as attachment, redirect, reply) needs the account password, and
-   the two-step code when two-step is on, typed **in that request**. It goes through the sign-in
-   limiter (`SignIn.guarded_check`) like every other web credential check. No "recently
-   authenticated" flag is kept. What counts is decided by `rules_model._guarded`, which makes the
-   change, compares the sending rules before and after (`rules/changes.py`) and undoes it unless the
-   request is authenticated: a new or re-enabled sending rule; other actions; **other conditions or
-   stop flag of an enabled sending rule** (a widened rule sends more); a **rule above it that
-   stopped the rules and no longer does** (a stop rule, or one that deletes, turned off, deleted,
-   cut of its stop flag, or the sending rule moved above it); a **different reply template**.
-   Independently, **a new or changed destination needs the password on any rule, on or off** (an off
-   rule is one click from on). Not asked: renaming, turning a sending rule off, deleting it, moves
-   and edits that only narrow what reaches it, cutting a rule's destinations down. The list's
-   one-click enable is not offered for a sending rule and the endpoint refuses it; a rule that waits
-   for confirmation (see "Two-step and EWS" below) has its own password-and-code form. EWS clients
-   authenticate each request with an [app password](operations.md#app-passwords) for two-step accounts
-   or the account password otherwise.
-2. **Two-step and EWS.** EWS `UpdateInboxRules` has no second factor, so for an account with
-   two-step on a sending rule that is created, changed (destinations, conditions, stop flag, or a
-   rule above it stops shielding it) or enabled over EWS is stored **off and marked awaiting
-   confirmation** (`inbox_rule.awaiting_confirmation`). EWS still answers Success (Outlook must not
-   break) and `GetInboxRules` shows it disabled. It becomes active only when the owner confirms it
-   in webmail (Settings > Rules > Confirm, `POST .../{id}/confirm`) with password and code. A
-   rule sent again unchanged while it waits stays waiting and is not told again. Accounts without
-   two-step: unchanged (the EWS password is the only factor they have).
-3. **Notice mail.** Every change, from webmail or EWS, that adds, changes (actions, conditions,
-   what shields it) or enables a sending rule sends the account a notice in its own Inbox
-   (`adminops.notices`, delivered with `hooks=False`: no rules run on it, so a forwarding rule
-   cannot carry the notice out; no auto reply; never queued for relay): which rules and where they
-   send, when, from which address and client, and how to undo it. For a rule held for confirmation (see "Two-step and EWS" above) it says
-   the rule waits and where to confirm it. Under EWS impersonation it names the account that signed
-   in. Text from outside in it (rule name, User-Agent) is stripped of controls and of Unicode
-   format characters (category Cf: bidi overrides and isolates, zero-width), so it cannot make a
-   line read as another. The notice is also pushed to the admins' ntfy hook, with its own sentence
-   (the account and "awaiting confirmation" or "added or turned on"; the one push that names
-   someone, by owner decision).
-4. **Admin visibility and switch.** The admin gets *Forwarding* (under Domains): every rule that
-   forwards, redirects or replies, **on, off, or waiting for its owner's confirmation** (user,
-   kind, destinations, state, since when) and, per domain, "Allow forwarding to outside
-   addresses" (`mail_domain.allow_outside_forwarding`, default on). Off: a rule of a mailbox in
-   that domain whose forward/redirect names an address that is not a **user or alias of this
-   server** (`user_by_address`; a mailbox-less address at a hosted domain bounces or lands in a
-   catch-all, which is mail leaving) is refused when written (webmail and EWS) and skipped when
-   mail is delivered (rules written before the switch flipped). A reply goes to the sender of the
-   message, not to an address the rule names, and is not governed by the switch.
-5. **No spam out.** A message delivered to Junk, moved to Junk by an earlier rule, or stamped
-   `X-Spam-Status: Yes` by our filter is never forwarded, redirected or auto-replied. (Rules do not
-   run on Junk deliveries at all today; the guard also covers the rule that files into Junk first.)
-6. **Limits.** At most 5 destinations in one rule, 20 across a mailbox's rules (counted when
-   written), and at most 100 rule sends an hour per mailbox, counting **only outside recipients**
-   (addresses that are not a user or alias of this server: mail between the server's own users
-   sends nothing out), counted at send time from the queue's rows (`ix_outbound_mailbox_created`).
-   Over the cap the outside recipients are dropped and logged, and the owner gets one notice mail
-   per mailbox per hour. A mailbox whose rules are over the first two limits from before they
-   existed can still delete, turn off, rename and cut down rules, and Outlook may send a legacy rule
-   again unchanged; only a change that adds a destination is refused.
-7. **Destinations** are single, well-formed addresses (RFC 5322 atom local part or RFC 6531,
-   A-label domain, 254/64 length, nothing else: no display name, comma, quote, angle bracket, CR/LF
-   or other control), never at an IP address or a number (a last label of digits), never one of the
-   mailbox's own addresses (primary or alias).
-8. **Reply templates.** A reply uses a **private copy** of the draft chosen: when the rule is saved
-   in webmail, the draft's subject and body are copied into a hidden associated message of the Inbox
-   (class `IPM.Note.Rules.ReplyTemplate.Microsoft`, as Exchange keeps them) and the rule names the
-   copy, so editing or deleting the draft later changes nothing the rule sends. Choosing a template
-   is a change of what is sent (password + notice); the copy is deleted when replaced or when the
-   rule is deleted. A template an email program named over EWS is the program's item as before.
-9. **Folders** named in a form are looked up inside the user's own mailbox; an id of another
-   mailbox does not resolve and is refused.
-10. **CSRF / Origin** as every webmail POST (the global verifier); every text input is bounded.
+### Data model
 
-## Threat list
+Migration `e5a1c7d3b9f2` adds `mail_domain.allow_outside_forwarding` (default true),
+`inbox_rule.sending_since`, `inbox_rule.awaiting_confirmation` (default false) and
+`ix_outbound_mailbox_created` on `outbound_message (mailbox_id, created_at)`. The
+hourly count reads the recorded sends. Private template copies are associated Inbox
+items of class `IPM.Note.Rules.ReplyTemplate.Microsoft`. Replacing the template or
+deleting the rule removes the copy.
 
-Tests are under `tests/`: `W` = `web/mail/test_rules_web.py`, `E` = `rules/test_rules_editor.py`,
-`S` = `rules/test_rules_safeguards.py`, `F` = `web/admin/test_forwarding_panel.py`,
-`N` = `web/admin/test_notices.py`, `P` = `adminops/test_pushhook.py`,
-`M` = `store/test_migrations.py`, `I` = `web/test_import_rules.py`.
+<a id="threat-list"></a>
 
-| # | Threat | Mitigation | Test |
-|---|--------|-----------|------|
-| T1 | A stolen session cookie adds a forward-everything rule | password (+ code) in the same request; the one-click enable is refused for sending rules | W `test_sending_rule_needs_password`, `test_confirmation_is_per_request`, `test_enable_endpoint_refuses_sending_rule` |
-| T2 | A known password but no second factor does the same, in webmail or over EWS | webmail: the code is required when two-step is on (and its budget/lock applies); EWS: for a two-step account a created, changed or enabled sending rule is stored off and awaits confirmation in webmail with password + code | W `test_two_step_code_required`, `test_confirming_a_rule_from_an_email_program_needs_password_and_code`; E `test_ews_sending_rule_of_a_two_step_account_is_stored_off_until_confirmed`, `test_ews_change_and_enable_of_a_sending_rule_are_held_too`, `test_ews_rule_that_does_not_send_is_not_held_for_two_step` |
-| T3 | The owner never notices a hostile rule | notice mail on every add/change/enable of a sending rule, webmail and EWS; also an ntfy push (a fixed sentence, no address) | E `test_ews_forward_rule_sends_a_notice_with_source_and_undo`, `test_notice_not_repeated_for_unrelated_edit_but_sent_on_enable`; W `test_sending_rule_needs_password`; P `test_a_sending_rule_change_says_what_happened_and_names_nobody` |
-| T4 | A forwarding rule carries the notice (or any server mail) out | notices are delivered `hooks=False`; no rule runs on them | E `test_notice_is_not_forwarded`; N `test_a_notice_does_not_run_inbox_rules_or_hooks` |
-| T5 | Data leaves to outside domains where the admin forbids it | per-domain switch, refused at write (both paths), skipped at delivery; a hosted domain with no such user or alias does not count as local | E `test_ews_outside_forwarding_switch`; S `test_outside_switch_skips_at_delivery_a_rule_written_before`, `test_with_outside_forwarding_off_a_destination_must_be_a_user_or_alias`, `test_with_outside_forwarding_off_delivery_skips_an_address_nobody_answers_to`; F `test_switch_is_sensitive_and_audited` |
-| T6 | Spam is forwarded on, damaging our reputation | no send for Junk, X-Spam Yes, or an earlier-rule move to Junk | S `test_junk_is_never_sent_on`, `test_rule_that_files_into_junk_first_does_not_forward`, `test_reply_is_not_sent_for_spam` |
-| T7 | Loops and amplification (forward to a list that replies, two mailboxes forwarding to each other) | existing guards (auto-generated, self, reflect-back, `hooks=False` copies) plus the caps: 5 per rule, 20 per mailbox, 100 outside sends/hour | S `test_hourly_cap_skips_and_logs_once`, `test_destination_caps`; E `test_ews_destination_caps` |
-| T8 | Header injection or a multi-recipient string in a destination | single-address validator; CR/LF, comma, quote, angle brackets refused | S `test_destination_validation_and_idn`; W `test_header_injection_in_destination`; E `test_ews_refuses_bad_destinations` |
-| T9 | Forwarding to oneself / own alias (loop) | refused at write, dropped at delivery | S `test_own_address_and_alias_refused` |
-| T10 | A rule moves mail into someone else's folder | folder fid resolved only inside the user's mailbox | W `test_foreign_folder_refused`; E `test_foreign_folder_refused` |
-| T11 | Cross-site form post | global Origin + CSRF verifier | W `test_csrf_required` |
-| T12 | Oversize / hostile input (huge strings, many values, control chars, XML-illegal text) | per-field and per-count bounds, control characters stripped, condition strings bounded | W `test_inputs_bounded`; E `test_condition_values_cannot_widen_a_rule` |
-| T13 | Another user's rule edited by id | every lookup is `mailbox_id` + `rule_id`; unknown id is 404 | W `test_other_users_rule_404` |
-| T14 | The editor corrupts or widens a rule it cannot represent | `spec_of` refuses a rule it cannot reproduce exactly; edit is refused; no write | E `test_unrepresentable_rule_not_editable`; W `test_ews_made_rule_is_editable_and_unrepresentable_is_not` |
-| T15 | Race: two edits, or a flip of the switch between write and delivery | each write is one transaction; delivery re-checks the switch, caps and Junk when it sends | S `test_outside_switch_skips_at_delivery_a_rule_written_before` |
-| T16 | Restart/crash between a rule's decision and its send | unchanged: the recorded `composing` row (pendingsend) | existing pendingsend tests |
-| T17 | Reply template leaks another mailbox's draft, or a draft is rewritten after the rule was approved | the template id is resolved only in this mailbox and the editor lists only this mailbox's Drafts; the rule names a private copy taken at save time, and a new template is a password-and-notice change | W `test_reply_template_own_drafts`, `test_a_reply_template_is_a_copy_of_the_draft_as_it_was_when_the_rule_was_saved`; S `test_reply_template_from_own_drafts` |
-| T18 | Admin page leaks rule content | it lists user, kind, destinations, state, date only; never message text; admin gate | F `test_a_non_admin_gets_404`, `test_lists_sending_rules_on_or_off_and_escapes` |
-| T19 | Privacy: destinations in logs | log lines carry the mailbox id and counts only | review |
-| T20 | Identity at send time | unchanged: forward/reply are From the owner's primary address; redirect keeps the original From under SRS, ARC-sealed, never DKIM-signed by us | existing engine tests |
-| T21 | A cookie holder widens an enabled sending rule (conditions, stop flag), or shields it less (turns off, deletes or moves a stop rule above it, moves it up) | every webmail write is compared before/after and undone without password (+ code); a notice follows | W `test_widening_an_enabled_sending_rule_needs_the_password_and_tells_the_owner`, `test_reordering_or_removing_a_stop_rule_above_a_sending_rule_needs_the_password`, `test_moves_that_narrow_what_reaches_a_sending_rule_or_remove_it_are_free`; E `test_ews_turning_off_a_stop_rule_above_a_sending_rule_holds_the_sending_rule` |
-| T22 | A cookie holder stages a disabled rule forwarding outside | a new or changed destination needs password (+ code) on any rule; the admin panel lists off and waiting rules | W `test_a_destination_needs_the_password_even_on_a_rule_that_is_off`; F `test_lists_a_rule_that_waits_for_its_owner_and_one_that_is_off_with_their_state` |
-| T23 | A mailbox over the caps from before them is locked out of deleting/turning off rules, or an unchanged legacy rule re-sent by Outlook fails | the caps refuse only a change that adds a destination | E `test_an_over_cap_mailbox_can_still_delete_and_turn_off_over_ews`, `test_an_unchanged_over_cap_rule_sent_again_is_accepted_but_not_grown`; W `test_an_over_cap_mailbox_can_still_save_delete_and_turn_off_in_webmail` |
-| T24 | Outside senders use up the hourly cap and the owner does not know | only outside recipients count (mail to the server's own users does not); one notice per hour when the cap is hit | S `test_mail_to_the_servers_own_users_does_not_use_up_the_hourly_cap`, `test_the_owner_is_told_once_an_hour_that_the_cap_was_reached`; M `test_the_rules_revision_adds_its_columns_and_the_hourly_count_index_and_round_trips` |
-| T25 | Text from outside (rule name, User-Agent) forges a line of the notice | controls and format characters (Cf) stripped | N `test_bidi_and_other_format_characters_are_stripped_from_text_from_outside`, `test_text_from_outside_cannot_forge_a_header_or_carry_markup` |
-| T26 | EWS impersonation hides who changed the rules | the notice names the authenticated principal | E `test_under_impersonation_the_notice_names_the_account_that_signed_in` |
-| T27 | A destination at an IP address or a number | refused at write | S `test_a_destination_at_an_ip_address_or_a_number_is_refused` |
-| T28 | The web reaches `ews` through the rules editor | editor, lowering, changes and safeguards import no `ews`; the web's import test lists them | E `test_the_modules_the_web_uses_import_no_ews`, `test_the_lowering_namespaces_are_the_wire_ones`; I |
+### What the tests protect
 
-**Residual:** a reply template that an email program names over EWS is that program's item, not a
-copy; an EWS client of an account without two-step has only the password, as it always had; an EWS
-reorder that only moves a sending rule away from the stop rules above it is held (two-step) but not
-refused.
+The reference numbers correspond to the original rule-editor threat review.
 
-## Data model
-
-Columns: `mail_domain.allow_outside_forwarding` (boolean, default true), `inbox_rule.sending_since`
-(when a rule last gained or changed what it sends) and `inbox_rule.awaiting_confirmation` (boolean,
-default false: written over EWS for a two-step account, stored off); and the index
-`ix_outbound_mailbox_created` on `outbound_message (mailbox_id, created_at)` for the hourly count.
-All in the one migration `e5a1c7d3b9f2` with server defaults, so the previous release ignores
-them. No new table: the hourly count reads the `outbound_message` rows rules already record
-(`compose_spec`, `created_at`), and a reply template's copy is an ordinary hidden `item`.
-
-## Not done
-
-No exceptions (the engine does not evaluate them), no importance/size/date/category conditions
-(the engine does not evaluate them), no per-sender dedupe of reply-with-template (engine
-behaviour), no PermanentDelete (the engine does not offer it).
+| Concern | Checks and test files |
+| --- | --- |
+| Stolen session or missing second factor (T1, T2, T21, T22) | [Web tests](../tests/web/mail/test_rules_web.py) cover per-request proof, direct enable attempts, destinations on disabled rules and reordering. [Editor tests](../tests/rules/test_rules_editor.py) cover EWS confirmation and changes to preceding rules. |
+| Notices and attribution (T3, T4, T25, T26) | [Notice tests](../tests/web/admin/test_notices.py) cover bypassing delivery hooks and stripping control and Unicode format characters. EWS tests check the signed-in principal during impersonation. [Push tests](../tests/adminops/test_pushhook.py) cover fixed, anonymous alerts. |
+| Domain policy and visibility (T5, T15, T18, T19) | [Forwarding panel tests](../tests/web/admin/test_forwarding_panel.py) cover admin access, escaping, state and audit. Delivery rechecks domain policy. Limit logs use mailbox IDs and counts. |
+| Abuse, loops and limits (T6–T9, T23, T24, T27) | [Safeguard tests](../tests/rules/test_rules_safeguards.py) cover spam, own aliases, caps and legacy rules. Address checks enforce single addresses, international domain normalization and length limits, rejecting IP literals and numeric final labels. [Migration tests](../tests/store/test_migrations.py) cover the hourly index. |
+| Mailbox and request boundaries (T10–T14, T17) | The web and editor tests cover mailbox-scoped rule, folder and template IDs, CSRF, bounded input and refusing edits that would change an unsupported rule. |
+| Durable submission and sender identity (T16, T20) | The existing rule engine and pending-send tests cover sender selection and the recorded send path. |
+| Module boundaries (T28) | [Web import tests](../tests/web/test_import_rules.py) and the editor tests keep the shared modules independent of EWS. |

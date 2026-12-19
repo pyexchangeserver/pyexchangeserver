@@ -1,19 +1,8 @@
-"""Print the settings reference as Markdown: every environment setting and every panel setting.
+"""Build the server settings reference in docs/configuration.md.
 
-The names come from the code, so the reference cannot drift from it:
-
-* the environment settings are the names ``Config._from_env`` in ``src/pyexchangeserver/config.py``
-  reads (found by parsing that file); each one's default is read from a ``Config()`` instance. The
-  one-line explanation of each is in :data:`ENV_DOCS` below, taken from the comments of that file;
-  the script stops when a setting is read but not described, or described but no longer read;
-* the settings the admin panel can edit are ``EDITABLE`` in
-  ``src/pyexchangeserver/adminops/settings.py``, with the label and help the panel shows.
-
-``docs/configuration.md`` holds the output between its two ``<!-- settings -->`` markers, and
-``tests/repo/test_settings_reference.py`` checks that it is up to date.
-
-    uv run python scripts/settings_reference.py            # print the reference
-    uv run python scripts/settings_reference.py --write    # put it into docs/configuration.md
+Use ``uv run python scripts/settings_reference.py --write`` to refresh the tables.
+Without ``--write``, the script prints them. The repository tests compare the result
+with the checked-in reference and check that every name Config reads has a description.
 """
 
 from __future__ import annotations
@@ -42,8 +31,8 @@ FIELD = {
 
 #: Defaults that are not a plain field of Config().
 SPECIAL_DEFAULT = {
-    "WEB_HOST": "the value of `PYEXCHANGE_HTTP_HOST`",
-    "WEB_MAX_BODY": "the value of `PYEXCHANGE_HTTP_MAX_BODY_BYTES`",
+    "WEB_HOST": "Same as `PYEXCHANGE_HTTP_HOST`",
+    "WEB_MAX_BODY": "Same as `PYEXCHANGE_HTTP_MAX_BODY_BYTES`",
     # Config()'s own default stays off (a Config built in code checks nothing);
     # the environment's default is on.
     "INBOUND_AUTH": "on",
@@ -51,291 +40,294 @@ SPECIAL_DEFAULT = {
     "WEB_WARM_INTERVAL": "60",
 }
 
-#: What each setting does. Every name `Config._from_env` reads has an entry (a test pins that).
-ENV_DOCS: dict[str, str] = {
-    # storage and the HTTPS listener
-    "DATABASE_URL": "SQLAlchemy URL of the one SQLite database.",
-    "STATE_DIR": (
-        "Directory for what the server makes itself: the setup certificate, the ACME account "
-        "and the certificates it orders. Also holds the restart marker used to apply "
-        "settings."
-    ),
-    "MIGRATIONS_DIR": (
-        "Directory of the Alembic migrations the server applies when it starts. Unset: the "
-        "`migrations` directory next to the code."
-    ),
-    "HTTP_HOST": (
-        "Bind address of the listener for ActiveSync, EWS and Autodiscover. Comma-separated; "
-        "list one IPv4 and one IPv6 address (`0.0.0.0,::`) for both families, because a bare "
-        "`::` is IPv6 only. The first-run wizard and direct TLS default to `0.0.0.0`."
-    ),
-    "HTTP_PORT": (
-        "Port of that listener. It serves TLS when `PYEXCHANGE_TLS_CERT` and "
-        "`PYEXCHANGE_TLS_KEY` are set, plain HTTP otherwise."
-    ),
-    "HTTP_MAX_BODY_BYTES": (
-        "Largest request body of that listener, in bytes (64 MiB: room for a 32 MiB message "
-        "in base64 inside an EWS request)."
-    ),
-    "HTTP_MAX_CONNECTIONS": (
-        "Most open connections in all on the direct-mode listeners (443 and 80). Connections "
-        "past it are closed as they open."
-    ),
-    "HTTP_MAX_CONNECTIONS_PER_ADDRESS": (
-        "Most open connections per client address (IPv6 per /64) on the direct-mode listeners."
-    ),
-    "TLS_CERT": (
-        "Certificate chain (PEM) for SMTP STARTTLS, submission and the HTTPS listeners. "
-        "Submission on 587 and 465 starts only when a certificate is set."
-    ),
-    "TLS_KEY": "Private key (PEM) of that certificate.",
-    "TLS_RELOAD_INTERVAL": (
-        "Seconds between checks for a renewed certificate file; `0` turns the check off. A "
-        "renewed pair is loaded without a restart."
-    ),
-    # message limits
-    "MAX_HEADER_BYTES": (
-        "Largest header block of a message, in bytes, at every way in (SMTP, EWS, ActiveSync)."
-    ),
-    "MAX_HEADER_FIELD_BYTES": "Largest single header field, in bytes.",
-    "MAX_HEADER_FIELDS": "Most header fields in one header block.",
-    "MAX_MIME_PARTS": "Most MIME parts in one message.",
-    # SMTP
-    "SMTP_HOST": (
-        "Bind address(es) of the inbound SMTP listener (port 25 in production), comma- "
-        "separated like `PYEXCHANGE_HTTP_HOST`. Defaults to `0.0.0.0` with direct TLS or "
-        "trusted proxies."
-    ),
-    "SMTP_PORT": (
-        "Port of the inbound SMTP listener. The default is for development; production uses 25."
-    ),
-    "SMTP_MX_AUTH": (
-        "Offer SMTP AUTH after STARTTLS on the inbound listener for older devices that can "
-        "only submit on port 25. Requires a TLS certificate and key."
-    ),
-    "SMARTHOST": (
-        "`host:port` of a relay for outbound mail. Unset: the server delivers directly to "
-        'each recipient"s mail exchanger.'
-    ),
-    "SMARTHOST_USER": "SMTP AUTH user for the smarthost. Unset: no authentication.",
-    "SMARTHOST_PASSWORD": "SMTP AUTH password for the smarthost. Secret.",
-    "DKIM_DOMAIN": (
-        "Primary DKIM signing domain. Signing is on only when this, the selector and the key "
-        "path are all set."
-    ),
-    "DKIM_SELECTOR": "Selector of the primary DKIM key.",
-    "DKIM_KEY_PATH": "Path of the primary DKIM private key (PEM).",
-    "DKIM_KEYS": (
-        "More DKIM keys, one per mail domain: comma-separated `domain:selector:key-path`. A "
-        "message is signed with the key of its From domain, else with the primary key."
-    ),
-    "DKIM_DIR": "Directory where the keys made by the admin panel and the setup wizard are kept.",
-    "HELO_NAME": (
-        "Name the server gives in its SMTP greeting and in outbound EHLO. Set it to the mail "
-        "host name (`mail.example.org`); the reverse DNS of the sending address should match "
-        "it."
-    ),
-    "OUTBOUND_SOURCE_IP": (
-        "Local address to bind for outbound delivery. Pins the sending address (for reverse "
-        "DNS and SPF) and forces its family. Unset: the operating system chooses."
-    ),
-    "MSA_HOST": (
-        "Bind addresses of the submission listeners, comma-separated. Defaults to `0.0.0.0` "
-        "with direct TLS or trusted proxies."
-    ),
-    "MSA_SUBMISSION_PORT": (
-        "Port of authenticated submission with STARTTLS (587 in production). Needs a certificate."
-    ),
-    "MSA_SMTPS_PORT": (
-        "Port of authenticated submission with implicit TLS (465 in production). Needs a "
-        "certificate."
-    ),
-    # inbound authentication, forwarding
-    "INBOUND_AUTH": (
-        "Check SPF, DKIM, DMARC and ARC on inbound mail and stamp an Authentication-Results "
-        "header; a message that fails its sender domain's DMARC policy goes to Junk. Off: `0`, "
-        "`false` or `no` (only behind another filter that already did these checks)."
-    ),
-    "INBOUND_AUTHSERV_ID": (
-        "The authserv-id in that header. Unset: `PYEXCHANGE_HELO_NAME`, else the host name of "
-        "the machine."
-    ),
-    "ARC_TRUSTED_SEALERS": (
-        "Comma-separated domains whose ARC seals are believed: a valid chain from one of them "
-        "that saw a DMARC pass can override a DMARC failure back to the Inbox. Empty: ARC is "
-        "verified and recorded but never overrides."
-    ),
-    "FORWARDER_PROVIDERS": (
-        "Comma-separated `domain=authserv-id` pairs added to the built-in providers (Outlook.com "
-        "and Gmail) of the trusted-forwarders setting in webmail, for example a Google Workspace "
-        "domain: `example.com=mx.google.com`. A user can list an address of these domains as an "
-        "account they forward from. Empty: only the built-in providers."
-    ),
-    "SRS_SECRET": (
-        "Secret for Sender Rewriting, used when a rule forwards mail. Unset: SRS is off. Secret."
-    ),
-    "SRS_DOMAIN": "Domain under which rewritten return addresses are made.",
-    # rspamd
-    "RSPAMD_URL": (
-        'Base URL of rspamd"s scanning worker (`http://127.0.0.1:11333`). Empty: no spam '
-        "filtering, and no request is ever made."
-    ),
-    "RSPAMD_TIMEOUT": "Seconds to wait for rspamd on each request.",
-    "RSPAMD_PASSWORD": (
-        'rspamd controller password, used to teach rspamd from the user"s Junk moves. Secret.'
-    ),
-    "RSPAMD_CONTROLLER_URL": (
-        'Base URL of rspamd"s controller. Unset: the host of `PYEXCHANGE_RSPAMD_URL` on port 11334.'
-    ),
-    # front-door hardening
-    "GREYLIST": (
-        "Answer `451 4.7.1` at the end of DATA when rspamd asks for a deferral. Does nothing "
-        "without rspamd."
-    ),
-    "GREYLIST_MIN_WAIT": (
-        "Seconds after the first deferral from which the same message is accepted whatever "
-        "rspamd says."
-    ),
-    "SMTP_LIMITS": "Turn the SMTP connection and message limits on or off.",
-    "SMTP_MAX_CONNECTIONS": "Most open connections per client address (IPv6 per /64).",
-    "SMTP_CONNECTIONS_PER_MINUTE": "Most new connections per client address in a minute.",
-    "SMTP_MESSAGES_PER_CONNECTION": "Most messages in one SMTP session.",
-    "SMTP_RECIPIENTS_PER_MESSAGE": "Most recipients in one message from an unauthenticated client.",
-    "SMTP_MESSAGES_PER_HOUR": "Most messages per client address in an hour.",
-    "SMTP_AUTH_MESSAGES_PER_HOUR": (
-        "Most messages per signed-in account in an hour (an authenticated session is limited "
-        "by account, not by address)."
-    ),
-    "SMTP_AUTH_RECIPIENTS_PER_MESSAGE": "Most recipients in one message from a signed-in account.",
-    "SMTP_MAX_TOTAL_CONNECTIONS": (
-        "Most open SMTP connections in all, whatever the client addresses (`421 4.3.2` above it)."
-    ),
-    "SMTP_DATA_MEMORY_MIB": (
-        "MiB of message data that SMTP connections may hold in memory at once while a message "
-        "is still arriving (`451 4.3.2` for the message that goes over). Keep it well below "
-        "the server's memory."
-    ),
-    "SMTP_DATA_TIMEOUT": (
-        "Seconds one message may take to arrive after DATA; the connection is dropped after it."
-    ),
-    "SMTP_INBOUND_AUTH_CONCURRENCY": (
-        "Most inbound messages at once in their SPF, DKIM and DMARC checks (whose DNS lookups "
-        "can take seconds each); the others wait, then get `451 4.3.2`. Keeps a sender with "
-        "dead name servers from using up the workers that sign-ins and syncs share."
-    ),
-    "SMTP_MIN_FREE_MIB": (
-        "MiB that must stay free on the database's volume for mail to be accepted; below it "
-        "`MAIL FROM` and the end of DATA are answered `452 4.3.1` and the sender retries. "
-        "Keep it above a few of the largest messages."
-    ),
-    "SMTP_LIMIT_EXEMPT": (
-        "Comma-separated addresses and CIDR ranges that no SMTP limit and no HELO check "
-        'applies to. Loopback and the server"s own addresses are always exempt.'
-    ),
-    "HELO_FORGERY_REJECT": (
-        "Refuse (`550 5.7.1`, at MAIL FROM) an unauthenticated client that greets with this "
-        'server"s own name, one of its mail domains or its address.'
-    ),
-    "HELO_OWN_NAMES": (
-        'Comma-separated host names, domains or addresses to treat as this server"s own for '
-        "that check, besides those derived from the other settings."
-    ),
-    "DMARC_REPORT_ADDRESS": (
-        "Mailbox that receives the DMARC aggregate reports (the `rua=` address). Unset: the "
-        "one local user named `dmarc-reports@...`."
-    ),
-    # logging, sign-in limits, admin
-    "LOG_LEVEL": (
-        'Level of the server"s own log: DEBUG, INFO, WARNING, ERROR or CRITICAL. An invalid '
-        "value falls back to INFO."
-    ),
-    "AUTH_LIMIT": (
-        "Limit failed sign-ins to SMTP, ActiveSync, EWS, Autodiscover and webmail. Required "
-        "for non-loopback HTTP listeners. A trusted proxy provides the client IP. Direct TLS "
-        "and standalone network listeners use the socket peer."
-    ),
-    "AUTH_LIMIT_THRESHOLD": (
-        "Distinct wrong credentials from one address, within the window, that block the address."
-    ),
-    "AUTH_LIMIT_WINDOW": "The window, in seconds.",
-    "AUTH_LIMIT_BLOCKS": (
-        "Block lengths in seconds, comma-separated: the first block uses the first, each "
-        "further offence the next, the last is the cap."
-    ),
-    "ADMIN_ALLOW_IPS": (
-        "Comma-separated addresses and CIDR ranges that may reach `/admin`; empty means "
-        "everyone. Others get a plain 404."
-    ),
-    "TRUSTED_PROXIES": (
-        "Comma-separated addresses and CIDR ranges of reverse proxies whose `X-Real-IP` and "
-        "`X-Forwarded-For` headers are believed. Empty: no header is believed. The web UI "
-        "refuses to start with a port set and this empty, unless direct TLS is on (then the "
-        'client address is the socket"s).'
-    ),
-    "CAPTURE_MAILBOXES": (
-        "Comma-separated addresses whose ActiveSync, EWS and Autodiscover traffic is recorded "
-        "(redacted) to the capture directory. Empty: capture is off. For test accounts only."
-    ),
-    "CAPTURE_DIR": "Directory for that recording.",
-    # web UI and direct TLS
-    "WEB_PORT": (
-        'Port of the web UI"s own listener. Empty: the web UI is off, unless direct TLS is on.'
-    ),
-    "WEB_HOST": "Bind address(es) of the web UI listener.",
-    "WEB_ORIGIN": (
-        "The public origin of the web UI, `https://webmail.example.org`. Required when the "
-        "web UI is on; used for origin checks and cookies, never taken from the Host header."
-    ),
-    "WEB_MAX_BODY": (
-        "Largest upload to the web UI, in bytes. A message carries at most 35 MiB of "
-        "attachments in all, so a value below that lowers the limit."
-    ),
-    "WEB_REQUIRE_TOTP": (
-        "Send a user without two-step sign-in to set it up before anything else opens. An "
-        "unreadable value counts as on."
-    ),
-    "WEB_MAX_STREAMS": "Most open live-update streams across all users.",
-    "WEB_WARM_INTERVAL": (
-        "Seconds between the web UI's keep-warm reads: for each user with a live web session "
-        "(a few at most per round) the server reads and renders the Inbox page as the page "
-        "itself does and throws the result away, so that the first open after a quiet period "
-        "does not wait for code and database pages to come back from swap. It writes nothing. "
-        "`0` turns it off."
-    ),
-    "WEB_DEV": (
-        "Development only: an `http://` loopback origin, no `Secure` cookie. Refused unless "
-        "the web host is a loopback address. Never set it on a server."
-    ),
-    "DIRECT_TLS": (
-        "Direct TLS mode (set by the setup wizard): this server owns the HTTPS port and the "
-        "HTTP port, with no proxy in front."
-    ),
-    "DIRECT_WEB_HOST": (
-        "In direct mode, the Host name served as the web UI (`webmail.example.org`). Required "
-        "with direct TLS."
-    ),
-    "DIRECT_HTTPS_PORT": "In direct mode, the HTTPS port (443).",
-    "DIRECT_HTTP_PORT": (
-        "In direct mode, the plain HTTP port: it answers the ACME challenge and redirects the "
-        "rest to HTTPS (80)."
-    ),
-    "SETUP_PORT": (
-        "Port of the first-run wizard. The wizard runs only while this is set, setup is not "
-        "finished and the database has no user."
-    ),
-    "DEPLOYMENT": (
-        "`docker` (set by the image): the admin panels name `docker compose` commands, and "
-        "applying settings restarts the server by itself. Any other value is ignored."
-    ),
-    "SELF_RESTART": (
-        "Restart by itself to apply settings (as in Docker) under systemd with "
-        "`Restart=always` and no helper."
-    ),
+# Keep related settings together so the tables and their index have the same reading order.
+ENV_DOCS: dict[str, dict[str, str]] = {
+    "Storage": {
+        "DATABASE_URL": "SQLAlchemy connection URL for the SQLite database.",
+        "STATE_DIR": (
+            "Directory for the setup certificate, ACME account, issued certificates and restart "
+            "marker. Keep it private and persistent."
+        ),
+        "MIGRATIONS_DIR": (
+            "Directory of Alembic migrations applied at startup. Defaults to the `migrations` "
+            "directory beside the code."
+        ),
+    },
+    "Exchange and TLS": {
+        "HTTP_HOST": (
+            "Bind addresses for ActiveSync, EWS and Autodiscover. Separate addresses with "
+            "commas. Use `0.0.0.0,::` for both IP families. A bare `::` only covers IPv6. Setup "
+            "and direct TLS default to `0.0.0.0`."
+        ),
+        "HTTP_PORT": (
+            "Exchange port outside direct TLS mode. Serves HTTPS with a certificate and key, "
+            "otherwise plain HTTP."
+        ),
+        "HTTP_MAX_BODY_BYTES": (
+            "Maximum request size in bytes. The default leaves room for a 32 MiB message encoded "
+            "as base64 in EWS."
+        ),
+        "HTTP_MAX_CONNECTIONS": (
+            "Maximum open connections across the direct HTTP and HTTPS listeners. Excess "
+            "connections close immediately."
+        ),
+        "HTTP_MAX_CONNECTIONS_PER_ADDRESS": (
+            "Simultaneous connections per client on those listeners. IPv6 clients share a limit "
+            "per /64."
+        ),
+        "TLS_CERT": (
+            "Path to the PEM certificate chain for HTTPS, SMTP STARTTLS and submission. Both "
+            "submission listeners need a certificate and key."
+        ),
+        "TLS_KEY": "Path to the matching private key in PEM format.",
+        "TLS_RELOAD_INTERVAL": (
+            "Seconds between checks for a renewed certificate and key. The server loads the new "
+            "pair without restarting. Use `0` to disable checks."
+        ),
+        "TRUSTED_PROXIES": (
+            "Comma-separated proxy IPs or CIDR ranges allowed to supply `X-Real-IP` and "
+            "`X-Forwarded-For`. Leave empty to ignore forwarded headers. Required for webmail "
+            "behind a proxy."
+        ),
+    },
+    "Message structure": {
+        "MAX_HEADER_BYTES": (
+            "Maximum combined header size in bytes for messages from SMTP, EWS and ActiveSync."
+        ),
+        "MAX_HEADER_FIELD_BYTES": "Maximum bytes in a single header field.",
+        "MAX_HEADER_FIELDS": "Maximum header fields in one block.",
+        "MAX_MIME_PARTS": "Maximum MIME parts per message.",
+    },
+    "SMTP listeners": {
+        "SMTP_HOST": (
+            "Comma-separated addresses for incoming mail. Defaults to `0.0.0.0` with direct TLS "
+            "or trusted proxies."
+        ),
+        "SMTP_PORT": "Port for mail from other servers. Use 25 in production.",
+        "SMTP_MX_AUTH": (
+            "Allow authenticated submission on the incoming mail port after STARTTLS. Only "
+            "needed for older devices. Requires a TLS certificate and key."
+        ),
+        "MSA_HOST": (
+            "Comma-separated addresses for authenticated submission. Defaults to `0.0.0.0` with "
+            "direct TLS or trusted proxies."
+        ),
+        "MSA_SUBMISSION_PORT": "Submission port with STARTTLS. Use 587 in production.",
+        "MSA_SMTPS_PORT": "Submission port with implicit TLS. Use 465 in production.",
+    },
+    "Sending and DKIM": {
+        "SMARTHOST": (
+            "Send outgoing mail through a relay at `host:port`. Leave empty to deliver directly "
+            "to each recipient's mail exchanger."
+        ),
+        "SMARTHOST_USER": "SMTP username for the relay. Leave empty for unauthenticated delivery.",
+        "SMARTHOST_PASSWORD": "Private SMTP password for the relay.",
+        "HELO_NAME": (
+            "Name in SMTP greetings and outgoing EHLO. Match the sending IP's reverse DNS, for "
+            "example `mail.example.org`."
+        ),
+        "OUTBOUND_SOURCE_IP": (
+            "Local IP to use for outbound delivery. This fixes the address and IP family for SPF "
+            "and reverse DNS. Otherwise the operating system chooses."
+        ),
+        "DKIM_DOMAIN": (
+            "Primary signing domain. Set this, the selector and the key path together to enable "
+            "DKIM signing."
+        ),
+        "DKIM_SELECTOR": "Selector for the primary DKIM key.",
+        "DKIM_KEY_PATH": "Path to the primary DKIM private key in PEM format.",
+        "DKIM_KEYS": (
+            "Additional keys as comma-separated `domain:selector:key-path` entries. The server "
+            "signs with the From domain's key when available, otherwise the primary key."
+        ),
+        "DKIM_DIR": "Directory where setup and the admin panel save DKIM keys.",
+    },
+    "Sender checks and forwarding": {
+        "INBOUND_AUTH": (
+            "Check SPF, DKIM, DMARC and ARC, add `Authentication-Results` and move mail that "
+            "fails the sender's DMARC policy to Junk. Disable only if an upstream filter already "
+            "checks mail."
+        ),
+        "INBOUND_AUTHSERV_ID": (
+            "Identifier for the service that adds the header. Defaults to `PYEXCHANGE_HELO_NAME` "
+            "or the machine's host name."
+        ),
+        "ARC_TRUSTED_SEALERS": (
+            "Comma-separated domains whose valid ARC chains can restore Inbox delivery after a "
+            "DMARC failure if they saw a pass. Without this list, the server checks and records "
+            "ARC only."
+        ),
+        "FORWARDER_PROVIDERS": (
+            "Add comma-separated `domain=authserv-id` pairs to the Outlook.com and Gmail "
+            "providers available in trusted forwarders. For Google Workspace, for example, use "
+            "`example.com=mx.google.com`."
+        ),
+        "SRS_SECRET": (
+            "Private key for rewriting return addresses on mail forwarded by rules. Leave empty "
+            "to disable Sender Rewriting Scheme (SRS)."
+        ),
+        "SRS_DOMAIN": "Domain for rewritten return addresses.",
+        "HELO_FORGERY_REJECT": (
+            "Reject unauthenticated clients claiming this server's name, address or mail domain "
+            "in their greeting. The reply at MAIL FROM is `550 5.7.1`."
+        ),
+        "HELO_OWN_NAMES": (
+            "Extra host names, domains or addresses to protect from forged greetings, separated "
+            "by commas."
+        ),
+        "DMARC_REPORT_ADDRESS": (
+            "Mailbox receiving aggregate DMARC reports (the `rua=` address). If empty, the "
+            "server looks for a single local `dmarc-reports` user."
+        ),
+    },
+    "Spam and greylisting": {
+        "RSPAMD_URL": (
+            "Base URL of the Rspamd scanner, for example `http://127.0.0.1:11333`. Leave empty "
+            "to disable scanning."
+        ),
+        "RSPAMD_TIMEOUT": "Seconds to wait for each Rspamd request.",
+        "RSPAMD_PASSWORD": (
+            "Private controller password for training Rspamd when someone moves mail into or out "
+            "of Junk."
+        ),
+        "RSPAMD_CONTROLLER_URL": (
+            "Base URL of the controller. Defaults to the scanner's host on port 11334."
+        ),
+        "GREYLIST": (
+            "Ask the sender to retry with `451 4.7.1` after DATA when Rspamd requests a delay. "
+            "Requires Rspamd."
+        ),
+        "GREYLIST_MIN_WAIT": (
+            "Seconds after the first deferral before the same message can bypass further "
+            "greylisting."
+        ),
+    },
+    "SMTP limits": {
+        "SMTP_LIMITS": "Enable per-client and account SMTP limits.",
+        "SMTP_MAX_CONNECTIONS": (
+            "Maximum open connections per client IP. IPv6 clients share a limit per /64."
+        ),
+        "SMTP_CONNECTIONS_PER_MINUTE": "New connections per client IP per minute.",
+        "SMTP_MESSAGES_PER_CONNECTION": "Messages per SMTP session.",
+        "SMTP_RECIPIENTS_PER_MESSAGE": "Recipients per message for an unauthenticated client.",
+        "SMTP_MESSAGES_PER_HOUR": "Messages per hour from one unauthenticated client IP.",
+        "SMTP_AUTH_MESSAGES_PER_HOUR": (
+            "Messages per hour for a signed-in account, across client addresses."
+        ),
+        "SMTP_AUTH_RECIPIENTS_PER_MESSAGE": "Recipients per message for a signed-in account.",
+        "SMTP_MAX_TOTAL_CONNECTIONS": (
+            "Maximum open SMTP connections across all clients. Additional connections receive "
+            "`421 4.3.2`."
+        ),
+        "SMTP_DATA_MEMORY_MIB": (
+            "Total MiB available to buffer incoming SMTP DATA. Leave room for the rest of the "
+            "server. Messages over budget get `451 4.3.2`."
+        ),
+        "SMTP_DATA_TIMEOUT": (
+            "Seconds allowed for a message to arrive after DATA before the connection closes."
+        ),
+        "SMTP_INBOUND_AUTH_CONCURRENCY": (
+            "Concurrent SPF, DKIM and DMARC checks. Other messages wait, then get `451 4.3.2`. "
+            "This leaves workers available for sign-in and sync during slow DNS lookups."
+        ),
+        "SMTP_MIN_FREE_MIB": (
+            "Minimum free MiB on the database volume. Below this, MAIL FROM and the end of DATA "
+            "get `452 4.3.1` for retry. Reserve room for several large messages."
+        ),
+        "SMTP_LIMIT_EXEMPT": (
+            "Comma-separated IPs and CIDR ranges exempt from per-client limits and HELO checks. "
+            "Loopback and the server's own addresses are already exempt."
+        ),
+    },
+    "Sign-in and logging": {
+        "LOG_LEVEL": (
+            "Log detail. Choose DEBUG, INFO, WARNING, ERROR or CRITICAL. Invalid values fall "
+            "back to INFO."
+        ),
+        "AUTH_LIMIT": (
+            "Limit failed sign-ins across SMTP, ActiveSync, EWS, Autodiscover and webmail. "
+            "Required for HTTP listeners beyond loopback."
+        ),
+        "AUTH_LIMIT_THRESHOLD": (
+            "Distinct bad credentials from a single IP within the time window that trigger a block."
+        ),
+        "AUTH_LIMIT_WINDOW": "Seconds over which failed sign-ins count.",
+        "AUTH_LIMIT_BLOCKS": (
+            "Block durations in seconds, separated by commas. Repeat offences advance through "
+            "the list up to the final duration."
+        ),
+        "ADMIN_ALLOW_IPS": (
+            "Comma-separated IPs or CIDR ranges that may reach `/admin`. Other addresses get "
+            "HTTP 404. Empty allows any IP to reach the sign-in check."
+        ),
+    },
+    "Webmail": {
+        "WEB_PORT": (
+            "Separate webmail port. Leave empty to disable this listener. Direct TLS serves "
+            "webmail on the shared HTTPS port."
+        ),
+        "WEB_HOST": "Bind addresses for the separate webmail listener.",
+        "WEB_ORIGIN": (
+            "Required public origin for cookies and origin checks, for example "
+            "`https://webmail.example.org`. The server never infers it from the Host header."
+        ),
+        "WEB_MAX_BODY": (
+            "Maximum web upload in bytes. Lowering it can further restrict the 35 MiB total "
+            "attachment limit per message."
+        ),
+        "WEB_REQUIRE_TOTP": (
+            "Require two-step sign-in before opening webmail. An unrecognised value turns this on."
+        ),
+        "WEB_MAX_STREAMS": "Maximum simultaneous live update streams across all users.",
+        "WEB_WARM_INTERVAL": (
+            "Seconds between read-only Inbox renders for a few active sessions. This can speed "
+            "up the first visit after the server has been idle. Use `0` to disable."
+        ),
+        "WEB_DEV": (
+            "Local development only. Allows an HTTP loopback origin and omits the Secure cookie "
+            "flag. Requires a loopback web host. Leave off on a live server."
+        ),
+    },
+    "Direct TLS and setup": {
+        "DIRECT_TLS": (
+            "Serve HTTP and HTTPS directly. The setup wizard enables this mode for installations "
+            "without a reverse proxy."
+        ),
+        "DIRECT_WEB_HOST": (
+            "Webmail host name in direct TLS mode, for example `webmail.example.org`. Required "
+            "in this mode."
+        ),
+        "DIRECT_HTTPS_PORT": "Shared HTTPS port for Exchange and webmail in direct mode.",
+        "DIRECT_HTTP_PORT": "HTTP port for ACME challenges and redirects to HTTPS in direct mode.",
+        "SETUP_PORT": (
+            "First-run wizard port. The wizard starts only when this is set, setup is incomplete "
+            "and the database has no user."
+        ),
+        "DEPLOYMENT": (
+            "The image sets `docker` to show Compose commands in the admin panel and let the "
+            "server restart itself. Other values have no effect."
+        ),
+        "SELF_RESTART": (
+            "Let the server restart itself to apply settings under systemd with `Restart=always` "
+            "and no helper."
+        ),
+    },
+    "Test recordings": {
+        "CAPTURE_MAILBOXES": (
+            "Record ActiveSync, EWS and Autodiscover requests and replies for these "
+            "comma-separated test addresses. Leave empty on a live server. Recordings can "
+            "contain private data."
+        ),
+        "CAPTURE_DIR": (
+            "Private directory for test recordings. Set a path outside the repository before "
+            "enabling capture."
+        ),
+    },
 }
 
 
 def env_names() -> list[str]:
-    """The setting names `Config._from_env` reads, in the order the code reads them."""
+    """Return the sorted environment names read by `Config._from_env`."""
     tree = ast.parse(CONFIG_PY.read_text(encoding="utf-8"))
     found: list[str] = []
     for node in ast.walk(tree):
@@ -377,13 +369,14 @@ def _cell(text: str) -> str:
 def problems() -> list[str]:
     """Why the reference cannot be made: a setting read but not described, or the reverse."""
     names = set(env_names())
+    documented = {key for group in ENV_DOCS.values() for key in group}
     out = [
         f"{n} is read by config.py but not described in ENV_DOCS"
-        for n in sorted(names - set(ENV_DOCS))
+        for n in sorted(names - documented)
     ]
     out += [
         f"{n} is described in ENV_DOCS but config.py does not read it"
-        for n in sorted(set(ENV_DOCS) - names)
+        for n in sorted(documented - names)
     ]
     return out
 
@@ -394,31 +387,43 @@ def reference() -> str:
     bad = problems()
     if bad:
         raise SystemExit("settings_reference.py: " + "; ".join(bad))
-    lines = [
-        "### Environment settings",
+    lines = ["### Environment settings", ""]
+    for title in ENV_DOCS:
+        anchor = title.lower().replace(" ", "-")
+        lines.append(f"- [{title}](#{anchor})")
+    lines += [
         "",
-        "Every name starts with `PYEXCHANGE_`. A switch is on for `1`, `true`, `yes` or `on`",
-        "and off for `0`, `false`, `no` or `off`. The last column says whether the admin panel",
-        "can also set it.",
+        "Enable with `1`, `true`, `yes` or `on`. Disable with `0`, `false`, `no` or `off`.",
+        "Defaults apply to a bare server. The installers and setup wizard add their own values.",
         "",
-        "| Setting | Default | What it does | Panel |",
-        "|---|---|---|---|",
+        "The **Admin panel** column shows how you can change each setting when the environment",
+        "leaves it unset. **Apply** restarts the service. **Live** takes effect immediately.",
+        "**Anti-spam** follows the Rspamd controls. A dash means you need the environment file.",
     ]
-    for name in env_names():
-        if name in settings.EDITABLE:
-            panel = "hot" if name in settings.HOT_KEYS else "yes"
-        elif name in settings.MANAGED:
-            panel = "managed"
-        else:
-            panel = "no"
-        lines.append(
-            f"| `PYEXCHANGE_{name}` | {_cell(_default(name))} | {_cell(ENV_DOCS[name])} | {panel} |"
-        )
+    for title, group in ENV_DOCS.items():
+        lines += [
+            "",
+            f"#### {title}",
+            "",
+            "| Setting | Default | What it controls | Admin panel |",
+            "|---|---|---|---|",
+        ]
+        for name, help_text in group.items():
+            if name in settings.EDITABLE:
+                panel = "Live" if name in settings.HOT_KEYS else "Apply"
+            elif name in settings.MANAGED:
+                panel = "Anti-spam"
+            else:
+                panel = "—"
+            lines.append(
+                f"| `PYEXCHANGE_{name}` | {_cell(_default(name))} | {_cell(help_text)} | {panel} |"
+            )
     lines += [
         "",
         "### Settings the admin panel can edit",
         "",
-        "The key is the environment name without `PYEXCHANGE_`. A secret is write-only once saved.",
+        "Look up the label you see on screen. The corresponding environment name is the key",
+        "with `PYEXCHANGE_` in front. You can replace saved secrets without seeing the old value.",
         "",
         "| Key | Label | Help | Kind | Secret | Takes effect |",
         "|---|---|---|---|---|---|",
@@ -431,8 +436,9 @@ def reference() -> str:
         )
     lines += [
         "",
-        "These two are written by the Anti-spam panel when it starts or stops the bundled",
-        "rspamd, and cannot be typed in:",
+        "### Settings managed by Anti-spam",
+        "",
+        "The Anti-spam page sets these values when you start or stop the bundled Rspamd service.",
         "",
         "| Key | Label | Help | Secret |",
         "|---|---|---|---|",

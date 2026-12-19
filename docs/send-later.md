@@ -1,118 +1,158 @@
-# Send later (timed sending)
+<a id="send-later-timed-sending"></a>
 
-A message can be given a time to go out. It is held by the server, survives restarts, goes out within about
-a minute of its time, and then lands in Sent Items like any send. The web mail compose panel has "Send
-later"; Outlook and other EWS clients that set the deferred-send time of a message are honoured through the
-same mechanism. This page is the design and the threat list; the tests named in it live under
-`tests/sending/` and `tests/web/mail/`.
+# Send mail later
 
-## Behaviour
+Finish a proposal on Friday night and have it go out on Monday morning. Once the server
+accepts the schedule, you can close the browser and turn off your laptop. The server keeps
+the message in your Outbox until it’s time to send it.
 
-* **Web.** The compose panel's "Send later" button asks for a date and time in the user's time zone (the one
-  the web settings use) and schedules the draft. The time must be no more than two minutes in the past (a
-  clock that is a little behind is forgiven; the message then goes out at the next pass) and no more than 365
-  days ahead. **Scheduled** (in the sidebar, `/mail/scheduled`) lists the user's scheduled messages with
-  their time, and each can be **cancelled** (it goes back to Drafts) or **edited** (cancelled, then opened in
-  compose, where it can be scheduled again or sent now).
-* **EWS.** A message whose `PidTagDeferredSendTime` (0x3FEF, `PtypTime`) is in the future, submitted by
-  CreateItem or UpdateItem with a sending MessageDisposition, or by SendItem, is not sent: it is held, in
-  the Outbox, as Exchange does ([MS-OXOMSG] 2.2.1.51; the message sits in the Outbox until its time).
-  When the time comes it is sent like any send and the Outbox item is consumed. See
-  `docs/protocol-coverage.md` for what is not modelled. EAS SendMail has no deferred-send field, so
-  nothing is done for it.
-* **One mechanism.** A held message is an `outbound_message` row in the new state `scheduled` plus the
-  message itself, kept as a mail item in the user's **Outbox** folder. `next_attempt_at` is the due time
-  (UTC); `compose_spec` says what the row is (`{"scheduled": {...}}`); the relay's pass (every 15 s, and at
-  once when woken) first releases the due ones. The relay's own query is `state = 'queued'`, so it never sees
-  a held row, and the previous release (a rollback) ignores the state as it ignores `composing`. No schema
-  change: no migration. After a rollback to a release without this feature the held messages stay held (they
-  sit in the Outbox and their rows are never queried) until a release that has it runs again; none is lost
-  and none is sent early.
+<a id="behaviour"></a>
 
-## Data model
+## Schedule a message
 
-| Where | What |
-|---|---|
-| `outbound_message.state = 'scheduled'` | held; `next_attempt_at` = due time, UTC; `attempts` counts releases claimed; `envelope_from` = the From address at schedule time (display only); `envelope_to` = `[]`; `mailbox_id` = the owner |
-| `outbound_message.compose_spec` | `{"scheduled": {"item_id": <item.id>, "due": <ISO UTC>, "by": <user id>, "bytes": <size>}}`, plus `"copy": false` when no Sent copy is to be filed and `"fid"` when the copy goes to a folder other than Sent (EWS `SaveItemToFolder`) |
-| the item | an `IPM.Note` in the Outbox folder of the same mailbox, property `tag:0x3fef` (PtypTime) = the due time, and the property `pyx:hold-token` (a random token, also in the row's spec as `tok`; the spec's `dg` is a digest of what was held) |
-| states after | `sent` (released: the row stays, as every settled row does), `failed` (refused at send time; `last_error` says why, the message is back in Drafts) |
+1. In **Mail**, write your message. Check **From**, recipients and attachments.
+2. Choose **Send later** beside **Send** in the lower toolbar. On a phone, look for
+   the calendar with a small clock.
+3. Choose a date and time. Read the time zone shown in the dialog before you select
+   **Schedule**. To change that zone, open **Settings → Date and time** in webmail.
+4. Open **Mailboxes → Scheduled** in the Mail sidebar to check the recipients and time.
+   On a phone, tap **Show mailboxes** beside search first.
 
-A cancelled row is deleted (nothing went out, and there is no retry record to keep); the item goes back to
-Drafts without the property.
+The server normally starts sending within about a minute of the chosen time. The receiving
+mail system decides when the message arrives. If the server is offline, it will pick up
+overdue messages when it resumes processing outgoing mail.
 
-## Release (the send)
+### Change, cancel or send now
 
-Due rows are found by `state = 'scheduled' AND next_attempt_at <= now`. A release is:
+Open **Scheduled** (`/mail/scheduled`) in the account that scheduled the message.
 
-1. **Claim**, one `UPDATE` with the state and the due test in its `WHERE`: `attempts + 1`, `next_attempt_at`
-   moved to the end of a lease (10 minutes). Whoever gets a row count of 1 owns the release. A process that
-   dies with a claim is taken over when the lease runs out (the same device as `pendingsend`).
-2. **Re-check, as for a send made now**, in a read: the user and the mailbox exist, the account is active
-   (`user.is_active`), the item is still in the Outbox, is the held message (its token) and has the content
-   that was held (its digest), the From of the message is still one
-   the user owns (the send-identity gate; here it *refuses* where the web's immediate send rewrites, because
-   a scheduled message must never go out as somebody else or as another identity than the one the user chose),
-   there is at least one recipient, no more than the account's recipients-per-message limit, the sender's
-   domain is still one this server hosts, the header limits, and the per-account hourly send limit,
-   **counted now** from the rows the account has sent in the last hour (so scheduling cannot be used to
-   exceed it: a row over the limit stays held and is tried again in five minutes, for at most a day).
-   A refusal other than the limit ends the row `failed`, moves the message to Drafts and says why in
-   `last_error`; nothing is sent.
-3. **Prepare** the wire message outside any write transaction (`outgoing.prepare_send`, the large-message
-   slot, as every send): the `Date` is made the time of sending, not of scheduling. A message the web composed is finished as the web's Send finishes it (the plain-text part before the HTML one; the web app teaches the release how, so the release imports nothing of `web`).
-4. **Commit**, one write transaction: the row must still be `scheduled` with **this claim's** `attempts`
-   (otherwise it was cancelled or taken over: nothing is done), the item must still have the
-   `change_number` it was prepared at and the caller's identity must be unchanged (otherwise the claim is
-   given back and the next pass starts again), then `commit_submission`, the Sent copy, the deletion of
-   the Outbox item and the row's move to `sent`: **all in one transaction**. A crash before it leaves a
-   claimed row that is taken over later; a crash after it leaves a finished send. The message cannot be sent
-   twice and cannot be lost.
+| You want to | What to do |
+| --- | --- |
+| Change the text, recipients or time | Choose **Edit**. This cancels the original schedule and opens the draft. Choose **Send later** again to give it a new time. |
+| Keep the message for another day | Choose **Cancel sending**. You'll find the message in **Drafts**. |
+| Send it now | Choose **Edit**, review the draft and choose **Send**. |
+| Clear a failure from the list | Read the reason first, then choose **Dismiss**. Dismissing an old failure leaves any newer schedule alone. |
 
-Cancel and edit are write transactions that need `state = 'scheduled'`: they run strictly before or
-strictly after the release's commit (SQLite's one writer). If the commit came first the user is told it has
-gone ("too late, it was sent"); if the cancel came first the release's commit finds no row and does nothing.
+**Editing cancels the original send immediately.** If you close the editor without
+scheduling again, the message stays in Drafts. If the send has already gone through,
+webmail tells you it’s too late to cancel. Check Sent Items before sending another copy.
 
-## Trust boundaries and the threat list
+### Times and limits
 
-| # | Threat | Mitigation | Test |
-|---|---|---|---|
-| T1 | A scheduled message goes out for an account that was disabled or deleted since | Release re-reads `is_active`; a disabled account ends the row `failed` (message stays in its Outbox, not sent). Deleting an account deletes its outbound rows and items (admin delete). | `test_send_later.py::test_disabled_account_*`, `test_deleted_account_*` |
-| T2 | From / alias no longer the user's at send time (alias removed, grant revoked) | The refusing identity gate at release; row `failed`, message to Drafts | `test_identity_*` |
-| T3 | Domain no longer hosted | Release checks the From's domain against the hosted domains | `test_domain_*` |
-| T4 | Rate limits bypassed by scheduling (a thousand messages all due at one minute) | Per-user cap on scheduled messages (50) and bytes (50 MiB) at schedule time; per-account hourly count at **release** time | `test_cap_*`, `test_hourly_limit_at_release` |
-| T5 | Recipient limits | recipients per message checked at schedule and at release | `test_recipient_limit_*` |
-| T6 | Another user (or a delegate) sees, edits or cancels a scheduled message | Every web query is by the session's mailbox id; the row's `mailbox_id` is checked; a scheduled item sits in the *owner's* Outbox, and the web lists only own rows. A delegate holds no web session on the owner's mailbox. EWS: deferral by a delegate (the caller is not the mailbox owner) is refused (`ErrorSendAsDenied`), so a delegate cannot schedule in somebody else's name; reading the Outbox through EWS follows the folder permissions the owner granted, as for any folder | `test_other_user_*`, `test_a_delegate_*` (core, web, EWS) |
-| T19 | A grantee of a folder permission on the owner's Outbox (Author/Editor, no send-as) rewrites a held message, which then goes out From the owner | (a) the row records a digest of what was held and a token; the release refuses a message that differs (row `failed`, message to Drafts, `last_error` says it was changed); the owner's own change over EWS (UpdateItem SaveOnly) and a new hold take the new digest through `reconcile_edit` / `hold`; (b) a cross-mailbox write (UpdateItem, DeleteItem, any non-read resolve) of an item that has a scheduled row does not resolve (the same answer as an item that is not there). EAS sees only the owner's own mailbox; its change to a held item is a change the release refuses | `test_h1_*` (core, EWS) |
-| T20 | A held message deleted or moved out of the Outbox stays held (counts against the caps, goes out at its time anyway) | `delete_item` and `move_item` (the one place every path meets, `drop_scheduled_hold` in `store/service.py`) end the hold when the item is deleted or leaves the Outbox; the lists and the caps count only holds whose item is in the Outbox | `test_m2_*` |
-| T21 | A dismissed old failure unschedules a later schedule of the same message | `cancel` moves the item only when no scheduled row names it any more | `test_m1_*` |
-| T22 | An item id that SQLite reused is taken for the held message | the release checks the token the hold set on the item (a different item has none: the row is dropped, the item is left alone) | `test_l1_*` |
-| T23 | A time that does not fit a `datetime` (year 9999 in a zone behind UTC, year 1 ahead of it) raises | `parse_deferred`, `check_due` and the web's `parse_when` answer "not a time" / a refusal | `test_l2_*` |
-| T24 | A saved-copy folder of another mailbox is resolved in the sender's own at release | refused at hold time | `test_l3_*` |
-| T25 | The deferred-send time is changed or cleared by a save of a held item | `reconcile_edit` moves the row's time or ends the hold (message to Drafts); the time is a `SystemTime` on every path (an update naming another type for the tag is refused) | `test_l4_*` |
-| T26 | `last_error` shows an exception's text (bound parameters) in the admin queue | the row says a generic text; the detail is logged | `test_l5_*` |
-| T18 | Cross-site request forging a schedule/cancel | The routes are POST and sit behind the web's CSRF and Origin checks like all web POSTs | `test_schedule_needs_the_csrf_token_and_origin` (web) |
-| T7 | Time zone confusion, a naive local time taken as UTC | The browser sends the wall-clock text; the server converts it with the user's zone (DST gaps and folds resolved by `zoneinfo`) to UTC and stores UTC only; ambiguous/nonexistent local times are resolved the way the Auto-Reply form does | `test_time_*` |
-| T8 | Scheduled far in the past or far ahead | window: now - 2 min to now + 365 days, in the route and in the core | `test_window_*` |
-| T9 | Crash or restart at the due moment sends twice or loses the message | claim + atomic commit + lease (see Release); the idempotence rests on the row, not on memory | `test_crash_*`, `test_double_release_*` |
-| T10 | Edit/cancel races with the send | state transition under SQLite's one writer; the release commit rechecks the state and the claim | `test_cancel_vs_release_*` |
-| T11 | A stolen session schedules mail for a year out, to be hidden | The Scheduled view lists everything, any session can cancel; the count and bytes caps bound it; the admin queue shows scheduled rows distinctly. (No notification mail is sent: a "your message was scheduled" mail would itself be a channel to attacker-chosen recipients.) | test_admin_queue |
-| T12 | A stale compose tab saves over / re-sends a scheduled item | The web draft routes find drafts in Drafts only; a scheduled item is in the Outbox, so a stale save answers "gone" | `test_stale_compose_*` |
-| T13 | Scheduled message content leaks to admins | The admin queue shows envelope data only, as for every queued row, never the message | existing queue tests, `test_admin_queue_scheduled` |
-| T14 | Loops / amplification | The release is a plain send: rule sends on local recipients are recorded as for any send; no new automatic sending is created | n/a |
-| T15 | Message ID / Date: the old Date of the draft on a message sent a year later | `Date` is rewritten at release | `test_date_is_the_send_time` |
-| T16 | Privacy: the Outbox item and the scheduled row hold the message at rest | the same store as Drafts; nothing is logged beyond the row id and state | n/a |
-| T17 | A stale item left in the Outbox when the row is gone (cancelled by a crash between steps) | Cancel is one transaction (row and item); release is one transaction | `test_cancel_atomic` |
+| Setting | What it means for you |
+| --- | --- |
+| Time zone | Webmail reads the time in your account’s zone and saves the instant in UTC. Changing the display zone later leaves the send instant alone. |
+| Clock changes | If a local time occurs twice, webmail uses the first occurrence. A time in a spring daylight-saving gap moves forward by the length of the gap. Check **Scheduled** if you're sending overnight. |
+| Scheduling window | Up to 365 days ahead. To allow for a slow clock, the server accepts a time up to two minutes ago and sends at the next opportunity. |
+| Space per account | Up to 50 scheduled messages totalling 50 MiB. Sending or cancelling a message frees its space. |
+| Sending limits | The recipient limit applies when scheduling and again when sending. The hourly account limit applies when sending. |
 
-## Where things are
+## If a message hasn’t gone out
 
-`src/pyexchangeserver/scheduledsend.py` (the queue: hold, cancel, release), `smtp/outbound.py` (the relay's pass
-calls the release), `web/apps/mail/scheduled.py` and `compose_routes.py` (the web), `ews/operations/deferral.py`
-(EWS), `adminops/queue.py` (the admin view). Tests: `tests/sending/test_send_later.py` (core),
-`tests/web/mail/test_scheduled.py`, `tests/ews/test_ews_send_later.py`.
+Start with **Scheduled**. It shows pending messages in time order and recent failures
+from the last seven days, newest failure first. A message waiting here can also appear in
+the Outbox of an Exchange client.
 
-## Left out (documented in `docs/protocol-coverage.md`)
+- **It’s still scheduled.** Check the displayed zone and time. An account at its hourly
+  limit retries every five minutes for up to a day. If several accounts are overdue,
+  check that the server and its outbound relay are running.
+- **It says “Could not be sent”.** Read the reason. The server checks that the account
+  is active and still owns the From address, including aliases, and that the domain is
+  still hosted here. Look in Drafts, fix the problem and schedule again. Re-enabling
+  an account alone won't restart a failed send.
+- **It’s missing.** Check Sent Items and Drafts. Moving the item out of the Outbox or
+  deleting it in another client ends its schedule. A failure older than a week may also
+  have dropped off the list.
 
-EAS SendMail (no deferred field exists in [MS-ASCMD]); Outlook's *recall* and *delay delivery rule* UI; EWS
-deferral by a delegate; time zones other than as UTC `PtypTime`; `PidTagDeferredSendNumber/Units/Time`
-(0x3FEB/0x3FEC): only the absolute time 0x3FEF is read.
+If you run the server, the admin queue distinguishes scheduled messages from ordinary
+outgoing mail. It shows queue metadata and errors. Only the mailbox owner can use webmail
+to inspect or change a schedule. If you see an unexpected send, cancel it and review
+the account’s [sessions and app passwords](operations.md#app-passwords).
+
+<a id="left-out-documented-in-docsprotocol-coveragemd"></a>
+
+## Which clients can schedule mail?
+
+Webmail and Exchange Web Services (EWS) use the same queue. An EWS client can hold a
+message by setting `PidTagDeferredSendTime` (0x3FEF, UTC `PtypTime` / `SystemTime`) to a
+future instant and submitting it with `SendItem`, or with a sending `MessageDisposition`
+on `CreateItem` or `UpdateItem`. This follows [MS-OXOMSG] §2.2.1.51. A delegate who tries
+to defer mail for another mailbox gets `ErrorSendAsDenied`. Ordinary Outbox read permissions
+still apply.
+
+An owner's EWS `UpdateItem` with `SaveOnly` updates the held content. Changing the
+deferred time moves the schedule. Clearing it on save returns the item to Drafts.
+Submitting it for immediate sending instead ends the hold and sends it.
+
+ActiveSync `SendMail` has no deferred-send field. Outlook recall, delay-delivery rules and
+relative delay properties (0x3FEB and 0x3FEC) are outside this implementation. See
+[protocol coverage](protocol-coverage.md) for details.
+
+## How the server keeps a schedule
+
+### Data model
+
+A schedule has two parts in the same store as Drafts. The relay looks for due schedules
+before it handles ordinary queued mail, normally every 15 seconds.
+
+| Record | What it holds |
+| --- | --- |
+| Outbox item | An `IPM.Note` with `tag:0x3fef` set to the due time and a random `pyx:hold-token`. |
+| `outbound_message` row | `state = 'scheduled'`, owner `mailbox_id`, UTC `next_attempt_at` and an `attempts` counter. `envelope_from` is for display and `envelope_to` starts empty. |
+| `compose_spec.scheduled` | Item ID, UTC `due`, user ID (`by`), size in bytes, token (`tok`) and content digest (`dg`). EWS can suppress a Sent copy with `copy: false` or choose a folder in the same mailbox with `fid`. |
+
+The normal relay selects `queued` rows, so a held message cannot enter that path early.
+Scheduling needs no schema migration. A rollback to code without scheduled sends leaves
+the items in the Outbox until a version that understands the rows runs again. Check
+overdue schedules before resuming service after a rollback.
+
+### Release (the send)
+
+1. **Claim a due row.** A conditional update requires `state = 'scheduled'` and
+   `next_attempt_at <= now`. It increments `attempts` and moves the next attempt ten
+   minutes ahead. A worker proceeds only if it updated one row. If it dies, another can
+   take over after the lease expires. Repeated failures are limited to five attempts.
+2. **Check and prepare.** The server reloads the owner and message, checks the token,
+   digest, identity, domain, recipients and header limits, then prepares the message
+   outside the write transaction. It uses the normal large-message slot, sets the
+   `Date` header to send time and finishes webmail’s plain-text and HTML parts.
+   Losing the chosen identity stops the send.
+3. **Commit once.** The worker rechecks the row's state and claim number, item change
+   number, account, identity, recipient and hourly limits. A concurrent edit can cause
+   another pass. A single transaction submits the message, files any Sent copy,
+   removes the Outbox item and marks the schedule `sent`. This records submission to
+   the mail system. Remote delivery may still be pending.
+4. **Resolve concurrent changes.** SQLite serializes the writers. If cancellation wins,
+   it removes the row and returns the message to Drafts without the deferred time.
+   If submission wins, cancellation reports that the message has already gone out.
+   A refusal marks the row `failed` with a reason in `last_error` and normally returns
+   the item to Drafts. A missing item can simply end the hold.
+
+<a id="trust-boundaries-and-the-threat-list"></a>
+
+### What the tests protect
+
+The reference numbers below correspond to the original scheduling threat review.
+
+| Concern | Safeguards and regression coverage |
+| --- | --- |
+| Account, sender and limits (T1–T5) | Disabled and deleted accounts, removed aliases, unhosted domains, recipient and hourly limits, message count and size. See the core account, identity, domain, cap and limit tests. |
+| Mailbox boundaries (T6, T19, T24) | Session mailbox checks, refusal of delegate holds and foreign copy folders, plus token and digest checks. EWS blocks cross-mailbox writes to held items. The core and EWS tests include `test_h1_*` and `test_l3_*`. |
+| Time handling (T7, T8, T15, T23, T25) | UTC conversion, date range and overflow checks, send-time Date headers and reconciliation of owner edits. See `test_time_*`, `test_window_*`, `test_l2_*` and `test_l4_*`. |
+| Restarts and competing edits (T9, T10, T12, T17) | Lease takeover, stale compose tabs, repeated Schedule requests, cancellation during preparation and atomic submission. See the core crash, double-release and cancellation tests and web compose tests. |
+| Access and privacy (T11, T13, T16, T18, T26) | Owner-visible schedules, Origin and CSRF checks, admin metadata only and generic unexpected-error text. See web queue and CSRF tests and core `test_l5_*`. |
+| Loops (T14) | Release uses the ordinary submission path, including its existing rules and automatic reply handling. |
+| Stale item references (T20–T22) | Moving or deleting an Outbox item ends its hold. Token checks protect reused IDs. Dismissing a failure can't cancel a newer schedule. See `test_m1_*`, `test_m2_*` and `test_l1_*`. |
+
+### Where things are
+
+- [Queue, claims and release](../src/pyexchangeserver/scheduledsend.py),
+  [relay](../src/pyexchangeserver/smtp/outbound.py) and
+  [outbox moves and deletes](../src/pyexchangeserver/store/service.py)
+  have [core tests](../tests/sending/test_send_later.py).
+- [Compose](../src/pyexchangeserver/web/apps/mail/compose_routes.py),
+  [Scheduled](../src/pyexchangeserver/web/apps/mail/scheduled.py) and
+  [admin queue](../src/pyexchangeserver/adminops/queue.py)
+  have [web tests](../tests/web/mail/test_scheduled.py).
+- [EWS deferral](../src/pyexchangeserver/ews/operations/deferral.py) has
+  [protocol tests](../tests/ews/test_ews_send_later.py).

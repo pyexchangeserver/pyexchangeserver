@@ -1,96 +1,121 @@
-# The apps: who owns what
+# Working on the web apps
 
-One package per app under `web/apps/`. Three lanes work in parallel and never touch the same file:
+For a change to one screen, start with its route. The route gets data from the model and
+passes it to a Python view. The view uses htpy to produce HTML. An htmx request can replace
+part of the page without reloading the rest.
 
-| Lane | Apps | Owns |
-|---|---|---|
-| Mail | `mail` | `apps/mail/`, `static/css/mail.css`, `static/js/mail.js` (+ `compose.js`), `web/dev/mail.py` |
-| Calendar | `calendar` | `apps/calendar/`, `static/css/calendar.css`, `static/js/calendar.js`, `web/dev/calendar.py` |
-| Contacts + Reminders + Notes | `contacts`, `reminders`, `notes` | each app's `apps/<app>/`, `css/<app>.css`, `js/<app>.js`, `web/dev/<app>.py` |
+| What you want to change | Where to start |
+|---|---|
+| The top bar, app switcher, account menu or launcher | [Shared shell](../core/components/shell.py) and [launcher route](launcher.py) |
+| Date and time, sign-in, app passwords, browsers or links to app settings | [Settings](settings/) |
+| Mail, composer, rules or scheduled messages | [Mail](mail/), [mail.js](../static/js/mail.js) and [compose.js](../static/js/compose.js) |
+| Events and invitations | [Calendar](calendar/) |
+| Names, lists and notes | [Contacts](contacts/), [Reminders](reminders/), [Notes](notes/) |
+| Server administration | [Admin](admin/) and its [access checks](admin/gate.py) |
+| Shared colours, spacing or layout | [tokens.css](../static/css/tokens.css), [shell.css](../static/css/shell.css), [grid.css](../static/css/grid.css) |
 
-**Shared, not owned by a lane** (change only through the orchestrator): `web/core/` (app, security,
-sessions, `live.py`, `panes.py`, `dbwork.py`, `components/`), `static/css/tokens.css`,
-`static/css/shell.css`, `static/css/grid.css`, `static/js/app.js`, `components.js`, `live.js`,
-`web/apps/__init__.py` (the registry), `apps/context.py`, `apps/launcher.py`, `apps/settings/`. A lane that
-needs a shared component changes goes to the orchestrator; it does not edit them.
-`tests/web/test_apps.py` fails when one app imports another.
+## Try a change locally
 
-**The admin** (`apps/admin/`) is not one of the five apps: it has no tile and no `/live` stream,
-its pages sit behind `admin/gate.py` (a middleware for every path under `/admin`), and a panel is a
-route plus a `Panel` in `admin/views.py` (`PANELS`; `routes.py` gives a panel without a handler the
-"not built yet" page). Its pages go through `admin/pages.py:admin_page`, a state-changing handler
-wears `@sensitive`, and its CSP forbids inline styles entirely. `static/css/admin.css` and
-`static/js/admin.js` are loaded on its pages only; `web/dev/admin.py` makes the first dev user admin.
+Start at the repository root. The [development server](../../../../scripts/web_dev_instance.py)
+uses a temporary database, two test accounts and a local mail sink. It prints the sign-in
+details for this run. Open `http://127.0.0.1:18444` locally, then press Ctrl-C in the terminal
+to stop it.
 
-## What each app package has
-
-```
-apps/<app>/routes.py   routes(context) -> list[web.RouteDef]   the aiohttp handlers
-apps/<app>/views.py    htpy pages and components
-apps/<app>/model.py    the typed layer over the store (its docstring is the write table)
-static/css/<app>.css   loaded on this app's pages ONLY (after tokens.css and shell.css)
-static/js/<app>.js     loaded on this app's pages ONLY (after htmx, app.js, components.js, live.js)
-web/dev/<app>.py       seed(session, mailbox, *, address, peer): fixtures for the dev instance
+```bash
+uv sync --locked
+uv run python scripts/web_dev_instance.py
 ```
 
-## How to add things
+Each app has a [seed module](../dev/) that runs once per test user. Use the shared store
+services to create examples. The first user gets admin access. To check the shared page
+and settings behaviour, run these tests in another terminal.
 
-- **A route.** Add it to `routes()` in your `apps/<app>/routes.py`. Nothing else registers it:
-  `web/apps/__init__.py` calls every app's `routes(context)` once, from a fixed list
-  (`ROUTE_BUILDERS`). `context` is an `AppContext` (`dbwork`, `bus`, `config`, `rspamd`).
-- **Page vs fragment.** Return `render_page(request, Page(title=..., content=..., app=APP))`: a full
-  document for a normal request, only the content (plus `<title>`) for an htmx request. Pass
-  `styles=`/`scripts=` for *extra* files; your own `css/<app>.css` and `js/<app>.js` are loaded by
-  `document()` because `app=APP` is set.
-- **CSS / JS.** Put them in your own two files. No `style=` attribute and no inline script or `on*=`
-  in any view (`tests/web/helpers.assert_clean_markup`); use classes. Use the tokens (`var(--accent)`,
-  `var(--bg-selected)`, ...) so light and dark both work.
-- **Seed data.** Fill in `web/dev/<app>.py`; `scripts/web_dev_instance.py` calls it once per seeded
-  user (through `store.service` and the shared modules, never raw SQL).
-- **Live panes.** Wrap a pane that shows mailbox data in `live_pane(...)`
-  (`web/core/components/live.py`), read its watermark (`store.current_watermark`) in the SAME
-  `dbwork.read` as its data, and start its handler with
-  `unchanged_response(request, dbwork, mailbox_id, folder_fids=[...])` (`web/core/panes.py`): it
-  answers `204` when nothing in those folders changed since the watermark the pane was rendered at.
-  Mark an open form or editor `data-live-editing`: a pane containing one is never re-rendered. Its
-  "changed elsewhere" bar is shown only if the item the editor edits changed, so give the editor
-  `data-live-check`: a URL of yours that answers `version_check_response(current, held)`
-  (`web/core/panes.py`: `204` still the change number the form holds, else `200` with the body
-  `changed` or `gone`, never a 4xx the browser would log; read inside the session's own mailbox), or `NOTHING_TO_CHECK` for the form of a new item. An
-  editor without it gets the bar on any change of the mailbox.
+```bash
+uv run pytest tests/web/test_apps.py tests/web/test_shell.py tests/web/test_prefs.py
+```
 
-## Shared components (`web/core/components/`)
+## Add a page
 
-`shell` (document, top bar, apps popover, account menu, launcher), `layout` (`three_pane`,
-`empty_state`), `menu` (`popover_menu`, `menu_item`: destructive items red and last), `sheet`
-(`settings_sheet`: the two-column settings modal), `segmented` (`segmented_control`), `dialog`
-(`confirm_dialog`), `live` (`live_pane`, `changed_elsewhere_notice`), `icons` (`icon`, from the Lucide
-sprite). Class names for sidebar rows (`.sidebar-item`), list rows (`.list-row`), toolbars
-(`.pane-toolbar`, `.search-field`) are in `shell.css`; the seven calendar colours are `.cal-red` ...
-`.cal-brown` (`grid.css`, values in `tokens.css`).
+1. Register the handler in the app's `routes.py`. The [registry](__init__.py) already calls
+   each builder in `ROUTE_BUILDERS` once. [AppContext](context.py) provides `dbwork`, `bus`,
+   `config` and `rspamd`.
+2. Put database work in `model.py` and use `dbwork.read` or `dbwork.write` from the handler.
+   Keep rendering in `views.py`. If multiple apps need the same code, use a shared module.
+   [Import checks](../../../../tests/web/test_apps.py) keep one app from importing another.
+3. Return `render_page(request, Page(title=title, content=content, app=APP))`. The
+   [renderer](../core/render.py) sends a document on a direct visit and the content plus
+   `<title>` for an htmx request. Verify both paths, including validation errors.
+4. `app=APP` loads the matching stylesheet and script on this app's pages. Use `styles=`
+   and `scripts=` for additional files. Keep scripts, event handlers and styles out of
+   inline markup. See `assert_clean_markup` in [the test helpers](../../../../tests/web/helpers.py).
 
-## Preferences and time zone
+### Reuse the shared components
 
-- **Store.** `web/core/prefs.py` over the `web_pref` table: `get_prefs(session, user_id, prefix)`,
-  `get_pref(session, user_id, key, default)`, `set_pref(...)` (upsert; key at most 64 characters,
-  value 4096; `ValueError` otherwise), `delete_pref(...)`. Call them through `dbwork.read/write` like
-  any store function. Keys are namespaced by app (`"mail."`, `"calendar."`, `"contacts."`,
-  `"reminders."`, `"notes."`); the shared keys are `timezone` (IANA name), `week_start` (`0` Sunday
-  ... `6`) and `clock` (`"12"` or `"24"`), validated on write and defaulted on read.
-- **In a handler: no database call.** The session gate reads the shared keys together with the
-  session, so `request_prefs(request)` (`web/core/sessions.py`; a `SharedPrefs` of `timezone`,
-  `clock`, `week_start`) and `request_zone(request)` (a `ZoneInfo`, Europe/London until the user has
-  one) are plain function calls. Inside a store function that already has a `session`, use
-  `user_zone(session, user_id)` or `shared_prefs(session, user_id)`.
-- **How the zone is learned.** Every signed-in page carries `<meta name="user-timezone">` (the stored
-  name, empty when there is none). When it is empty, `app.js` posts the browser's
-  `Intl.DateTimeFormat().resolvedOptions().timeZone` once to `POST /prefs/timezone`
-  (`timezone=<IANA name>`; CSRF header like every POST; `204`, or `422` for an unknown name). A
-  Settings control that changes the zone calls `set_pref(..., "timezone", name)`; it takes effect
-  on the next request.
-- **Formatting.** Use `web/core/dates.py` and never `strftime`/`isoformat` for what the user sees:
-  `list_date(when, zone, clock=..., now=...)` (today `3:33 PM`, `Yesterday`, a weekday name for the
-  last six days, else `13/10/2026` in a `Europe/` zone and `10/13/2026` elsewhere),
-  `long_date` (`Oct 13, 2026 at 3:33 PM`), `clock_time`, `short_date`. All take UTC datetimes
-  (naive ones count as UTC) and convert through the user's zone, so daylight saving never moves a
-  time to the wrong day.
+The [components](../core/components/) provide `three_pane` and `empty_state` for layout,
+`popover_menu` and `menu_item` for actions, `settings_sheet` for preferences,
+`segmented_control` for related choices, `confirm_dialog` for confirmation and `icon` for
+the Lucide sprite. Put destructive actions last and mark them as destructive.
+
+Use `.sidebar-item`, `.list-row`, `.pane-toolbar` and `.search-field` for familiar controls.
+Colour tokens such as `var(--accent)` and `var(--bg-selected)` work across themes. Calendar
+colours run from `.cal-red` to `.cal-brown`. Test with a narrow window, keyboard navigation,
+light and dark themes and reduced motion. Put optional animation behind
+`prefers-reduced-motion: no-preference`. Give clear feedback even when nothing moves.
+
+## Put a preference where people can find it
+
+The top bar links to **Settings** from every app. Use **Your account** for choices that
+follow the person between web apps, such as time zone and security. For a choice like
+signature or default calendar, keep the control in its app and link to it from
+[App settings](settings/views.py). Reminders lists and Notes folders are managed in the
+apps themselves. Phone and Mac display preferences remain local to those devices.
+
+[Preferences](../core/prefs.py) live in `web_pref`. Call `get_prefs`, `get_pref`,
+`set_pref` and `delete_pref` through `dbwork`. Use app prefixes such as `mail.` or
+`contacts.`. `set_pref` inserts or updates and raises `ValueError` for keys over 64
+characters or values over 4,096.
+
+| Shared key | Stored value |
+|---|---|
+| `timezone` | IANA name such as `Europe/London` |
+| `week_start` | `0` for Sunday through `6` for Saturday |
+| `clock` | `"12"` or `"24"` |
+
+The [session gate](../core/sessions.py) loads these values with the session. Handlers can
+call `request_prefs(request)` and `request_zone(request)` without another query. In store
+code with an existing session, use `shared_prefs(session, user_id)` or `user_zone(session, user_id)`.
+
+Before the first choice, the time zone falls back to Europe/London. If the `user-timezone`
+meta value is empty, [app.js](../static/js/app.js) sends the browser's IANA zone to
+`POST /prefs/timezone` with the CSRF header. Success returns 204 and an unknown zone
+returns 422. A change in Settings takes effect on the next request.
+
+Use [the date helpers](../core/dates.py) for displayed times. `list_date` shows today's
+time, “Yesterday”, a recent weekday or a short date. `long_date`, `clock_time` and
+`short_date` use the user's zone too. Pass UTC datetimes. Naive datetimes count as UTC.
+
+## Keep an editor open during live updates
+
+If a new message arrives while someone is editing a note, leave their draft alone.
+
+1. Wrap the data in [live_pane](../core/components/live.py). Read `store.current_watermark`
+   in the same `dbwork.read` as the data so both describe the same version.
+2. Start the refresh handler with
+   `await unchanged_response(request, dbwork, mailbox_id, folder_fids=[...])`.
+   [The pane helpers](../core/panes.py) return a 204 when the folders haven't changed
+   since the watermark. Otherwise render the new content.
+3. Mark an open editor `data-live-editing`. [live.js](../static/js/live.js) skips replacing
+   a pane containing that marker. Set `data-live-check` to a URL that checks the item in
+   the signed-in mailbox, or `NOTHING_TO_CHECK` for a new item. Without a check, every
+   mailbox change can show the “changed elsewhere” notice.
+4. Return `version_check_response(current, held)` from the check URL. It returns 204 for
+   an unchanged item or 200 with `changed` or `gone`. An ID outside the mailbox must look
+   exactly like a missing item.
+
+## Add an admin page
+
+Administration has separate permissions, styles and scripts. It has no launcher tile or
+`/live` stream. Every `/admin` path goes through [the gate](admin/gate.py). Register
+the route and a `Panel` in [PANELS](admin/views.py). A panel without a handler shows a
+placeholder. Render with `admin_page` in [pages.py](admin/pages.py) and mark state-changing
+handlers `@sensitive`. The admin content security policy blocks inline styles.
