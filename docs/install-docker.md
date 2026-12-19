@@ -135,8 +135,8 @@ existing server, [upgrade in place](#8-upgrade-by-image-tag-and-roll-back) to ke
 ```bash
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
-git checkout v0.1.5
-echo 'PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.5' > .env
+git checkout v0.1.6
+echo 'PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.6' > .env
 docker compose pull pyexchange
 docker compose up -d
 docker compose logs pyexchange
@@ -358,8 +358,8 @@ both example versions below with your chosen release.
 
 ```bash
 git fetch --tags
-git checkout v0.1.5
-sed -i 's|^PYX_IMAGE=.*|PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.5|' .env
+git checkout v0.1.6
+sed -i 's|^PYX_IMAGE=.*|PYX_IMAGE=ghcr.io/pyexchangeserver/pyexchangeserver:0.1.6|' .env
 docker compose pull pyexchange
 docker compose up -d
 docker compose logs --tail 50 pyexchange

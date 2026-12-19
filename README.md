@@ -35,8 +35,7 @@ actual devices before moving your domain.
 
 ## Try it locally
 
-The screenshot shows the web interface in this source tree. The published 0.1.5 image
-has the earlier layout.
+The screenshot shows the web interface of 0.1.6.
 
 You can explore webmail without a domain or a public server. With Python 3.12 or later,
 [uv](https://docs.astral.sh/uv/) and Git installed, run
@@ -62,7 +61,7 @@ the script.
 DNS and backups. The [mail delivery guide](docs/dns-and-deliverability.md) walks through
 the switch.
 
-**Upgrading to 0.1.5?** If you use two-step sign-in, create an
+**Upgrading from 0.1.4 or earlier?** If you use two-step sign-in, create an
 [app password for each device](docs/operations.md#app-passwords) in webmail. Your usual
 password and code still get you into the browser.
 

@@ -51,7 +51,7 @@ Choose a release tag and review what the installer would do before making change
 ```bash
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
-git checkout v0.1.5
+git checkout v0.1.6
 sudo deployment/install-server.sh --dry-run
 ```
 
@@ -171,15 +171,15 @@ Use your target version in both commands that name a tag. Preview first.
 
 ```bash
 sudo git -C /opt/pyexchangeserver fetch --tags
-sudo pyx-deploy --dry-run v0.1.5
+sudo pyx-deploy --dry-run v0.1.6
 ```
 
-Run `sudo pyx-deploy v0.1.5` locally or start a separate unit over SSH so the work can
+Run `sudo pyx-deploy v0.1.6` locally or start a separate unit over SSH so the work can
 continue if you disconnect.
 
 ```bash
 sudo systemd-run --unit=pyx-deploy-$(date +%s) --collect --setenv=HOME=/root \
-    /usr/local/sbin/pyx-deploy v0.1.5
+    /usr/local/sbin/pyx-deploy v0.1.6
 sudo journalctl -u 'pyx-deploy-*' -n 60 --no-pager
 sudo cat /var/lib/pyx-deploy/last_deploy.json
 ```

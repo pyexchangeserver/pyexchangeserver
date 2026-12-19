@@ -9,6 +9,12 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.1.6]
+
+Webmail has a new look on phones and computers, and **Settings** now holds your date
+and time preferences. The guides were rewritten around common tasks. This release
+changes no database tables, so rolling back to 0.1.5 needs only the earlier image or tag.
+
 ### Changed
 
 - Webmail has new navigation, phone layouts and shortcuts for writing mail, adding contacts
