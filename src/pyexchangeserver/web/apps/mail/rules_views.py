@@ -192,7 +192,7 @@ def list_content(
         div(".settings-actions")[a(".button.button-primary", href=f"{BASE}/new")["New rule"]],
         ul(".rule-list")[[_rule_item(row, csrf_token, two_step) for row in rows]]
         if rows
-        else p(".settings-note")["You have no rules."],
+        else p(".rule-empty")["You have no rules. Try moving newsletters into a folder by sender."],
     ]
 
 
@@ -239,6 +239,7 @@ def rule_form(
     return form(".settings-form.settings-rule", method="post", action=target)[
         input(type="hidden", name=CSRF_FIELD, value=csrf_token),
         _outcome(errors, False),
+        h3["Edit rule" if data.rule_id else "New rule"],
         div(".field")[
             label(for_="rule-name")["Rule name"],
             input(
@@ -246,6 +247,7 @@ def rule_form(
                 type="text",
                 name="name",
                 value=spec.name,
+                placeholder="Move newsletters to Reading",
                 maxlength="100",
                 required=True,
             ),
@@ -262,15 +264,13 @@ def rule_form(
             ],
             label(".check")[
                 input(type="radio", name="match", value="conditions", checked=not spec.match_all),
-                span[
-                    "Messages that match all of these (every box you fill in must match; "
-                    "within a box, any one line is enough)"
-                ],
+                span["Messages that meet all the conditions below"],
             ],
-            [
-                _area(attr, text, getattr(spec, attr), "One per line.")
-                for attr, _name, text in editor.CONDITIONS
+            p(".settings-note")[
+                "Use one phrase per line. Each filled box must match at least one line. "
+                "For all messages, leave the boxes empty."
             ],
+            [_area(attr, text, getattr(spec, attr)) for attr, _name, text in editor.CONDITIONS],
         ],
         fieldset(".settings-group")[
             legend["Do this"],
@@ -301,15 +301,24 @@ def rule_form(
             _folder_select("move", "Move to folder", data.folders, spec.move_fid),
             label(".check")[
                 input(type="checkbox", name="delete", value="1", checked=spec.delete),
-                span["Delete (moves it to Deleted Items; cannot be combined with Move)"],
+                span["Delete (moves to Deleted Items). Leave Move empty if you choose this."],
             ],
             label(".check")[
                 input(type="checkbox", name="stop", value="1", checked=spec.stop),
                 span["Stop processing more rules"],
             ],
         ],
-        fieldset(".settings-group.rule-sending")[
-            legend["Send it on (these send mail from the server)"],
+        details(
+            ".rule-sending",
+            open=bool(
+                errors
+                or spec.forward
+                or spec.forward_attachment
+                or spec.redirect
+                or spec.reply_template
+            ),
+        )[
+            summary["Forward, redirect or reply automatically"],
             p(".settings-note")[
                 f"At most {safeguards.MAX_DESTINATIONS_PER_RULE} addresses in a rule. Mail that is "
                 "spam is never sent on."
@@ -317,9 +326,8 @@ def rule_form(
             div(".rule-kind")[
                 h3["Forward"],
                 p(".settings-note")[
-                    "A new message from you, with the original inside it. The recipient sees it "
-                    "came "
-                    "from you, and your reply goes to the person you forwarded it to."
+                    "Send a new message from your address with the original inside it. "
+                    "Replies come back to you."
                 ],
                 _area("forward", "Forward to", spec.forward, "One address per line."),
                 p(".settings-note")[
@@ -336,10 +344,9 @@ def rule_form(
             div(".rule-kind")[
                 h3["Redirect"],
                 p(".settings-note")[
-                    "The original message, untouched: it still shows the original sender, and a "
-                    "reply goes to that sender, not to you. Our server sends it on under its own "
-                    "return address and does not sign it again. Some mail systems may "
-                    "refuse a redirected message."
+                    "Keep the original sender and send replies to them. The server uses its own "
+                    "return address without signing again. Some mail systems may refuse "
+                    "redirected messages."
                     if srs
                     else "Redirect is not available on this server."
                 ],
@@ -350,10 +357,8 @@ def rule_form(
             div(".rule-kind")[
                 h3["Reply with a template"],
                 p(".settings-note")[
-                    "Answers each sender with one of your drafts (its subject and body). "
-                    "Save a draft first. The rule keeps its own copy of the draft as it is when "
-                    "you save, so changing the draft later does not change the reply (choose it "
-                    "again to update the copy). Automatic mail and bulk mail is not answered."
+                    "Save a draft first. The rule copies its subject and body when you save. "
+                    "Choose it again to update the copy. Automatic and bulk mail are excluded."
                 ],
                 div(".field")[
                     label(for_="rule-reply")["Template"],
@@ -407,16 +412,13 @@ def rule_form(
         ],
         div(".settings-actions")[
             a(".button", href=BASE)["Cancel"],
-            button(".button.button-primary", type="submit")["Save"],
+            button(".button.button-primary", type="submit")["Save rule"],
         ],
         details(".settings-note")[
             summary["What can a rule do?"],
             p[
-                "Conditions are the ones the server can check: the sender, the subject, "
-                "the text of the "
-                "message and who it was sent to. Rules made in Outlook or another program with "
-                "other "
-                "conditions are listed here but are edited there."
+                "Match a sender, subject, message text or recipient. For rules that use "
+                "other conditions, edit them in the program that created them."
             ],
         ],
     ]

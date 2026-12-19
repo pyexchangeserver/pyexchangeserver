@@ -156,7 +156,7 @@ class NotesRoutes:
         scope = _scope_of(request.query)
         page = await self._page(info, scope)
         prefs = request_prefs(request)
-        pane = list_pane(page, scope, None, prefs.zone, prefs.clock, with_toolbar=False)
+        pane = list_pane(page, scope, None, prefs.zone, prefs.clock)
         side = div({"hx-swap-oob": "innerHTML:#pane-sidebar"})[
             sidebar(page, scope, info.csrf_token)
         ]

@@ -17,11 +17,13 @@ def forwarding_section() -> Element:
     return div(".settings-section")[
         h2["Forwarded mail"],
         p(".settings-note")[
-            "Mail you forward here from an Outlook.com or Gmail account can end up in Junk. "
-            "List the account and its mail goes to your Inbox when the original sender's domain "
-            "was verified."
+            "Forwarding mail here from Outlook.com or Gmail? Add that address so messages "
+            "with a verified original sender domain can reach your Inbox. To send mail "
+            "on to another address, use ",
+            a(href="/mail/settings/rules")["Mail rules"],
+            ".",
         ],
-        a(".button", href=FORWARDING_PATH)["Manage"],
+        a(".button", href=FORWARDING_PATH)["Manage forwarded mail"],
     ]
 
 
@@ -36,11 +38,11 @@ def forwarding_content(
     return div(".settings")[
         h1["Forwarded mail"],
         p(".settings-note")[
-            "List the accounts you forward your own mail from. Mail you forward here from one of "
-            "them, which the original sender's domain had verified, goes to your Inbox instead "
-            "of Junk. Spam filtering still applies."
+            "Add an account that already forwards messages here. If the provider verified "
+            "the original sender’s domain, forwarding alone won’t put those messages in Junk. "
+            "Spam filtering still applies."
         ],
-        p(".settings-note")[f"Supported: {supported}. Up to {limit} addresses."],
+        p(".settings-note")[f"You can add up to {limit} addresses from {supported}."],
         h2["Your forwarding accounts"],
         ul(".browser-list")[
             [

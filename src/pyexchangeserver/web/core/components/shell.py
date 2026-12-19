@@ -15,14 +15,18 @@ from htpy import (
     div,
     form,
     h1,
+    h2,
     head,
     header,
     html,
+    img,
     input,
     li,
     link,
     main,
     meta,
+    nav,
+    p,
     script,
     span,
     summary,
@@ -127,13 +131,20 @@ def head_element(
         # The user's stored zone; empty until they have one (``app.js`` then posts the browser's).
         meta(name="user-timezone", content=timezone) if timezone is not None else None,
         title[page_title],
+        link(rel="icon", href=static_url("mark.svg"), type="image/svg+xml"),
         [link(rel="stylesheet", href=static_url(path)) for path in (*BASE_STYLES, *styles)],
         [script(src=static_url(path), defer=True) for path in (*BASE_SCRIPTS, *scripts)],
     ]
 
 
+def brand() -> Element:
+    return span(".brand")[
+        img(src=static_url("mark.svg"), alt="", width="34", height="34"), span[PRODUCT_NAME]
+    ]
+
+
 def dots_grid() -> Element:
-    """iCloud's apps button: nine small dots in a 3x3 grid."""
+    """The compact app switcher on small screens."""
     return span(".dots-grid", aria_hidden="true")[[span for _ in range(9)]]
 
 
@@ -186,7 +197,11 @@ def user_menu(
             ],
         ]
     return popover_menu(
-        span(".avatar")[initial], items, label="Account", class_="user-menu", end=True
+        [span(".avatar")[initial], icon("chevron-down", class_="icon-small")],
+        items,
+        label="Account",
+        class_="user-menu",
+        end=True,
     )
 
 
@@ -198,10 +213,23 @@ def top_bar(
     is_admin: bool = False,
 ) -> Element:
     return header(".topbar")[
-        a(".topbar-home", href="/", aria_label=f"{PRODUCT_NAME}: all apps")[PRODUCT_NAME],
+        a(".topbar-home", href="/", aria_label=f"{PRODUCT_NAME} home")[brand()],
         a(".topbar-app", href=current.href)[current.title] if current else None,
+        nav(".topbar-nav", aria_label="Apps")[
+            [
+                a(
+                    f".app-link.app-{app.slug}",
+                    href=app.href,
+                    aria_current="page" if current is app else None,
+                )[icon(app.icon), app.title]
+                for app in APPS
+            ]
+        ],
         div(".topbar-spacer"),
         app_switcher(current),
+        a(".topbar-settings", href="/settings", aria_label="Settings", title="Settings")[
+            icon("settings"), span["Settings"]
+        ],
         user_menu(username, csrf_token, is_admin=is_admin),
     ]
 
@@ -249,10 +277,13 @@ def document(
     ]
 
 
-def launcher() -> Element:
-    """``/``: one tile per app."""
+def launcher(address: str = "") -> Element:
+    """Home offers the same destinations with and without scripting."""
     return div(".launcher")[
-        h1["Your apps"],
+        div(".launcher-banner")[
+            img(src=static_url("sky.svg"), alt=""),
+            div(".launcher-intro")[h1["Your apps"], p[address]],
+        ],
         ul(".tiles")[
             [
                 li[
@@ -263,6 +294,18 @@ def launcher() -> Element:
                 ]
                 for app in APPS
             ]
+        ],
+        h2["Quick actions"],
+        nav(".quick-actions", aria_label="Quick actions")[
+            a(".app-mail", href="/mail/compose")[
+                icon("square-pen"), "Write a message", icon("arrow-up-right")
+            ],
+            a(".app-calendar", href="/calendar/event/new")[
+                icon("calendar-plus"), "Create an event", icon("arrow-up-right")
+            ],
+            a(".app-contacts", href="/contacts/new")[
+                icon("user-plus"), "Add a contact", icon("arrow-up-right")
+            ],
         ],
     ]
 

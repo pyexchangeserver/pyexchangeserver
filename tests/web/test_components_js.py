@@ -46,6 +46,41 @@ menuA.open = true;
 listeners.keydown({ key: "Escape" });
 out.afterEscape = [menuA.open, removed.length];
 listeners.keydown({ key: "a" });
+// Arrow keys open a menu, cycle through visible choices and keep focus there until Escape.
+const focused = [];
+function control(name, isSummary = false) {
+  return {
+    focus() { focused.push(name); doc.activeElement = this; },
+    matches: selector => selector !== "summary" || isSummary,
+    closest: selector => selector === "details.menu" ? menuA : null,
+    getClientRects: () => name === "hidden" ? [] : [{}],
+  };
+}
+const trigger = control("trigger", true);
+menuA.querySelector = () => trigger;
+const items = [trigger, control("hidden"), control("first"), control("last")];
+menuA.querySelectorAll = () => items;
+doc.activeElement = trigger;
+function keydown(key, shiftKey = false) {
+  listeners.keydown({ key, target: doc.activeElement, shiftKey, preventDefault() {} });
+}
+keydown("ArrowUp");
+keydown("ArrowDown");
+keydown("Escape");
+out.menuKeys = [focused.slice(), menuA.open, removed.length];
+// A modal confines Tab, restores the opener on dismissal, and respects hidden controls.
+const opener = { isConnected: true, focus() { focused.push("restored"); } };
+doc.activeElement = opener;
+const first = control("cancel"), last = control("confirm");
+first.closest = last.closest = () => null;
+dialog.querySelectorAll = () => [first, control("hidden"), last];
+dialog.querySelector = () => null;
+dialog.contains = () => false;
+listeners["htmx:afterSettle"]();
+keydown("Tab", true);
+keydown("Tab");
+keydown("Escape");
+out.dialogKeys = focused.slice(3);
 console.log(JSON.stringify(out));
 """
 
@@ -65,3 +100,5 @@ def test_menus_close_on_an_outside_click_and_escape_and_cancel_closes_a_dialog()
     assert out["afterOutsideClick"] == [False, False]
     assert out["cancelPrevented"] is True and out["removedAfterCancel"] == 1
     assert out["afterEscape"] == [False, 2]
+    assert out["menuKeys"] == [["last", "first", "trigger"], False, 2]
+    assert out["dialogKeys"] == ["cancel", "confirm", "cancel", "restored"]

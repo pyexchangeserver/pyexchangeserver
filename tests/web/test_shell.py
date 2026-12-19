@@ -37,6 +37,10 @@ async def test_the_launcher_has_a_tile_for_each_app(make_web: WebFactory) -> Non
     ]
     assert tree.xpath("//body")[0].get("class") == "app-launcher"
     assert [h.text for h in tree.xpath("//main//h1")] == ["Your apps"]
+    actions = tree.xpath('//nav[@aria-label="Quick actions"]//a/@href')
+    assert actions == ["/mail/compose", "/calendar/event/new", "/contacts/new"]
+    for href in actions:
+        assert (await harness.client.get(href)).status == 200, href
 
 
 async def test_every_page_has_the_top_bar_with_switcher_and_user_menu(
@@ -69,7 +73,10 @@ async def test_each_app_page_carries_the_shared_shell(
         assert tree.xpath('//main[@id="main"]'), app.slug  # each app lays out its own panes
         current = tree.xpath('//details[contains(@class,"switcher")]//a[@aria-current="page"]')
         assert [c.get("href") for c in current] == [app.href]
-        # the app's name sits in the top bar, in its accent colour, linking to the app
+        nav = tree.xpath('//nav[@aria-label="Apps"]')[0]
+        assert nav.xpath(".//a/@href") == APP_PATHS
+        assert nav.xpath('.//a[@aria-current="page"]/@href') == [app.href]
+        # Compact app navigation links directly back to the current app.
         assert [
             (a.get("href"), a.text) for a in tree.xpath('//header//a[@class="topbar-app"]')
         ] == [(app.href, app.title)]

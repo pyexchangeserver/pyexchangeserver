@@ -1,6 +1,6 @@
 """Contacts: the htpy pages and components.
 
-Three panes like iCloud: Lists | the contacts by letter (with the index bar) | the card. Rows,
+Three panes show lists, contacts by letter and the contact card. Rows,
 the card and the edit form are plain links and forms with htmx attributes on top; the edit form's
 ⊕/⊖ are posts to :mod:`.forms`' conversation, so nothing here needs script except the photo
 shrinking and "select all" in ``contacts.js``.
@@ -164,7 +164,8 @@ def photo_node(mid: int, has_photo: bool, names: Names, *, size: str = "large") 
             f".contact-photo.contact-photo-{size}",
             src=f"/contacts/c/{mid}/photo",
             alt="",
-            width="80",
+            width="36" if size == "small" else "80",
+            loading="lazy" if size == "small" else "eager",
         )
     return span(f".contact-photo.contact-photo-{size}.monogram", aria_hidden="true")[
         monogram(names)
@@ -256,19 +257,28 @@ def sidebar(page: ContactsPage, scope: Scope, csrf: str) -> Element:
         )
     return div(".contacts-sidebar")[
         div(".sidebar-heading.sidebar-heading-row")[
-            h1["Lists"],
+            h1["Contacts"],
             div(".sidebar-heading-end")[
                 a(".icon-button", href="/contacts/settings", aria_label="Settings")[
                     icon("settings")
                 ],
-                button(
-                    ".icon-button",
-                    type="button",
-                    aria_label="New List",
-                    hx_get="/contacts/groups/new",
-                    hx_target="#dialog-slot",
-                )[icon("circle-plus")],
+                a(".icon-button.mobile-only", href="#pane-list", aria_label="Back to contacts")[
+                    icon("x")
+                ],
             ],
+        ],
+        a(".button.button-primary.contact-create", href="/contacts/new" + scope.qs())[
+            icon("user-plus"), "New contact"
+        ],
+        div(".sidebar-section-title.sidebar-heading-row")[
+            "Lists",
+            button(
+                ".icon-button",
+                type="button",
+                aria_label="New List",
+                hx_get="/contacts/groups/new",
+                hx_target="#dialog-slot",
+            )[icon("plus")],
         ],
         ul(".sidebar-list")[[li[row] for row in rows]],
         p(".sidebar-note")[GROUPS_NOTE],
@@ -282,9 +292,16 @@ def _row(
     row: ContactRow, scope: Scope, selected: int | None, display: str = DISPLAY_FIRST_LAST
 ) -> Element:
     current = {"aria-current": "true"} if row.mid == selected else {}
+    name = row.names.display_by(display)
+    address = address_of(row.emails[0]) if row.emails else ""
+    subtitle = address or (row.names.company if row.names.first or row.names.last else "")
     return li(".contact-item")[
         input(
-            ".contact-check", type="checkbox", name="mid", value=str(row.mid), aria_label="Select"
+            ".contact-check",
+            type="checkbox",
+            name="mid",
+            value=str(row.mid),
+            aria_label=f"Select {name or address or 'contact'}",
         ),
         a(
             ".list-row.contact-row",
@@ -295,9 +312,13 @@ def _row(
             hx_push_url="true",
             data_mid=str(row.mid),
         )[
-            span(".contact-name")[
-                name_markup(row.names, row.emails[0] if row.emails else "", display)
-            ]
+            photo_node(row.mid, row.has_photo, row.names, size="small"),
+            span(".contact-summary")[
+                span(".contact-name")[name_markup(row.names, address, display)],
+                span(".contact-subtitle")[subtitle]
+                if subtitle and name and subtitle != name
+                else None,
+            ],
         ],
     ]
 
@@ -370,7 +391,7 @@ def list_body(
         elif group is not None:
             empty = empty_state("users", "No Contacts in This List", GROUPS_NOTE)
         else:
-            empty = empty_state("contact", "No Contacts", "Use ⊕ to create the first contact.")
+            empty = empty_state("contact", "No Contacts", "Choose New contact to add someone.")
         return [empty]
     return [
         form(
@@ -416,7 +437,6 @@ def list_pane(
         header = div(".list-header")[
             h2[group.name],
             p[f"{len(group.members)} member{'' if len(group.members) == 1 else 's'}"],
-            p(".secondary")[GROUPS_NOTE],
         ]
     live = live_pane(
         "contacts-live",
@@ -428,6 +448,7 @@ def list_pane(
     if not with_toolbar:
         return live
     menu_items: list[Node] = [
+        menu_item("Select Contacts", icon_name="list-checks", attrs={"data-select-some": True}),
         menu_item("Select All Contacts", icon_name="list-checks", attrs={"data-select-all": True}),
         menu_item("Export All as vCard", icon_name="download", href="/contacts/vcard"),
     ]
@@ -441,6 +462,10 @@ def list_pane(
         ]
     return div(".contacts-list-wrap")[
         div(".pane-toolbar")[
+            a(".icon-button.mobile-only", href="#pane-sidebar", aria_label="Show lists")[
+                icon("panel-left")
+            ],
+            icon("search", class_="contacts-search-icon"),
             input(
                 ".search-field",
                 type="search",
@@ -457,6 +482,11 @@ def list_pane(
                 hx_push_url="false",
             ),
             input(type="hidden", name="list", value=str(scope.group)) if scope.group else None,
+            a(
+                ".icon-button.mobile-only",
+                href="/contacts/new" + scope.qs(),
+                aria_label="New contact",
+            )[icon("user-plus")],
             popover_menu(
                 icon("ellipsis"), menu_items, label="List actions", class_="list-menu", end=True
             ),
@@ -484,7 +514,7 @@ def card(
     notice: str = "",
     display: str = DISPLAY_FIRST_LAST,
 ) -> Element:
-    """A contact as the card shows it: photo or monogram, name, round blue icons per field."""
+    """The contact card with shortcuts for the first available email and phone number."""
     n = contact.names
     fields: list[Node] = []
     for entry in contact.phones:
@@ -589,12 +619,13 @@ def card(
     more = popover_menu(icon("ellipsis"), more_items, label="More", class_="card-menu", end=True)
     return div("#contact-card.contact-card")[
         div(".card-toolbar")[
+            a(".text-button.mobile-only", href=scope.page_url())[icon("chevron-left"), "Contacts"],
             a(
-                ".text-button",
+                ".button",
                 href=scope.edit_url(contact.mid),
                 hx_get=scope.edit_url(contact.mid),
                 hx_target="#pane-detail",
-            )["Edit"],
+            )[icon("pencil"), "Edit"],
             div(".card-toolbar-end")[share, plus, more],
         ],
         div(".card-column")[
@@ -610,6 +641,16 @@ def card(
                     p(".card-sub")[n.company] if n.company and (n.first or n.last) else None,
                 ],
             ],
+            div(".card-actions")[
+                a(".button", href=compose_href(emails[0]))[icon("mail"), "Email"]
+                if emails
+                else None,
+                a(".button", href=tel_href(contact.phones[0].value))[icon("phone"), "Call"]
+                if contact.phones
+                else None,
+            ]
+            if emails or contact.phones
+            else None,
             p(".form-error.card-notice", role="status")[notice] if notice else None,
             ul(".card-fields")[fields],
             div(".card-lists")[
@@ -625,7 +666,7 @@ def card(
 
 
 def no_contact() -> Element:
-    return empty_state("contact", "No Contact Selected")
+    return empty_state("contact", "No Contact Selected", "Choose a name to see contact details.")
 
 
 # ---- the edit form ----------------------------------------------------------------------------
@@ -710,10 +751,10 @@ def _list_section(
         )
     full = not free_slots(slots, rows)
     return div(".edit-section")[
-        h2[title],
+        h2[title] if rows else None,
         body,
         p(".form-error")[error] if error else None,
-        _add_button(f"add:{section_name}", f"add {title.lower()}", disabled=full),
+        _add_button(f"add:{section_name}", f"Add {title.lower()}", disabled=full),
         p(".edit-note")[full_note] if full else None,
     ]
 
@@ -847,7 +888,7 @@ def edit_form(
         else:
             single.append(
                 div(".edit-section.edit-section-closed")[
-                    h2[title], _add_button(f"add:{name}", f"add {title.lower()}")
+                    _add_button(f"add:{name}", f"Add {icon_label.lower()}")
                 ]
             )
     return form(
@@ -862,6 +903,7 @@ def edit_form(
         input(type="hidden", name="cn", value=str(state.change_number)),
         input(type="hidden", name="mid", value=str(mid or 0)),
         input(type="hidden", name="list", value=str(scope.group)) if scope.group else None,
+        input(type="hidden", name="q", value=scope.query) if scope.query else None,
         [input(type="hidden", name="show", value=name) for name in sorted(state.show)],
         input(type="hidden", name="photo_action", value=data.photo_action, data_photo_action=True),
         input(
@@ -877,9 +919,10 @@ def edit_form(
                 hx_get=cancel if mid is not None else None,
                 hx_target="#pane-detail",
             )["Cancel"],
-            button(".text-button.text-button-strong", type="submit")["Save"],
+            button(".button.button-primary", type="submit")["Save"],
         ],
         div(".edit-body")[
+            h2["Edit contact" if contact else "New contact"],
             div(".changed-elsewhere.form-banner", role="alert")[
                 icon("refresh-cw", class_="icon-small"),
                 span[banner],
@@ -898,11 +941,13 @@ def edit_form(
                         type="file",
                         accept="image/*",
                         data_photo_input=True,
-                        tabindex="-1",
                     ),
-                    button(".text-button", type="button", data_photo_remove=True)["Remove"]
-                    if (keeping or shown_photo)
-                    else None,
+                    button(
+                        ".text-button",
+                        type="button",
+                        data_photo_remove=True,
+                        hidden=not (keeping or shown_photo),
+                    )["Remove"],
                     p(".form-error")[errors["photo"]] if "photo" in errors else None,
                 ],
             ],
@@ -940,10 +985,10 @@ def edit_form(
             ),
             single[0],
             div(".edit-section")[
-                h2["Address"],
+                h2["Address"] if address_rows else None,
                 address_rows,
                 p(".form-error")[errors["addresses"]] if "addresses" in errors else None,
-                _add_button("add:address", "add address", disabled=len(data.addresses) >= 3),
+                _add_button("add:address", "Add address", disabled=len(data.addresses) >= 3),
                 p(".edit-note")["Exchange keeps a home, a work and an other address."]
                 if len(data.addresses) >= 3
                 else None,
@@ -1099,7 +1144,7 @@ def detail_page(detail: Node) -> Page:
 
 # ---- settings -----------------------------------------------------------------------------------
 
-SETTINGS_SECTIONS = (SheetSection("general", "General", "/contacts/settings", "contact", "blue"),)
+SETTINGS_SECTIONS = (SheetSection("general", "Names", "/contacts/settings", "contact", "blue"),)
 
 
 def settings_form(prefs: ContactsPrefs, csrf: str, *, saved: bool = False) -> Element:
@@ -1110,8 +1155,9 @@ def settings_form(prefs: ContactsPrefs, csrf: str, *, saved: bool = False) -> El
         action="/contacts/settings",
     )[
         input(type="hidden", name=CSRF_FIELD, value=csrf),
+        p(".edit-note")["Choose how names appear in Contacts on the web."],
         div(".field-row")[
-            label(for_="sort")["Sort Order"],
+            label(for_="sort")["Sort list by"],
             select("#sort.edit-select", name="sort")[
                 [
                     option(value=value, selected=value == prefs.sort)[text]
@@ -1120,19 +1166,19 @@ def settings_form(prefs: ContactsPrefs, csrf: str, *, saved: bool = False) -> El
             ],
         ],
         div(".field-row")[
-            label(for_="display")["Display Order"],
+            label(for_="display")["Show names as"],
             select("#display.edit-select", name="display")[
                 [
-                    option(value=value, selected=value == prefs.display)[text]
-                    for value, text in DISPLAY_CHOICES
+                    option(value=value, selected=value == prefs.display)[
+                        Names(first="Sam", last="Lee").display_by(value)
+                    ]
+                    for value, _ in DISPLAY_CHOICES
                 ]
             ],
         ],
-        p(".edit-note")["Sort Order decides the order and the letters of the list."],
-        p(".edit-note")["Display Order decides how a name is written in the list and on the card."],
         p(".form-banner", role="status")["Saved."] if saved else None,
         div(".settings-actions")[
-            a(".button", href="/contacts")["Cancel"],
+            a(".button", href="/contacts")["Done" if saved else "Cancel"],
             button(".button.button-primary", type="submit")["Save"],
         ],
     ]

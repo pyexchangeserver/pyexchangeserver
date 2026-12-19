@@ -91,7 +91,9 @@ def test_the_account_menu_shows_who_is_signed_in_and_ends_with_sign_out_in_red()
 def test_the_top_bar_shows_the_product_and_the_app_in_its_accent_colour() -> None:
     html = _clean(top_bar(APPS[0], username="a@example.invalid", csrf_token="t"))
     tree = parse(f"<div>{html}</div>")
-    assert tree.xpath('//a[@class="topbar-home"]')[0].text == "Webmail"
+    (home,) = tree.xpath('//a[@class="topbar-home"]')
+    assert home.text_content() == "Webmail"
+    assert home.xpath('.//img[@alt=""]/@src')[0].endswith("/mark.svg")
     assert [(a.get("href"), a.text) for a in tree.xpath('//a[@class="topbar-app"]')] == [
         ("/mail", "Mail")
     ]
@@ -222,7 +224,7 @@ def test_a_live_panes_notice_reloads_the_pane_itself() -> None:
 
 
 # --------------------------------------------------------------------------------------------
-# Look: tokens as measured, light and dark
+# Shared theme and selection rules
 # --------------------------------------------------------------------------------------------
 
 
@@ -230,7 +232,7 @@ def _blocks() -> tuple[str, str]:
     """``(light, dark)``: the first ``:root`` block and the one inside the dark media query."""
     light = TOKENS[TOKENS.index(":root {") : TOKENS.index("@media (prefers-color-scheme: dark)")]
     dark_start = TOKENS.index("@media (prefers-color-scheme: dark)")
-    dark = TOKENS[dark_start : TOKENS.index("/* The app a page belongs to", dark_start)]
+    dark = TOKENS[dark_start : TOKENS.index(".app-mail {", dark_start)]
     return light, dark
 
 
@@ -238,14 +240,12 @@ def test_the_surface_and_text_tokens_have_a_dark_value() -> None:
     light, dark = _blocks()
     for token in (
         "--bg-topbar",
-        "--border-topbar",
+        "--border-input",
         "--bg-content",
         "--bg-sidebar",
-        "--border-sidebar",
         "--bg-raised",
         "--bg-hover",
         "--bg-selected",
-        "--select-fill",
         "--bg-search",
         "--bg-track",
         "--bg-segment",
@@ -273,15 +273,20 @@ def test_every_variable_the_stylesheets_use_is_defined() -> None:
             assert name in defined, f"{path.name} uses {name}, which nothing defines"
 
 
-def test_the_app_accents_are_the_measured_ones() -> None:
+def test_app_colours_and_selection_follow_the_theme() -> None:
     light, dark = _blocks()
-    assert "--app-mail: var(--accent-blue)" in light  # blue
-    assert "--app-contacts: var(--accent-blue)" in light  # blue, not grey
-    assert "--app-calendar: #e30000" in light
-    assert "--app-reminders: #ff9500" in light
-    assert "--app-notes: #e5b000" in light
-    assert "#8e8e93" not in re.findall(r"--app-contacts:[^;]*", TOKENS)[0]
-    assert "--app-calendar: #ff453a" in dark
+    assert "--app-mail: var(--accent-blue)" in light
+    for theme in (light, dark):
+        accents = re.findall(
+            r"--(?:accent-blue|app-(?:contacts|calendar|reminders|notes)): (#[a-f0-9]+)", theme
+        )
+        assert len(set(accents)) == 5
+    for app in APPS:
+        assert f".app-{app.slug} {{ --accent: var(--app-{app.slug}); }}" in TOKENS
+    for border in ("--border-topbar", "--border-sidebar"):
+        assert f"{border}: var(--separator)" in light
+    assert "--select-fill: var(--accent-soft)" in TOKENS
+    assert "--select-text: var(--text)" in TOKENS
 
 
 def test_the_calendar_palette_is_the_seven_measured_colours() -> None:
@@ -298,13 +303,15 @@ def test_the_calendar_palette_is_the_seven_measured_colours() -> None:
     }
 
 
-def test_the_pane_widths_are_iclouds_per_app() -> None:
-    assert (
-        "body.app-mail { --accent: var(--app-mail); --sidebar-width: 229px; --list-width: 380px; }"
-        in TOKENS
-    )
-    assert "--sidebar-width: 249px" in TOKENS and "--sidebar-width: 280px" in TOKENS
-    assert "--sidebar-width: 260px; --list-width: 320px" in TOKENS
+def test_the_panes_have_bounded_fluid_widths_and_collapse_on_phones() -> None:
+    assert "--sidebar-width: clamp(204px, 17vw, 256px)" in TOKENS
+    assert "--list-width: clamp(294px, 26vw, 400px)" in TOKENS
+    assert "body.app-calendar { --sidebar-width: clamp(" in TOKENS
+    assert "body.app-reminders { --sidebar-width: clamp(" in TOKENS
+    assert "body.app-notes { --list-width: clamp(" in TOKENS
+    shell = (CSS / "shell.css").read_text(encoding="utf-8")
+    assert "@media (max-width: 860px)" in shell
+    assert ".panes { grid-template-columns: minmax(0, 1fr); }" in shell
 
 
 def test_the_shell_stylesheet_has_the_component_rules() -> None:
@@ -327,7 +334,7 @@ def test_the_shell_stylesheet_has_the_component_rules() -> None:
         ".changed-elsewhere",
     ):
         assert selector in shell, selector
-    assert "--topbar-height: 44px" in TOKENS
+    assert "--topbar-height: 62px" in TOKENS
     assert "border-radius: var(--radius-m)" in shell  # 10 px selected rows
 
 

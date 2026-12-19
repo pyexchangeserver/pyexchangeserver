@@ -94,6 +94,11 @@ async def test_a_blank_panel_a_to_link_and_the_form_it_posts(mail_web) -> None:
     tree = lxml_html.fromstring(text)
     panel = tree.xpath('//*[@id="compose"]')[0]
     assert len(panel.get("data-compose-id")) == 32
+    assert panel.xpath('.//button[@data-compose="attach"][@type="button"]')
+    assert panel.xpath('.//button[@data-compose="save"][@aria-keyshortcuts="Control+s Meta+s"]')
+    assert panel.xpath('.//button[@data-compose="send"][@type="submit"]/text()') == ["Send"]
+    assert panel.xpath('.//input[@role="combobox"][@aria-controls="compose-suggestions"]')
+    assert panel.xpath('.//ul[@id="compose-suggestions"][@role="listbox"]')
     assert panel.get("data-mid") is None
     fragment = await (
         await harness.client.get("/mail/compose", headers={"HX-Request": "true"})

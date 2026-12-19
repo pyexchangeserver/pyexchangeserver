@@ -235,6 +235,8 @@ async def test_allowed_senders_are_listed_and_can_be_removed(mail_web) -> None:
     page = lxml_html.fromstring(await (await harness.client.get("/mail/settings/viewing")).text())
     listed = page.xpath('//li[@class="sender"]/span[@class="sender-address"]/text()')
     assert listed == ["bob@example.net"]
+    row_form = page.xpath('//li[@class="sender"]/form[@action="/mail/settings/viewing/forget"]')
+    assert len(row_form) == 1 and not row_form[0].xpath("ancestor::form")
     key = page.xpath('//li[@class="sender"]//input[@name="key"]/@value')[0]
     assert key == model.sender_pref_key("bob@example.net")
     for junk in ("mail.threads", "mail.rc.nothex", "mail.rc." + "z" * 32, ""):

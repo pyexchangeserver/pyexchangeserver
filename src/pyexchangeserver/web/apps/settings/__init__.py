@@ -1,1 +1,1 @@
-"""Settings: Signed-in browsers; the other sections arrive later."""
+"""Account preferences, sign-in security, browser sessions and links to app controls."""

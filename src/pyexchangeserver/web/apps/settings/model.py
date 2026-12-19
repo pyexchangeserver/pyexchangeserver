@@ -1,4 +1,4 @@
-"""What Settings -> Signed-in browsers shows, as plain values."""
+"""Browser descriptions and account-wide web preferences."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from ...core.prefs import CLOCK_KEY, TIMEZONE_KEY, WEEK_START_KEY, set_pref
 from ...core.sessions import BrowserRow, list_browsers
 
 #: Checked in order: Edge and Opera also say "Chrome", Chrome also says "Safari".
@@ -64,3 +65,10 @@ def signed_in_browsers(session: Session, user_id: int, current_id_hash: str) -> 
         for r in rows
     ]
     return sorted(browsers, key=lambda b: not b.current)
+
+
+def save_regional(session: Session, user_id: int, zone: str, clock: str, week: str) -> None:
+    """Write all three choices in one transaction. Invalid values roll the whole update back."""
+    set_pref(session, user_id, TIMEZONE_KEY, zone)
+    set_pref(session, user_id, CLOCK_KEY, clock)
+    set_pref(session, user_id, WEEK_START_KEY, week)

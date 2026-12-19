@@ -8,7 +8,24 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from htpy import Element, Node, a, button, div, form, h1, h2, input, label, li, p, span, time, ul
+from htpy import (
+    Element,
+    Node,
+    a,
+    button,
+    div,
+    form,
+    h1,
+    h2,
+    input,
+    label,
+    li,
+    p,
+    progress,
+    span,
+    time,
+    ul,
+)
 from htpy import nav as html_nav
 
 from ...core.components.icons import icon
@@ -90,7 +107,10 @@ def _step_form(
             a(".button.button-primary", href="/settings/two-step")["Set up two-step sign-in"]
             if setup_link
             else None,
-            a(".admin-step-back", href="/")["Back to the apps"],
+            div(".admin-step-back")[
+                a(href="/")["Back to the apps"],
+                a(href="/settings")["Personal settings"],
+            ],
         ]
     ]
 
@@ -101,12 +121,12 @@ def elevate_content(
     return _step_form(
         action="/admin/elevate",
         csrf_token=csrf_token,
-        heading="Open the admin",
+        heading="Server administration",
         lead=(
-            "Your mailbox password and a fresh code, once more: the admin is guarded "
-            "more strictly than your mail."
+            "Enter your mailbox password and a fresh code to manage this server "
+            "and all its accounts."
         ),
-        button_label="Open the admin",
+        button_label="Continue to Admin",
         wanted=wanted,
         error=error,
         setup_link=setup_link,
@@ -118,7 +138,7 @@ def confirm_content(*, csrf_token: str, wanted: str, error: str | None = None) -
         action="/admin/confirm",
         csrf_token=csrf_token,
         heading="Confirm it is you",
-        lead="This changes something. Repeat your password and a fresh code to go on.",
+        lead="Enter your password and a fresh code to authorize changes to this server.",
         button_label="Confirm",
         wanted=wanted,
         error=error,
@@ -162,13 +182,27 @@ PANELS_BY_SLUG = {panel.slug: panel for panel in PANELS}
 
 
 def nav(active: str) -> Element:
-    return html_nav(".admin-nav", aria_label="Admin sections")[
+    groups = {
+        "dashboard": "Server",
+        "queue": "Mail flow",
+        "health": "Operations",
+        "settings": "Administration",
+    }
+    return html_nav("#admin-sections.admin-nav", aria_label="Admin sections")[
         [
-            a(
-                ".sidebar-item.admin-nav-item",
-                {"aria-current": "page"} if panel.slug == active else {},
-                href=panel.path,
-            )[icon(panel.icon), span(".sidebar-item-label")[panel.title]]
+            [
+                span(".admin-nav-heading")[groups[panel.slug]] if panel.slug in groups else None,
+                a(
+                    ".sidebar-item.admin-nav-item",
+                    {"aria-current": "page"} if panel.slug == active else {},
+                    href=panel.path,
+                )[
+                    icon(panel.icon),
+                    span(".sidebar-item-label")[
+                        "Server settings" if panel.slug == "settings" else panel.title
+                    ],
+                ],
+            ]
             for panel in PANELS
         ]
     ]
@@ -184,12 +218,8 @@ def session_box(
             ".admin-session-left",
             data_admin_until=until.isoformat(timespec="seconds") if until else "",
             datetime=until.isoformat(timespec="seconds") if until else "",
-        )[
-            f"Open until {clock_time(until, zone, clock)} if you stay active"
-            if until
-            else "Not open"
-        ],
-        span(".admin-session-sudo")["Changes unlocked for a few minutes"] if sudo else None,
+        )[f"If idle, closes at {clock_time(until, zone, clock)}" if until else "Not open"],
+        span(".admin-session-sudo")["Changes unlocked briefly"] if sudo else None,
         form(".admin-leave", method="post", action="/admin/leave")[
             input(type="hidden", name=CSRF_FIELD, value=csrf_token),
             button(".button", type="submit")[icon("log-out"), " Leave the admin"],
@@ -198,9 +228,18 @@ def session_box(
 
 
 def shell(*, active: str, content: Node, session: Element) -> Element:
-    """The admin's frame: the sidebar (a row of tabs on a phone) beside the page's content."""
+    """The section list is collapsible on small screens, visible by default without JS."""
     return div(".admin-shell")[
-        div(".admin-side")[nav(active), session],
+        div(".admin-side")[
+            button(".admin-nav-toggle", type="button", aria_controls="admin-sections")[
+                icon("menu"),
+                "Admin",
+                icon("chevron-right"),
+                PANELS_BY_SLUG[active].title,
+            ],
+            nav(active),
+            session,
+        ],
         div(".admin-main")[content],
     ]
 
@@ -244,15 +283,15 @@ class HealthSummary:
 
 _STATE_WORDS = {"done": "Done", "todo": "To do", "unknown": "Not known"}
 _HEALTH_WORDS = {
-    "ok": "Everything looks fine.",
-    "warn": "Something needs a look.",
-    "bad": "Something needs attention now.",
+    "ok": "Available checks passed",
+    "warn": "Review warnings",
+    "bad": "Server needs attention",
 }
 
 
 def health_card(summary: HealthSummary) -> Element:
     return div(".admin-card")[
-        h2["Health"],
+        h2[icon("activity"), "Health"],
         p[
             span(
                 ".admin-badge.admin-badge-ok"
@@ -265,23 +304,30 @@ def health_card(summary: HealthSummary) -> Element:
         ul(".admin-facts")[[li[problem] for problem in summary.problems]]
         if summary.problems
         else None,
-        p(".admin-note")["The monitor's results need the helper, which is not running."]
+        p(".admin-note")["Monitor results are unavailable without the helper service."]
         if not summary.helper_present
         else None,
-        a(href="/admin/health")["Open the Health page"],
+        a(href="/admin/health")["View health checks"],
     ]
 
 
 def launch_card(items: Sequence[LaunchItem]) -> Element:
-    return div(".admin-card")[
-        h2["Getting started"],
-        p(".admin-note")[
-            "The steps of a new server, in order. Each links to the page where it is done."
+    done = sum(item.state == "done" for item in items)
+    return div(".admin-card.admin-launch")[
+        div(".admin-launch-title")[
+            h2["Getting started"],
+            span(".admin-note")[f"{done} of {len(items)} done"],
         ],
+        progress(".admin-progress", max=len(items), value=done, aria_label="Server setup"),
+        p(".admin-note")[
+            "Check the DNS records for your domain before you publish MX and start receiving mail."
+        ]
+        if done < len(items)
+        else p(".admin-note")["All setup checks are complete."],
         ul(".admin-checklist")[
             [
                 li(".admin-check.admin-launch-done" if item.state == "done" else ".admin-check")[
-                    icon("circle-check"),
+                    icon("circle-check" if item.state == "done" else "circle"),
                     span(".admin-check-label")[item.label],
                     a(".admin-check-where", href=item.href)[item.where],
                     span(".admin-badge")[_STATE_WORDS.get(item.state, "")],
@@ -304,19 +350,27 @@ def dashboard_content(
 ) -> Element:
     return div(".admin-page")[
         page_head(
-            f"Welcome, {name}" if name else "Welcome", "Everything about this server, in one place."
+            f"Welcome, {name}" if name else "Welcome",
+            "Manage your mail server, domains and accounts.",
         ),
-        div(".admin-grid")[
+        div(".admin-actions")[
+            a(".button.button-primary", href="/admin/users/new")[icon("user-plus"), "New account"],
+            a(".button", href="/admin/domains")[icon("globe"), "Manage domains"],
+            a(".button", href="/settings/app-passwords")[icon("smartphone"), "Connect my devices"],
+        ],
+        div(".admin-dashboard")[
             health_card(health),
             launch_card(launch),
-            div(".admin-card")[
-                h2["Recent activity"],
+            div(".admin-card.admin-recent")[
+                h2[icon("clock"), "Recent activity"],
                 ul(".admin-activity")[
                     [
                         li(".admin-activity-row")[
                             span(".admin-activity-what")[line.action],
                             span(".admin-activity-who")[line.actor],
-                            span(".admin-activity-target")[line.target] if line.target else None,
+                            span(".admin-activity-target")[line.target]
+                            if line.target and line.target != line.actor
+                            else None,
                             span(".admin-activity-when")[clock_time(line.at, zone, clock)],
                         ]
                         for line in lines

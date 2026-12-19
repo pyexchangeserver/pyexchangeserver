@@ -54,6 +54,8 @@ async def test_the_page_is_three_panes_with_lists_letters_and_the_note(
     ]
     side = tree.xpath('//nav[@id="pane-sidebar"]')[0].text_content()
     assert "All Contacts" in side and "Navy" in side
+    assert tree.xpath('//nav[@id="pane-sidebar"]//a[@href="/contacts/new"]')
+    assert tree.xpath('//a[@href="#pane-sidebar"]') and tree.xpath('//a[@href="#pane-list"]')
     assert "not on the iPhone" in side
     rows = tree.xpath('//a[contains(@class,"contact-row")]')
     assert [r.get("data-mid") for r in rows] == [str(ids[k]) for k in ("acme", "grace", "alan")]
@@ -113,16 +115,38 @@ async def test_a_card_shows_the_fields_with_links_and_is_a_fragment_for_htmx(
     hrefs = [a.get("href") for a in tree.xpath("//a")]
     assert "tel:+15550112" in hrefs
     assert "/mail/compose?to=grace@navy.example" in hrefs
+    assert tree.xpath('//div[@class="card-actions"]/a/@href') == [
+        "/mail/compose?to=grace@navy.example",
+        "tel:+15550112",
+    ]
+    assert tree.xpath('//div[@class="card-toolbar"]/a[@href="/contacts"]')
     assert any(h and h.startswith("https://maps.apple.com/?q=1%20Main%20St") for h in hrefs)
     assert "https://navy.example" in hrefs  # a bare host gets https://
     assert f"/contacts/c/{mid}/photo" in [i.get("src") for i in tree.xpath("//img")]
     assert "December 9, 1906" in text and "Rear Admiral" in text and "Invented COBOL." in text
     page = await (await browser.get(f"/contacts/c/{mid}")).text()
     assert "<html" in page and 'aria-current="true"' in page  # the row is selected
+    assert parse(page).xpath(f'//a[@data-mid="{mid}"]/img[@loading="lazy"]/@src') == [
+        f"/contacts/c/{mid}/photo"
+    ]
     assert_clean_markup(page)
     photo = await browser.get(f"/contacts/c/{mid}/photo")
     assert photo.status == 200 and photo.headers["Content-Type"] == "image/png"
     assert (await photo.read()).startswith(b"\x89PNG")
+
+
+async def test_new_contact_starts_with_mobile_and_email_and_keeps_search(
+    make_web: WebFactory,
+) -> None:
+    harness = await make_web()
+    browser = await browser_of(harness)
+    page = parse(await (await browser.get("/contacts/new?q=hopper")).text())
+    edit = page.xpath('//form[@id="contact-form"]')[0]
+    assert edit.xpath('.//input[@name="q"]/@value') == ["hopper"]
+    assert edit.xpath('.//select[@name="phone_slot"]/option[@selected]/@value') == ["MobilePhone"]
+    assert edit.xpath('.//select[@name="email_slot"]/option[@selected]/@value') == ["EmailAddress1"]
+    assert edit.xpath('.//input[@name="phone_value"]/@value') == [""]
+    assert edit.xpath('.//input[@name="email_value"]/@value') == [""]
 
 
 async def test_the_edit_form_offers_only_free_slots_and_says_so_when_full(
@@ -393,8 +417,10 @@ async def test_a_list_row_keeps_the_space_between_first_name_and_bold_surname(
     ids = await _seed(box_of(harness))
     tree = parse(await (await harness.client.get("/contacts")).text())
     row = tree.xpath(f'//a[@data-mid="{ids["grace"]}"]')[0]
-    assert [child.get("class") for child in row] == ["contact-name"]  # no bare text in the flex row
-    assert row.text_content() == "Grace Hopper"
+    assert not row.text and all(not child.tail for child in row)  # no bare text in the flex row
+    assert row.xpath('./span[@aria-hidden="true"]')[0].text == "GH"
+    name = row.xpath('./span[@class="contact-summary"]/span[@class="contact-name"]')[0]
+    assert name.text_content() == "Grace Hopper"
     assert row.xpath('.//span[@class="surname"]')[0].text == "Hopper"
 
 

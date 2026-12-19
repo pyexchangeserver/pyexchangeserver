@@ -6,7 +6,7 @@
    .s-N        spans N rows (1..96).
    .c-K-N      is column K of N side by side (N = 1..6; 60 divides by every N, so the slices are
                exact): it starts at column (K-1) * 60/N + 1 and spans 60/N columns.
-   .cal-<colour>  Apple's seven calendar colours; sets --cal-colour (the event's accent) and
+   .cal-<colour>  seven calendar colours; sets --cal-colour (the event's accent) and
                --cal-tint (its background), light and dark. */
 
 .cal-grid {
@@ -228,22 +228,22 @@
 .c-5-6 { grid-column: 41 / span 10; }
 .c-6-6 { grid-column: 51 / span 10; }
 
-/* The seven calendar colours are the measured ones (tokens.css --cal-*). --cal-colour is the
-   calendar's colour, --cal-tint an event's background (20 % of it), --cal-ink its text. */
-.cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-red) 65%, black); }
-.cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-orange) 65%, black); }
-.cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-yellow) 65%, black); }
-.cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-green) 65%, black); }
-.cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-blue) 65%, black); }
-.cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-purple) 65%, black); }
-.cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 20%, transparent); --cal-ink: color-mix(in srgb, var(--cal-brown) 65%, black); }
+/* Preserve the assigned calendar colour on the edge. Mix text against the current
+   theme foreground so even events with a yellow or green label remain legible. */
+.cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-red) 34%, var(--text)); }
+.cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-orange) 34%, var(--text)); }
+.cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-yellow) 34%, var(--text)); }
+.cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-green) 34%, var(--text)); }
+.cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-blue) 34%, var(--text)); }
+.cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-purple) 34%, var(--text)); }
+.cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 12%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-brown) 34%, var(--text)); }
 
 @media (prefers-color-scheme: dark) {
-  .cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-red) 60%, white); }
-  .cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-orange) 60%, white); }
-  .cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-yellow) 60%, white); }
-  .cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-green) 60%, white); }
-  .cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-blue) 60%, white); }
-  .cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-purple) 60%, white); }
-  .cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 30%, transparent); --cal-ink: color-mix(in srgb, var(--cal-brown) 60%, white); }
+  .cal-red { --cal-colour: var(--cal-red); --cal-tint: color-mix(in srgb, var(--cal-red) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-red) 28%, var(--text)); }
+  .cal-orange { --cal-colour: var(--cal-orange); --cal-tint: color-mix(in srgb, var(--cal-orange) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-orange) 28%, var(--text)); }
+  .cal-yellow { --cal-colour: var(--cal-yellow); --cal-tint: color-mix(in srgb, var(--cal-yellow) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-yellow) 28%, var(--text)); }
+  .cal-green { --cal-colour: var(--cal-green); --cal-tint: color-mix(in srgb, var(--cal-green) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-green) 28%, var(--text)); }
+  .cal-blue { --cal-colour: var(--cal-blue); --cal-tint: color-mix(in srgb, var(--cal-blue) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-blue) 28%, var(--text)); }
+  .cal-purple { --cal-colour: var(--cal-purple); --cal-tint: color-mix(in srgb, var(--cal-purple) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-purple) 28%, var(--text)); }
+  .cal-brown { --cal-colour: var(--cal-brown); --cal-tint: color-mix(in srgb, var(--cal-brown) 19%, var(--bg-content)); --cal-ink: color-mix(in srgb, var(--cal-brown) 28%, var(--text)); }
 }

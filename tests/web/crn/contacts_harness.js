@@ -17,10 +17,12 @@ const extra = {};
 const action = { value: "keep" };
 const data = { value: "" };
 const preview = { tagName: "SPAN", replaced: null, replaceWith(node) { this.replaced = node; } };
+const remove = { hidden: true, closest: () => form };
 const form = {
+  elements: { namedItem: (name) => ({ value: name === "first" ? "Ada" : "Lovelace" }) },
   classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); } },
   querySelector: (s) => ({ "[data-photo-action]": action, "[data-photo-data]": data, "[data-photo-preview]": preview,
-    "[data-selection-bar]": bar, })[s] || null,
+    "[data-photo-remove]": remove, "[data-selection-bar]": bar, })[s] || null,
   querySelectorAll: (s) => (s === ".contact-check" ? boxes : s === ".contact-check:checked" ? boxes.filter((b) => b.checked) : []),
 };
 const count = { textContent: "" };
@@ -35,9 +37,17 @@ global.document = { addEventListener: add("document"), body: { addEventListener:
   querySelectorAll: (s) => (s === "#contacts-selection .contact-check:checked" ? boxes.filter((b) => b.checked) : []) };
 eval(fs.readFileSync(process.argv[2], "utf8"));
 (async () => {
-  if (config.scenario === "photo") {
+  if (config.scenario === "photo" || config.scenario === "remove-photo") {
     const input = { matches: (s) => s === "[data-photo-input]", files: [{}], value: "x", closest: () => form };
     for (const fn of listeners.document.change || []) await fn({ target: input });
+    if (config.scenario === "remove-photo") {
+      extra.can_remove = !remove.hidden;
+      preview.tagName = "IMG";
+      const target = { closest: (s) => (s === "[data-photo-remove]" ? remove : null) };
+      for (const fn of listeners.document.click || []) fn({ target });
+      extra.initials = preview.replaced.textContent;
+      extra.removed = remove.hidden;
+    }
   } else {
     const trigger = { closest: (s) => (s === "[data-select-all]" ? {} : null) };
     const clear = { closest: (s) => (s === "[data-selection-clear]" ? {} : null) };
@@ -49,6 +59,17 @@ eval(fs.readFileSync(process.argv[2], "utf8"));
     };
     if (config.scenario === "select") {
       for (const fn of listeners.document.click || []) fn({ target: trigger });
+    } else if (config.scenario === "pick") {
+      const choose = { closest: (s) => (s === "[data-select-some]" ? {} : null) };
+      for (const fn of listeners.document.click || []) fn({ target: choose });
+      extra.initial = boxes.map((b) => b.checked);
+      const item = { querySelector: () => ({ click: () => { boxes[1].checked = true; } }) };
+      const row = { closest: (s) => (s === ".contact-item" || s === ".selecting .contact-row[data-mid]" ? item : null) };
+      for (const fn of listeners.document.click || []) {
+        fn({ target: row, preventDefault() { extra.stayed = true; }, stopPropagation() {} });
+      }
+      for (const fn of listeners.document.change || []) fn({ target: box });
+      extra.exported = sent("contacts-export");
     } else if (config.scenario === "export") {
       for (const fn of listeners.document.click || []) fn({ target: trigger });
       boxes[1].checked = false;

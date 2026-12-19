@@ -186,6 +186,15 @@ const json = (status, body) => Promise.resolve({ status, json: async () => body 
     compose.editor.html = "<div>typed</div>";
     compose.requestClose();
     compose.choose("save");
+  } else if (scenario === "save-now") {
+    globalThis.fetch = (url, init) => {
+      log.fetches.push({ url, body: init.body });
+      return json(200, { ok: true, mid: 5, cn: 2, attachments: [] });
+    };
+    compose.editor.html = "<div>Remember this</div>";
+    compose.saveNow();
+    await settle();
+    compose.saveNow(); // already saved
   } else if (scenario === "save-ok") {
     globalThis.fetch = (url, init) => {
       log.fetches.push({ url, body: init && init.body });
@@ -320,6 +329,13 @@ def panel(scenario: str) -> dict:
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_explicit_save_keeps_the_editor_open_without_duplicate_saves() -> None:
+    found = panel("save-now")
+    assert found["mid"] == 5 and not found["closed"] and not found["panelRemoved"]
+    assert found["status"] == "Draft saved"
+    assert [f.split(" ")[0] for f in found["fetches"]] == ["/mail/compose/save"]
 
 
 def test_the_save_choice_closes_and_says_saved_only_when_the_save_worked() -> None:

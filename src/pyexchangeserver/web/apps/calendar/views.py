@@ -455,46 +455,58 @@ def _invitations(ctx: PageContext) -> Element:
 
 
 def sidebar(ctx: PageContext) -> Element:
-    top_menu = popover_menu(
-        icon("ellipsis"),
-        [
-            menu_item("Settings", icon_name="settings", href="/calendar/settings"),
-            menu_item(
-                "Go to Date\u2026",
-                icon_name="calendar-days",
-                href=f"{page_url(ctx.spec.view, ctx.spec.day)}#goto",
-            ),
-        ],
-        label="Calendar options",
-        class_="cal-top-menu",
-    )
+    view, day = ctx.spec.view, ctx.spec.day
     return aside("#cal-sidebar.cal-sidebar", aria_label="Calendars")[
         div(".cal-sidebar-top")[
-            a(".menu-button", href="/calendar", aria_label="Calendar")[icon("calendar")],
-            _invitations(ctx),
-            top_menu,
-        ],
-        div(".cal-sidebar-heading")[
             h2["Calendar"],
+            _invitations(ctx),
+            a(".menu-button", href="/calendar/settings", aria_label="Calendar settings")[
+                icon("settings")
+            ],
             a(
-                ".cal-add-calendar",
-                href=page_url(ctx.spec.view, ctx.spec.day, query=ctx.spec.query, new_calendar=True),
-                aria_label="Add Calendar",
-            )[icon("circle-plus")],
+                ".menu-button.cal-mobile",
+                href=ctx.url if ctx.sidebar_form else "#cal-pane",
+                aria_label="Return to calendar",
+            )[icon("x")],
         ],
-        _calendar_form(ctx, None) if ctx.sidebar_form == "new" else None,
-        ul(".cal-list")[[_calendar_row(ctx, info) for info in ctx.data.calendars]],
+        form(".cal-search", method="get", action="/calendar", role="search")[
+            input(type="hidden", name="view", value=view),
+            input(type="hidden", name="date", value=day.isoformat()),
+            icon("search"),
+            input(
+                ".search-field",
+                type="search",
+                name="q",
+                value=ctx.spec.query,
+                placeholder="Search events",
+                aria_label="Search events",
+            ),
+        ],
+        mini_month(ctx),
         form(".cal-goto", id="goto", method="get", action="/calendar")[
             label(".visually-hidden", for_="goto-date")["Go to date"],
-            input(type="hidden", name="view", value=ctx.spec.view),
+            input(type="hidden", name="view", value=view),
             input(
                 "#goto-date",
                 type="date",
                 name="date",
-                value=ctx.spec.day.isoformat(),
+                value=day.isoformat(),
                 aria_label="Go to date",
             ),
             button(".button", type="submit")["Go"],
+        ],
+        div(".cal-sidebar-heading.sidebar-section-title")[
+            h2["Calendars"],
+            a(
+                ".cal-add-calendar",
+                href=page_url(view, day, query=ctx.spec.query, new_calendar=True),
+                aria_label="Add Calendar",
+            )[icon("plus")],
+        ],
+        _calendar_form(ctx, None) if ctx.sidebar_form == "new" else None,
+        ul(".cal-list")[[_calendar_row(ctx, info) for info in ctx.data.calendars]],
+        a(".cal-zone", href="/calendar/settings?section=formats")[
+            icon("globe"), span[ctx.zone.key.replace("_", " ")]
         ],
     ]
 
@@ -521,51 +533,43 @@ def toolbar(ctx: PageContext) -> Element:
         for label in ("day", "week", "month")
     ]
     return header(".cal-toolbar")[
+        a(
+            ".cal-mobile.cal-nav-button",
+            href="#cal-sidebar",
+            aria_label="Show calendars and search",
+        )[icon("panel-left")],
         h1(".cal-title")[
             span(".cal-title-month")[MONTH_NAMES[day.month - 1]],
             " ",
             span(".cal-title-year")[str(day.year)],
         ],
-        div(".cal-toolbar-centre")[segmented_control(segments, view, label="Calendar view")],
-        div(".cal-toolbar-right")[
-            nav(".cal-nav", aria_label="Navigate")[
-                pane_link(
-                    page_url(view, shifted(view, day, -1), query=query),
-                    icon("chevron-left"),
-                    class_="cal-nav-button",
-                    label="Previous",
-                ),
-                pane_link(
-                    page_url(view, ctx.today, query=query),
-                    "Today",
-                    class_="cal-nav-today",
-                ),
-                pane_link(
-                    page_url(view, shifted(view, day, 1), query=query),
-                    icon("chevron-right"),
-                    class_="cal-nav-button",
-                    label="Next",
-                ),
-            ],
-            form(".cal-search", method="get", action="/calendar", role="search")[
-                input(type="hidden", name="view", value=view),
-                input(type="hidden", name="date", value=day.isoformat()),
-                input(
-                    ".search-field",
-                    type="search",
-                    name="q",
-                    value=query,
-                    placeholder="Search",
-                    aria_label="Search events",
-                ),
-            ],
-            panel_link(
-                new_event_url(day),
-                icon("plus"),
-                class_="cal-add",
-                label="New event",
+        nav(".cal-nav", aria_label="Navigate")[
+            pane_link(
+                page_url(view, shifted(view, day, -1), query=query),
+                icon("chevron-left"),
+                class_="cal-nav-button",
+                label="Previous",
+            ),
+            pane_link(
+                page_url(view, ctx.today, query=query),
+                "Today",
+                class_="cal-nav-today",
+            ),
+            pane_link(
+                page_url(view, shifted(view, day, 1), query=query),
+                icon("chevron-right"),
+                class_="cal-nav-button",
+                label="Next",
             ),
         ],
+        div(".cal-toolbar-centre")[segmented_control(segments, view, label="Calendar view")],
+        panel_link(
+            new_event_url(day),
+            icon("plus"),
+            span["New event"],
+            class_="button button-primary cal-add",
+            label="New event",
+        ),
     ]
 
 
@@ -622,11 +626,11 @@ def _timed_block(ctx: PageContext, block: Block) -> Element:
     classes = _event_classes(
         ctx, row, f"r-{first}", f"s-{block.span}", f"c-{block.slice}-{block.slices}"
     )
-    return a(_event_attrs(ctx, row), class_=classes)[
+    when = time_range(row.start, row.end, ctx.zone, ctx.clock)
+    description = f"{row.title or '(No title)'}, {when}"
+    return a(_event_attrs(ctx, row), class_=classes, title=description, aria_label=description)[
         span(".cal-event-title")[row.title or "(No title)"],
-        span(".cal-event-time")[time_range(row.start, row.end, ctx.zone, ctx.clock)]
-        if block.span >= 3
-        else None,
+        span(".cal-event-time")[when] if block.span >= 3 else None,
         span(".cal-event-where")[row.location] if row.location and block.span >= 5 else None,
         span(".cal-resize", aria_hidden="true") if row.movable else None,
     ]
@@ -641,14 +645,12 @@ def _chip(ctx: PageContext, row: EventRow) -> Element:
 NOW_OFFSETS = 15  # the classes ``.now-off-0`` ... ``.now-off-14`` (minutes past the row's start)
 
 
-def _now_line(ctx: PageContext) -> Element:
+def _now_placement(ctx: PageContext) -> str:
+    """The time label in the gutter and the line on today's events share a minute slot."""
     local = ctx.now.astimezone(ctx.zone)
     minutes = local.hour * 60 + local.minute
     row, offset = minutes // 15 + 1, minutes % 15
-    return div(
-        {"class": cls("cal-now", f"r-{min(row, 96)}", "s-1", f"now-off-{offset}")},
-        aria_hidden="true",
-    )[span(".cal-now-label")[clock_time(ctx.now, ctx.zone, ctx.clock)]]
+    return cls(f"r-{min(row, 96)}", "s-1", f"now-off-{offset}")
 
 
 def _day_column(ctx: PageContext, day: date) -> Element:
@@ -666,7 +668,9 @@ def _day_column(ctx: PageContext, day: date) -> Element:
     )[
         div(".cal-grid")[
             [_timed_block(ctx, block) for block in blocks],
-            _now_line(ctx) if is_today else None,
+            div(class_=cls("cal-now", _now_placement(ctx)), aria_hidden="true")
+            if is_today
+            else None,
         ]
     ]
 
@@ -677,7 +681,7 @@ NOW_LABEL_REACH = 18
 
 def covered_hour(ctx: PageContext) -> int | None:
     """The hour label the red now-label sits on (the one it is within :data:`NOW_LABEL_REACH`
-    minutes of), when today is on the page; ``None`` otherwise. iCloud hides that label."""
+    minutes of), when today is on the page; ``None`` otherwise."""
     first, after = ctx.spec.days(ctx.week_start)
     if not first <= ctx.today < after or ctx.spec.view == "month":
         return None
@@ -691,13 +695,21 @@ def covered_hour(ctx: PageContext) -> int | None:
 
 def _hours(ctx: PageContext) -> Element:
     covered = covered_hour(ctx)
+    first, after = ctx.spec.days(ctx.week_start)
     return div(".cal-hours", aria_hidden="true")[
         [
             div({"class": cls("cal-hour", "is-covered" if hour == covered else "")})[
                 span(".cal-hour-label")[hour_label(hour, ctx.clock) if hour else ""]
             ]
             for hour in range(24)
+        ],
+        div(".cal-now-track")[
+            span(class_=cls("cal-now-label", _now_placement(ctx)))[
+                clock_time(ctx.now, ctx.zone, ctx.clock)
+            ]
         ]
+        if first <= ctx.today < after
+        else None,
     ]
 
 
@@ -794,6 +806,7 @@ def _month_cell(ctx: PageContext, day: date, month: int) -> Element:
             "class": cls(
                 "cal-cell",
                 "is-other-month" if day.month != month else "",
+                "is-weekend" if day.weekday() >= 5 else "",
                 "is-today" if day == ctx.today else "",
             )
         },
@@ -803,6 +816,7 @@ def _month_cell(ctx: PageContext, day: date, month: int) -> Element:
             page_url("day", day, query=ctx.spec.query),
             label_text,
             class_="cal-cell-num",
+            label=f"{day_name(day, short=False)}, {month_day(day)}",
         ),
         ul(".cal-cell-allday")[[_month_chip(ctx, row) for row in shown if row.all_day]]
         if any(row.all_day for row in shown)
@@ -875,7 +889,7 @@ def _results(ctx: PageContext) -> Element:
 
 
 # --------------------------------------------------------------------------------------------
-# Mini month (Day view)
+# Date navigator
 # --------------------------------------------------------------------------------------------
 
 
@@ -883,6 +897,8 @@ def mini_month(ctx: PageContext) -> Element:
     day = ctx.spec.day
     first, after = view_days("month", day, ctx.week_start)
     days = [first + timedelta(days=n) for n in range((after - first).days)]
+    view = ctx.spec.view
+    week_start, week_end = ctx.spec.days(ctx.week_start)
     previous = shifted("month", month_first(day), -1)
     following = shifted("month", month_first(day), 1)
     return div(".cal-mini")[
@@ -893,13 +909,13 @@ def mini_month(ctx: PageContext) -> Element:
                 span(".cal-title-year")[str(day.year)],
             ],
             pane_link(
-                page_url("day", previous),
+                page_url(view, previous),
                 icon("chevron-left"),
                 class_="cal-nav-button",
                 label="Previous month",
             ),
             pane_link(
-                page_url("day", following),
+                page_url(view, following),
                 icon("chevron-right"),
                 class_="cal-nav-button",
                 label="Next month",
@@ -909,11 +925,13 @@ def mini_month(ctx: PageContext) -> Element:
             [span(".cal-mini-dayname")[day_name(d)[0]] for d in days[:7]],
             [
                 pane_link(
-                    page_url("day", d),
+                    page_url("week" if view == "week" else "day", d),
                     span(".cal-mini-num")[str(d.day)],
                     span(".cal-mini-dot") if d in ctx.data.dots else None,
+                    label=f"{day_name(d, short=False)}, {month_day(d)}",
                     class_=cls(
                         "cal-mini-day",
+                        "in-week" if view == "week" and week_start <= d < week_end else "",
                         "is-other-month" if d.month != day.month else "",
                         "is-today" if d == ctx.today else "",
                         "is-current" if d == day else "",
@@ -1305,7 +1323,7 @@ def edit_panel(
                     type="text",
                     name="title",
                     value=data.title,
-                    placeholder="New Event",
+                    placeholder="Event title",
                     aria_label="Title",
                     autofocus=True,
                 ),
@@ -1316,7 +1334,7 @@ def edit_panel(
                     type="text",
                     name="location",
                     value=data.location,
-                    placeholder="Location or Video Call",
+                    placeholder="Location or video call",
                     aria_label="Location",
                 ),
                 _field_error(errors, "location"),
@@ -1605,7 +1623,6 @@ def _skipped_notice(ctx: PageContext) -> Node:
 def calendar_pane(ctx: PageContext) -> Element:
     """The live pane: everything of the page that follows the data."""
     panel = ctx.panel if ctx.panel is not None else empty_panel()
-    day_view = ctx.spec.view == "day" and ctx.data.results is None
     return live_pane(
         "cal-pane",
         url=ctx.url,
@@ -1616,7 +1633,7 @@ def calendar_pane(ctx: PageContext) -> Element:
             div(".cal-main")[
                 toolbar(ctx), _skipped_notice(ctx), section(".cal-view-wrap")[_view_body(ctx)]
             ],
-            aside("#cal-aside.cal-aside")[mini_month(ctx) if day_view else None, panel],
+            aside("#cal-aside.cal-aside", aria_label="Event details")[panel],
         ],
     )
 
@@ -1636,11 +1653,9 @@ def calendar_page(ctx: PageContext, *, overlay: Node = None) -> Page:
 
 SETTINGS_SECTIONS = (
     SheetSection(
-        "appearance", "Appearance", "/calendar/settings?section=appearance", "calendar", "red"
+        "appearance", "Week start", "/calendar/settings?section=appearance", "calendar", "red"
     ),
-    SheetSection(
-        "formats", "Formats & Time Zone", "/calendar/settings?section=formats", "globe", "blue"
-    ),
+    SheetSection("formats", "Time", "/calendar/settings?section=formats", "globe", "blue"),
     SheetSection("events", "Events", "/calendar/settings?section=events", "bell", "orange"),
 )
 
@@ -1665,10 +1680,10 @@ def settings_content(
             zones.insert(0, timezone)
         fields: list[Node] = [
             div(".field")[
-                label(for_="set-clock")["Hours displayed"],
+                label(for_="set-clock")["Time format"],
                 select("#set-clock", name="clock")[
-                    option(value="12", selected=clock == "12")["12-hour"],
-                    option(value="24", selected=clock == "24")["24-hour"],
+                    option(value="12", selected=clock == "12")["12-hour (2:30 PM)"],
+                    option(value="24", selected=clock == "24")["24-hour (14:30)"],
                 ],
             ],
             div(".field")[
@@ -1709,6 +1724,13 @@ def settings_content(
     return form(".cal-settings-form", method="post", action=action)[
         input(type="hidden", name=CSRF_FIELD, value=csrf_token),
         input(type="hidden", name="section", value=section_key),
+        p(".cal-settings-intro")[
+            "These preferences apply across webmail. Manage them together in ",
+            a(href="/settings#regional")["Time & region"],
+            ".",
+        ]
+        if section_key != "events"
+        else p(".cal-settings-intro")["Use these defaults for new events you create on the web."],
         p(".form-error", role="alert")[error] if error else None,
         fields,
         button(".button.button-primary", type="submit")["Save"],

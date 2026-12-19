@@ -110,10 +110,9 @@
     for (const row of document.querySelectorAll(".mail-row")) {
       const on = selected.has(row.getAttribute("data-mid"));
       row.classList.toggle("is-selected", on);
-      if (on) {
-        row.setAttribute("aria-selected", "true");
-      } else {
-        row.removeAttribute("aria-selected");
+      const pick = row.nextElementSibling;
+      if (pick && pick.hasAttribute("data-mail-pick")) {
+        pick.setAttribute("aria-pressed", String(on));
       }
     }
     syncSelection();
@@ -122,7 +121,16 @@
   document.addEventListener(
     "click",
     (event) => {
-      const row = event.target.closest ? event.target.closest(".mail-row") : null;
+      if (!event.target.closest) {
+        return;
+      }
+      if (event.target.closest(".mail-selection [data-clear-selection]")) {
+        selected.clear();
+        paintSelection();
+        return;
+      }
+      const pick = event.target.closest(".mail-row-item > [data-mail-pick]");
+      const row = pick ? pick.previousElementSibling : event.target.closest(".mail-row");
       if (!row) {
         return;
       }
@@ -138,7 +146,7 @@
           selected.add(r.getAttribute("data-mid"));
         }
         paintSelection();
-      } else if (event.metaKey || event.ctrlKey) {
+      } else if (pick || event.metaKey || event.ctrlKey) {
         event.preventDefault();
         event.stopPropagation();
         if (selected.has(mid)) {
@@ -308,7 +316,8 @@
     // there must not trash the message behind it.
     if (
       (target && target.closest && target.closest("#compose, [role=dialog], [role=alertdialog]")) ||
-      document.querySelector("#compose, .dialog-backdrop")
+      document.querySelector("#compose, .dialog-backdrop") ||
+      document.querySelector(".sheet-backdrop")
     ) {
       return;
     }
@@ -328,7 +337,7 @@
         break;
       case "Delete":
       case "Backspace":
-        handled = press("delete");
+        handled = press(selected.size ? "delete-selected" : "delete");
         break;
       case "ArrowDown":
         move(1);
@@ -339,11 +348,21 @@
         handled = true;
         break;
       case "Escape":
-        handled = press("close");
+        if (selected.size) {
+          selected.clear();
+          paintSelection();
+          handled = true;
+        } else {
+          handled = press("close");
+        }
         break;
       case "/": {
         const field = document.querySelector('[data-shortcut-target="search"]');
         if (field) {
+          if (selected.size) {
+            selected.clear();
+            paintSelection();
+          }
           field.focus();
           handled = true;
         }
@@ -477,23 +496,18 @@
     }
   });
 
-  // ---- the selection drives the toolbar of an empty reader; menus show what fits the row ------
+  // ---- the selection drives the list toolbar and the empty reader ------
 
   function syncSelection() {
+    const bar = document.querySelector(".mail-selection");
+    if (bar) {
+      bar.hidden = !selected.size;
+      bar.querySelector("[data-selection-count]").textContent = selected.size + " selected";
+    }
     const empty = document.querySelector(".reader-empty");
     if (empty) {
       const enabled = selected.size > 0;
-      for (const control of empty.querySelectorAll("[data-needs-selection], [data-needs-open]")) {
-        const usable = enabled && control.hasAttribute("data-needs-selection");
-        control.classList.toggle("is-disabled", !usable);
-        if (control.matches("button")) {
-          control.disabled = !usable;
-        } else if (usable) {
-          control.removeAttribute("aria-disabled");
-        } else {
-          control.setAttribute("aria-disabled", "true");
-        }
-      }
+      empty.classList.toggle("has-selection", enabled);
       const title = empty.querySelector("[data-empty-title]");
       if (title) {
         title.textContent =
@@ -503,10 +517,6 @@
               ? "1 Message Selected"
               : selected.size + " Messages Selected";
       }
-    }
-    const menu = document.querySelector(".reader-more");
-    if (menu) {
-      menu.classList.toggle("is-disabled", !!empty && selected.size === 0);
     }
   }
 
@@ -554,11 +564,15 @@
     if (!header) {
       return;
     }
-    fetch("/mail/mids?" + header.getAttribute("data-select-params"), {
+    const key = listIdentity();
+    fetch("/mail/mids?" + key, {
       credentials: "same-origin",
     })
       .then((response) => (response.ok ? response.text() : ""))
       .then((text) => {
+        if (key !== listIdentity()) {
+          return; // the user switched folders before the response arrived
+        }
         selected.clear();
         for (const mid of text.split(",")) {
           if (mid !== "") {
@@ -740,6 +754,7 @@
   });
 
   function start() {
+    document.documentElement?.classList.add("mail-enhanced");
     forgetSelectionOfAnotherList();
     updateTitle();
     markOpenRow();

@@ -47,6 +47,14 @@ def test_a_photo_is_cropped_square_and_shrunk_until_it_fits_48kb() -> None:
 
 
 @pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_remove_a_newly_selected_photo_restores_the_initials_before_saving() -> None:
+    out = _run("remove-photo")
+    assert out["can_remove"] and out["removed"]
+    assert out["action"] == "remove" and out["length"] == 0
+    assert out["initials"] == "AL"
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
 def test_a_photo_that_cannot_be_made_small_enough_is_refused_and_nothing_is_set() -> None:
     out = _run("photo", density=100.0)
     assert out["action"] == "keep" and out["length"] == 0
@@ -59,6 +67,14 @@ def test_select_all_shows_the_bar_and_checks_every_row() -> None:
     assert out["selecting"] and out["bar"] is False
     assert out["checked"] == [True, True, True] and out["count"] == "3 selected"
     assert out["needs_after_select"] == [False, False]  # Export and Delete have something to act on
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_pick_contacts_starts_empty_and_tapping_a_row_selects_it_without_opening_it() -> None:
+    out = _run("pick")
+    assert out["selecting"] and out["initial"] == [False, False, False]
+    assert out["stayed"] and out["count"] == "1 selected"
+    assert out["exported"] == [["mid", "12"]]
 
 
 @pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)

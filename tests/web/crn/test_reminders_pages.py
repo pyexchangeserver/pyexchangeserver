@@ -77,6 +77,14 @@ async def test_the_page_has_smart_lists_with_counts_my_lists_and_add_list(
     ]
     sidebar = tree.xpath('//nav[@id="pane-sidebar"]')[0].text_content()
     assert "My Lists" in sidebar and "Shopping" in sidebar and "Add List" in sidebar
+    assert tree.xpath('//nav[@id="pane-sidebar"]//a[@href="/settings#regional"]')
+    assert tree.xpath('//section[@id="pane-main"]//a[@href="#pane-sidebar"]')
+    assert tree.xpath('//form[@data-quick-add]//button[@type="submit"]')
+    assert tree.xpath('//h2[@class="reminder-section-title"]/text()') == [
+        "Overdue",
+        "Due today",
+        "No due date",
+    ]
     assert tree.xpath('//h1[@class="list-title"]/text()') == ["All"]
     titles = [t.text for t in tree.xpath('//span[@class="reminder-title"]')]
     assert titles == ["Overdue", "Today", "Someday"]
@@ -97,6 +105,13 @@ async def test_a_list_page_shows_its_colour_and_hides_completed_until_asked(
     assert page.xpath('//div[contains(@class,"reminders-live")][contains(@class,"list-green")]')
     assert [t.text for t in page.xpath('//span[@class="reminder-title"]')] == ["Bread"]
     shown = parse(await (await browser.get(f"/reminders?list={created.fid}&completed=1")).text())
+    # A refresh replaces both the sidebar and the list. Search must keep its cursor and scope.
+    search = shown.xpath('//form[@role="search"][@action="/reminders"]')[0]
+    assert search.get("hx-target") == "#reminders-live"
+    assert not search.xpath('ancestor::*[@id="reminders-live" or @id="pane-sidebar"]')
+    assert search.xpath('.//input[@name="list"]/@value') == [str(created.fid)]
+    assert search.xpath('.//input[@name="completed"]/@value') == ["1"]
+    assert "Shopping" in shown.xpath('//*[@id="quick-target"]')[0].text_content()
     assert [t.text for t in shown.xpath('//span[@class="reminder-title"]')] == ["Bread", "Milk"]
     assert shown.xpath('//li[contains(@class,"is-done")]')
     done = parse(await (await browser.get("/reminders?list=completed")).text())

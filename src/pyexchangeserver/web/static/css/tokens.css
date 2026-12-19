@@ -1,7 +1,5 @@
-/* Design tokens: colours, type, spacing, radius; light by default, dark by prefers-color-scheme.
-   The values are the ones measured on iCloud.com (iCloud.com);
-   where a spec and the measurements differ, the measurements win. Plus the few rules every page
-   needs (reset, icons, focus ring). */
+/* Shared colour roles and dimensions. App accents apply to links and primary actions.
+   A tint of that same colour marks the selected row without hiding its text. */
 
 :root {
   color-scheme: light dark;
@@ -25,49 +23,48 @@
 
   --radius-s: 8px;
   --radius-m: 10px;
-  --radius-l: 12px;
+  --radius-l: 16px;
+  --topbar-height: 62px;
+  --row-height: 38px;
+  --sidebar-width: clamp(204px, 17vw, 256px);
+  --list-width: clamp(294px, 26vw, 400px);
+  --ease: cubic-bezier(.22, .8, .27, 1);
+  --fast: 160ms;
 
-  --topbar-height: 44px;
-  --row-height: 32px;
-  --sidebar-width: 229px;
-  --list-width: 380px;
-
-  /* Accent blue, the five app accents and the colour of destructive actions. */
-  --accent-blue: #0071e3;
-  --accent: #0071e3;
-  --accent-text: #fff;
+  --accent-blue: #275cdb;
+  --accent: var(--accent-blue);
+  --accent-text: white;
   --app-mail: var(--accent-blue);
-  --app-calendar: #e30000;
-  --app-contacts: var(--accent-blue);
-  --app-reminders: #ff9500;
-  --app-notes: #e5b000;
-  --danger: #d70015;
+  --app-calendar: #c44347;
+  --app-contacts: #087b70;
+  --app-reminders: #7350c2;
+  --app-notes: #a6600a;
+  --danger: #b83042;
 
-  /* Surfaces. */
-  --bg-topbar: #f2f2f7;
-  --border-topbar: #e5e5ea;
+  --bg-topbar: #fff;
   --bg-content: #fff;
-  --bg-sidebar: #fbfbfd;
-  --border-sidebar: #d1d1d6;
+  --bg-sidebar: #f6f7f9;
   --bg-raised: #fff;
-  --bg-hover: rgba(120, 120, 128, 0.08);
-  --bg-selected: rgba(120, 120, 128, 0.12);
-  --select-fill: #0071e3; /* a selected list card (Mail, Contacts) */
-  --select-text: #fff;
-  --bg-search: rgba(120, 120, 128, 0.08);
-  --bg-track: rgba(120, 120, 128, 0.12); /* segmented control */
+  --bg-hover: rgb(92 111 147 / 8%);
+  --bg-selected: rgb(92 111 147 / 14%);
+  --bg-search: #f1f4f8;
+  --bg-track: #edf0f5;
   --bg-segment: #fff;
-  --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
 
-  /* Text and lines. */
-  --text: rgba(0, 0, 0, 0.88);
-  --text-secondary: rgba(0, 0, 0, 0.56);
-  --text-tertiary: rgba(0, 0, 0, 0.38);
-  --separator: rgba(0, 0, 0, 0.1);
-  --backdrop: rgba(0, 0, 0, 0.4);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --text: #17253e;
+  --text-secondary: #52627a;
+  --text-tertiary: #64748a;
+  --separator: #e2e7ef;
+  --border-sidebar: var(--separator);
+  --border-topbar: var(--separator);
+  --border-input: #c5cfdf;
+  --backdrop: rgb(19 34 59 / 36%);
+  --shadow-sm: 0 2px 5px rgb(21 39 73 / 5%);
+  --shadow-segment: 0 1px 4px rgb(21 39 73 / 14%);
+  --shadow: 0 16px 50px -10px rgb(24 42 80 / 21%), 0 3px 9px rgb(24 42 80 / 7%),
+            0 0 0 1px rgb(24 42 80 / 7%);
 
-  /* Calendar colours: the seven of iCloud's picker. */
+  /* Calendar colour labels are part of the stored preferences. */
   --cal-red: rgb(255, 45, 85);
   --cal-orange: rgb(255, 149, 0);
   --cal-yellow: rgb(255, 204, 0);
@@ -79,48 +76,49 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --accent-blue: #009aff;
-    --accent: #009aff;
-    --app-calendar: #ff453a;
-    --app-reminders: #ff9f0a;
-    --danger: #ff453a;
+    --accent-blue: #92b7ff;
+    --accent-text: #101925;
+    --app-calendar: #ff9798;
+    --app-contacts: #55d8c4;
+    --app-reminders: #c5a6ff;
+    --app-notes: #fbc36f;
+    --danger: #ff969e;
 
-    --bg-topbar: #323236;
-    --border-topbar: #343436;
-    --bg-content: #1c1c1e;
-    --bg-sidebar: #1c1c1e;
-    --border-sidebar: #343436;
-    --bg-raised: #2c2c2e;
-    --bg-hover: rgba(116, 116, 128, 0.16);
-    --bg-selected: rgba(116, 116, 128, 0.25);
-    --select-fill: #009aff;
-    --bg-search: rgba(116, 116, 128, 0.24);
-    --bg-track: rgba(116, 116, 128, 0.24);
-    --bg-segment: #636366;
-    --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.4);
-
-    --text: rgba(255, 255, 255, 0.98);
-    --text-secondary: rgba(255, 255, 255, 0.66);
-    --text-tertiary: rgba(255, 255, 255, 0.42);
-    --separator: rgba(255, 255, 255, 0.15);
-    --backdrop: rgba(0, 0, 0, 0.6);
-    --shadow: 0 8px 28px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    --bg-topbar: #182333;
+    --bg-content: #151f2e;
+    --bg-sidebar: #101925;
+    --bg-raised: #1d2a3e;
+    --bg-hover: rgb(160 181 220 / 9%);
+    --bg-selected: rgb(160 181 220 / 15%);
+    --bg-search: #212f44;
+    --bg-track: #0e1724;
+    --bg-segment: #293952;
+    --text: #edf3ff;
+    --text-secondary: #b0bfd5;
+    --text-tertiary: #97a8c2;
+    --separator: #2d3c50;
+    --border-input: #51617a;
+    --backdrop: rgb(3 9 17 / 64%);
+    --shadow: 0 12px 46px rgb(0 0 0 / 34%), 0 0 0 1px var(--separator);
   }
 }
 
-/* The app a page belongs to sets the accent and its pane widths (iCloud.com's, measured). */
-body.app-mail { --accent: var(--app-mail); --sidebar-width: 229px; --list-width: 380px; }
-body.app-calendar { --accent: var(--app-calendar); --sidebar-width: 249px; --border-sidebar: #f2f2f7; }
-body.app-contacts { --accent: var(--app-contacts); --sidebar-width: 249px; --list-width: 380px; --select-fill: #005dba; }
-body.app-reminders { --accent: var(--app-reminders); --sidebar-width: 280px; }
-body.app-notes { --accent: var(--app-notes); --sidebar-width: 260px; --list-width: 320px; }
+.app-mail { --accent: var(--app-mail); }
+.app-calendar { --accent: var(--app-calendar); }
+.app-contacts { --accent: var(--app-contacts); }
+.app-reminders { --accent: var(--app-reminders); }
+.app-notes { --accent: var(--app-notes); }
 
-/* Dark exceptions to those per-app values. */
-@media (prefers-color-scheme: dark) {
-  body.app-calendar { --border-sidebar: #343436; }
-  body.app-contacts { --select-fill: #009aff; }
-  body.app-notes { --bg-sidebar: #202023; }
+body, [class*="app-"] {
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--bg-content));
+  --accent-strong: color-mix(in srgb, var(--accent) 77%, var(--text));
+  --select-fill: var(--accent-soft);
+  --select-text: var(--text);
 }
+
+body.app-reminders { --sidebar-width: clamp(238px, 22vw, 300px); }
+body.app-calendar { --sidebar-width: clamp(236px, 19vw, 280px); }
+body.app-notes { --list-width: clamp(270px, 23vw, 360px); }
 
 *,
 *::before,
@@ -138,7 +136,23 @@ body {
 h1, h2, h3, p, ul { margin: 0; }
 ul { padding: 0; list-style: none; }
 a { color: inherit; text-decoration: none; }
-button, input, select, textarea { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; accent-color: var(--accent); }
+:where(button, summary, a, input, select, textarea) {
+  transition: background-color var(--fast), border-color var(--fast), box-shadow var(--fast),
+              color var(--fast), transform var(--fast) var(--ease);
+}
+:where(button, .button):active:not(:disabled) { transform: translateY(1px); }
+:where(button, input, select):disabled { cursor: not-allowed; opacity: .6; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 :focus-visible {
   outline: 2px solid var(--accent);

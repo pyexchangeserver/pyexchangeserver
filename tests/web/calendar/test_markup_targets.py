@@ -134,7 +134,7 @@ LAID_OUT_BY_CSS = {
     "cal-panel-actions",
 }
 #: The shared shell's flex containers (top bar, segmented control, settings sheet), the event grid.
-LAID_OUT_BY_CSS |= {"topbar", "segmented", "cal-grid", "sheet-nav"}
+LAID_OUT_BY_CSS |= {"topbar", "topbar-nav", "segmented", "cal-grid", "sheet-nav", "sheet-links"}
 INLINE = {"span", "a", "b", "strong", "em", "i", "small"}
 
 

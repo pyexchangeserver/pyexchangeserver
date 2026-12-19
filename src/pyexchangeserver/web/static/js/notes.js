@@ -367,6 +367,10 @@
       sanitizeToDOMFragment: makeSanitizer(window.DOMPurify, document),
     });
     editor.setHTML(initialHtml);
+    root.classList.toggle("note-blank", !root.textContent);
+    root.removeAttribute("aria-readonly");
+    const saveButton = form.querySelector("[data-note-save]");
+    setStatus(form, "Autosave on");
     const cnInput = form.querySelector("#note-cn");
     let savedHtml = editor.getHTML();
     let recheckNotice = null;
@@ -423,8 +427,10 @@
           form.removeAttribute("data-live-editing");
           form.removeAttribute("data-live-check");
         }
+        form.dataset.saveState = state;
+        saveButton.hidden = state !== "dirty" && state !== "error";
         const words = {
-          dirty: "",
+          dirty: "Unsaved changes",
           saving: "Saving\u2026",
           saved: "Saved",
           error: "Not saved \u2013 trying again",
@@ -441,6 +447,7 @@
     });
 
     function check() {
+      root.classList.toggle("note-blank", !root.textContent);
       if (editor.getHTML() !== savedHtml) {
         saver.changed();
       }
@@ -471,13 +478,21 @@
     editor.addEventListener("input", check);
     editor.addEventListener("pathChange", updateMenus);
     editor.addEventListener("blur", () => saver.flush());
+    saveButton.addEventListener("click", () => saver.flush());
+    root.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        saver.flush();
+      }
+    });
+    updateMenus();
     for (const menu of form.querySelectorAll("details.format-menu")) {
       menu.addEventListener("toggle", updateMenus);
     }
 
     form.addEventListener("mousedown", (event) => {
       // the toolbar must not take the selection away from the text
-      if (event.target.closest && event.target.closest(".note-toolbar") && !event.target.closest("input")) {
+      if (event.target.closest && event.target.closest(".note-toolbar, [data-note-save]") && !event.target.closest("input")) {
         event.preventDefault();
       }
     });

@@ -46,6 +46,25 @@ async def test_mail_is_the_inbox_and_the_page_has_three_panes(mail_web) -> None:
     assert tree.xpath('//*[@id="pane-sidebar"]') and tree.xpath('//*[@id="mail-list"]')
     assert tree.xpath('//script[contains(@src, "js/mail.js")]')
     assert tree.xpath('//link[contains(@href, "css/mail.css")]')
+    assert tree.xpath('//*[@id="pane-sidebar"]//a[@href="/mail/compose"][@data-shortcut="compose"]')
+    assert tree.xpath('//*[@id="pane-list"]//a[@href="#pane-sidebar"][@aria-label]')
+    assert tree.xpath('//*[@id="pane-sidebar"]//a[@href="#pane-list"]')
+    assert tree.xpath(
+        '//button[@data-mail-pick][@aria-pressed="false"][@aria-label="Select First"]'
+    )
+    assert tree.xpath('//*[@data-selection-count][@role="status"]')
+    assert tree.xpath('//*[@class="mail-selection"]//*[@data-shortcut="delete-selected"]')
+    assert tree.xpath('//*[@class="mail-selection"]//form[@action="/mail/actions/flag"]')
+    assert not tree.xpath('//a[@href="/mail/compose?reply=0"]')
+
+
+async def test_clear_search_returns_to_the_same_folder(mail_web) -> None:
+    harness, mail = mail_web
+    path = f"/mail/folder/{mail.fid(SpecialFolder.SENT)}"
+    text = await (await harness.client.get(f"{path}?q=return&scope=all&field=subject")).text()
+    (clear,) = _tree(text).xpath('//a[@aria-label="Clear search"]')
+    assert clear.get("href") == clear.get("hx-get") == path
+    assert clear.get("hx-target") == "#main"
 
 
 async def test_the_sidebar_lists_the_folders_in_order_with_unread_counts(mail_web) -> None:
@@ -183,6 +202,7 @@ async def test_the_more_pane_serves_the_next_rows_and_a_new_sentinel(mail_web) -
     first = _tree(await (await harness.client.get(f"/mail/folder/{inbox}")).text())
     assert len(first.xpath('//a[contains(@class, "mail-row")]')) == 50
     sentinel = first.xpath("//li[@data-mail-more]")[0]
+    assert sentinel.get("hx-trigger") == "intersect once"
     more = await harness.client.get(sentinel.get("hx-get"))
     assert more.status == 200
     rows = _tree(f"<ul>{await more.text()}</ul>")

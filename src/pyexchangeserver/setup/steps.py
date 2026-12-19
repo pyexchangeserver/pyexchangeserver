@@ -360,6 +360,7 @@ async def tls_submit(request: web.Request) -> web.StreamResponse:
         raise web.HTTPSeeOther("/step/domain")
     mode = _text(form, "mode")
     values = {
+        "mode": mode,
         "email": _text(form, "email"),
         "proxies": _text(form, "proxies"),
         "web_port": _text(form, "web_port") or "8444",

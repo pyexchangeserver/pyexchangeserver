@@ -28,5 +28,6 @@ def test_the_page_refreshes_after_its_own_write_and_the_details_form_toggles_row
     out = json.loads(done.stdout)
     assert out["triggered"] == [["reminders-live", "sse:changed"]]  # the list asks for news at once
     assert out["quick"] == {"value": "", "focused": True}  # quick add is ready for the next one
+    assert out["rejected"] == "eggs"  # a validation response keeps the text for editing
     assert out["shown"] is False and out["hidden"] is True  # the "Remind me on a Day" switch
     assert out["closed"] is True  # Cancel empties the popover slot

@@ -124,6 +124,9 @@ async def test_the_current_time_is_a_red_line_in_todays_column_only(make_web: We
     (line,) = by_class(page, "cal-now")
     # 12:25 is row 50 (12 * 4 + 1 = 49 is 12:00, 12:15 is 50), 10 minutes into it
     assert {"r-50", "s-1", "now-off-10"} <= set(line.get("class", "").split())
+    (label,) = by_class(page, "cal-now-label")
+    assert {"r-50", "s-1", "now-off-10"} <= set(label.get("class", "").split())
+    assert label.xpath("ancestor::div[@class='cal-hours']")
     (column,) = page.xpath("//div[contains(@class,'cal-col')][contains(@class,'is-today')]")
     assert column.get("data-date") == "2026-10-20"
     other = await web.page("/calendar?view=week&date=2026-11-10")
@@ -298,6 +301,11 @@ async def test_sidebar_lists_calendars_with_colour_and_the_invitation_count(
     page = await web.page("/calendar")
     assert texts(page, "cal-row-name") == ["Calendar"]
     (check,) = by_class(page, "cal-check")
+    assert page.xpath('//aside[@id="cal-sidebar"]//form[@role="search"]')
+    assert page.xpath('//a[@href="#cal-sidebar"]') and page.xpath('//a[@href="#cal-pane"]')
+    assert page.xpath('//aside[@id="cal-sidebar"]//a[@href="/calendar/settings"]')
+    assert len(by_class(page, "in-week")) == 7
+    assert texts(page, "cal-add") == ["New event"]
     assert "cal-red" in check.get("class", "") and "is-on" in check.get("class", "")
     assert texts(page, "cal-badge") == ["1"]
     assert texts(page, "cal-invitation-title") == ["Sync"]

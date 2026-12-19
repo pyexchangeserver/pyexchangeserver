@@ -25,6 +25,11 @@ for (const fn of listeners.body["reminders-changed"] || []) fn({});
 out.triggered = triggered;
 for (const fn of listeners.document["htmx:afterRequest"] || []) fn({ target: quickForm, detail: { successful: true } });
 out.quick = { value: input.value, focused: input.focused };
+input.value = "eggs";
+for (const fn of listeners.document["htmx:afterRequest"] || []) {
+  fn({ target: quickForm, detail: { successful: true, xhr: { status: 422 } } });
+}
+out.rejected = input.value;
 const box = { matches: (s) => s === "[data-toggle]", dataset: { toggle: "reminder-date" }, checked: true };
 for (const fn of listeners.document.change || []) fn({ target: box });
 out.shown = dateRows.hidden;

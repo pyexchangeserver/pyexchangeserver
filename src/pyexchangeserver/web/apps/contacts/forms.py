@@ -67,8 +67,12 @@ class FormState:
 
 
 def state_of(contact: Contact | None) -> FormState:
-    """The form for a contact (or an empty one): optional rows are open where it has values."""
-    data = input_of(contact) if contact is not None else ContactInput()
+    """Start a new card with mobile and email ready to fill. Existing cards use stored rows."""
+    data = (
+        input_of(contact)
+        if contact is not None
+        else ContactInput(phones=[(PHONE_SLOTS[0][0], "")], emails=[(EMAIL_SLOTS[0][0], "")])
+    )
     show = {attr for attr in (*DETAIL_ATTRIBUTES, "web_page", "spouse") if getattr(data, attr)}
     show |= {name for name in ("birthday", "anniversary") if getattr(data, name)}
     if data.file_as != FILE_AS_AUTO:

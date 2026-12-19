@@ -1,16 +1,14 @@
-"""Reminders: the htpy pages and components.
+"""Reminders lists, quick entry and details.
 
-Two panes like iCloud: the sidebar (smart lists with counts, "My Lists" with round coloured icons,
-"Add List") and a list page (a 32 px bold title in the list's colour, rows with a 22 px circle,
-quick add at the bottom, the Details popover from the hover (i)). Every control is a plain link or
-form with htmx attributes on top; ``reminders.js`` only shows and hides the Details form's date
-rows and clears the quick-add field.
+Keep search and quick entry outside both live regions so refreshes can replace the sidebar
+counts and reminder rows without disturbing a draft or moving the cursor.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from itertools import groupby
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -38,6 +36,7 @@ from htpy import (
 
 from ...core.components.dialog import confirm_dialog
 from ...core.components.icons import icon
+from ...core.components.layout import empty_state
 from ...core.components.live import live_pane
 from ...core.components.menu import menu_item, menu_separator, popover_menu
 from ...core.components.shell import APPS_BY_SLUG
@@ -70,8 +69,8 @@ SMART_TITLES = dict(SMART_LISTS)
 SMART_ICONS = {
     "today": ("calendar", "smart-blue"),
     "scheduled": ("calendar-days", "smart-red"),
-    "all": ("inbox", "smart-grey"),
-    "completed": ("circle-check", "smart-grey"),
+    "all": ("inbox", "smart-purple"),
+    "completed": ("circle-check", "smart-green"),
 }
 _DAY_ONLY = time(0, 0)
 
@@ -198,22 +197,10 @@ def sidebar(page: RemindersPage, scope: Scope, csrf: str) -> Element:
             ]
         )
     return div(".reminders-sidebar")[
-        input(
-            ".search-field.sidebar-search",
-            type="search",
-            name="q",
-            value=scope.query,
-            placeholder="Search",
-            aria_label="Search reminders",
-            autocomplete="off",
-            hx_get="/reminders/list",
-            hx_trigger="input changed delay:250ms, search",
-            hx_target="#reminders-live",
-            hx_swap="outerHTML",
-            hx_include="[name='list']",
-            hx_push_url="false",
-        ),
-        input(type="hidden", name="list", value=scope.list),
+        div(".sidebar-heading")[
+            h2["Reminders"],
+            a(".lists-mobile", href="#pane-main")["Done"],
+        ],
         ul(".sidebar-list.smart-lists")[smart],
         h2(".sidebar-section-title")["My Lists"],
         ul(".sidebar-list")[custom],
@@ -222,24 +209,60 @@ def sidebar(page: RemindersPage, scope: Scope, csrf: str) -> Element:
             type="button",
             hx_get="/reminders/lists/new",
             hx_target="#dialog-slot",
-        )[icon("circle-plus"), span["Add List"]],
+        )[icon("list-plus"), span["Add List"]],
+        a(".reminders-settings", href="/settings#regional")[
+            icon("clock"), span["Date & time settings"]
+        ],
     ]
 
 
 # ---- the list page -----------------------------------------------------------------------------
 
 
-def _title_class(scope: Scope, current: ReminderList | None) -> str:
-    if current is not None:
-        return f"list-{current.colour}"
-    return {"today": "smart-blue", "scheduled": "smart-red"}.get(scope.list, "smart-grey")
+def _toolbar(scope: Scope) -> Element:
+    """Search within exactly the selected list, including its Show Completed setting."""
+    return div(".reminders-toolbar")[
+        a(".lists-mobile", href="#pane-sidebar")[icon("chevron-left"), "Lists"],
+        form(
+            ".reminder-search",
+            method="get",
+            action="/reminders",
+            role="search",
+            hx_get="/reminders/list",
+            hx_trigger="input delay:250ms, submit",
+            hx_target="#reminders-live",
+            hx_swap="outerHTML",
+            hx_sync="this:replace",
+            hx_push_url="false",
+        )[
+            icon("search"),
+            input(
+                "#reminders-search.search-field",
+                type="search",
+                name="q",
+                value=scope.query,
+                placeholder="Search this list",
+                aria_label="Search reminders",
+                autocomplete="off",
+                maxlength="100",
+            ),
+            input(type="hidden", name="list", value=scope.list),
+            input(type="hidden", name="completed", value="1") if scope.completed else None,
+        ],
+        button(
+            ".button.button-primary.add-reminder",
+            type="button",
+            aria_label="New Reminder",
+            data_focus_quick_add=True,
+        )[icon("plus"), span["New Reminder"]],
+    ]
 
 
 def _row(
     reminder: Reminder,
     page: RemindersPage,
     scope: Scope,
-    list_names: dict[int, str],
+    lists: dict[int, ReminderList],
     csrf: str,
     zone: ZoneInfo,
     clock: str,
@@ -254,8 +277,9 @@ def _row(
         )
     if reminder.repeat:
         meta.append(span(".repeat-mark", title="Repeats")[icon("repeat", class_="icon-small")])
-    if scope.fid is None and reminder.fid in list_names:
-        meta.append(span(".list-name")[list_names[reminder.fid]])
+    if scope.fid is None and reminder.fid in lists:
+        group = lists[reminder.fid]
+        meta.append(span(".list-name")[span(f".list-dot.list-{group.colour}"), group.name])
     mark = PRIORITY_MARKS.get(reminder.priority)
     return li(
         ".reminder-row" + (".is-done" if reminder.complete else ""), data_mid=str(reminder.mid)
@@ -266,6 +290,7 @@ def _row(
             action=f"/reminders/r/{reminder.mid}/complete",
             hx_post=f"/reminders/r/{reminder.mid}/complete",
             hx_swap="none",
+            hx_disabled_elt="find button",
         )[
             input(type="hidden", name=CSRF_FIELD, value=csrf),
             # the version this tick is made on: a second tick of a double click, or a tick in a
@@ -294,9 +319,11 @@ def _row(
             ".info-button",
             type="button",
             aria_label=f"Details of {reminder.title}",
+            aria_haspopup="dialog",
+            title="Edit reminder",
             hx_get=f"/reminders/r/{reminder.mid}/edit" + scope.qs(),
             hx_target="#reminder-popover",
-        )[icon("info")],
+        )[icon("pencil")],
     ]
 
 
@@ -315,14 +342,28 @@ def visible_reminders(page: RemindersPage, scope: Scope) -> list[Reminder]:
     return rows
 
 
+def _group(reminder: Reminder, today: date) -> str:
+    """Turn the already sorted due dates into headings without reordering the rows."""
+    if reminder.complete:
+        return "Completed"
+    if reminder.due is None:
+        return "No due date"
+    if reminder.overdue(today):
+        return "Overdue"
+    return "Due today" if reminder.due.day == today else "Upcoming"
+
+
 def list_page(
     page: RemindersPage, scope: Scope, csrf: str, zone: ZoneInfo, clock: str = "12"
 ) -> Element:
-    """The live pane: title, ＋ and ⋯, the rows."""
+    """The title and list actions, then the reminders grouped by due date."""
     current = next((x for x in page.lists if x.fid == scope.fid), None)
     title = current.name if current is not None else SMART_TITLES.get(scope.list, "Reminders")
     rows = visible_reminders(page, scope)
-    names = {x.fid: x.name for x in page.lists}
+    lists = {x.fid: x for x in page.lists}
+    colour = (
+        f"list-{current.colour}" if current else SMART_ICONS.get(scope.list, SMART_ICONS["all"])[1]
+    )
     menu: Node = None
     if current is not None:
         items: list[Node] = [
@@ -333,11 +374,6 @@ def list_page(
                     "hx-get": f"/reminders/lists/{current.fid}/edit",
                     "hx-target": "#dialog-slot",
                 },
-            ),
-            menu_item(
-                "Hide Completed" if scope.completed else "Show Completed",
-                icon_name="circle-check",
-                href=Scope(scope.list, scope.query, not scope.completed).page_url(),
             ),
         ]
         if not current.is_default:
@@ -358,30 +394,47 @@ def list_page(
         )
     body: Node
     if rows:
-        body = ul(".reminder-list")[[_row(r, page, scope, names, csrf, zone, clock) for r in rows]]
-    else:
-        body = p(".reminders-empty")[
-            "No results."
-            if scope.query
-            else "No reminders."
-            if scope.list != "completed"
-            else "Nothing completed yet."
+        groups = groupby(rows, key=lambda r: _group(r, page.today))
+        body = [
+            section(".reminder-section")[
+                h2(".reminder-section-title")[heading] if scope.list != "completed" else None,
+                ul(".reminder-list")[
+                    [_row(r, page, scope, lists, csrf, zone, clock) for r in items]
+                ],
+            ]
+            for heading, items in groups
         ]
+    elif scope.query:
+        body = empty_state("search", "No results", "Try another word or choose a different list.")
+    elif scope.list == "completed":
+        body = empty_state(
+            "circle-check", "Nothing completed yet", "Check off a reminder to see it here."
+        )
+    else:
+        body = empty_state(
+            "circle-check-big",
+            "All caught up" if scope.list == "today" else "No reminders yet",
+            "Add a reminder below or choose another list.",
+        )
     return live_pane(
         "reminders-live",
         url=scope.list_url(),
         watermark=page.watermark,
-        class_=f"reminders-live {_title_class(scope, current)}",
+        class_=f"reminders-live {colour}",
         content=[
             div(".page-head")[
-                h1(".list-title")[title],
+                div(".list-name-count")[
+                    h1(".list-title")[title],
+                    span(".list-count")[str(len(rows))],
+                ],
                 div(".page-head-end")[
-                    button(
-                        ".icon-button.add-reminder",
-                        type="button",
-                        aria_label="New Reminder",
-                        data_focus_quick_add=True,
-                    )[icon("plus")],
+                    a(
+                        ".toggle-completed",
+                        href=Scope(scope.list, scope.query, not scope.completed).page_url(),
+                    )["Hide Completed" if scope.completed else "Show Completed"]
+                    if current
+                    else None,
+                    span(".today-date")[long_due(page.today)] if scope.list == "today" else None,
                     menu,
                 ],
             ],
@@ -393,6 +446,11 @@ def list_page(
 def quick_add(page: RemindersPage, scope: Scope, csrf: str) -> Element:
     """The line at the bottom: a title and Enter. In a list it adds there; in Today and Scheduled
     the reminder is due today; elsewhere it goes to the default list."""
+    target = next(
+        (x.name for x in page.lists if x.fid == scope.fid or (scope.fid is None and x.is_default)),
+        "Reminders",
+    )
+    due = " · Today" if scope.list in ("today", "scheduled") else ""
     return form(
         ".quick-add",
         method="post",
@@ -400,20 +458,29 @@ def quick_add(page: RemindersPage, scope: Scope, csrf: str) -> Element:
         hx_post="/reminders/new",
         hx_swap="none",
         data_quick_add=True,
+        hx_disabled_elt="find button",
     )[
         input(type="hidden", name=CSRF_FIELD, value=csrf),
         input(type="hidden", name="list", value=scope.list),
-        icon("plus", class_="quick-add-icon"),
-        input(
-            ".quick-add-input",
-            type="text",
-            name="title",
-            placeholder="New Reminder",
-            aria_label="New Reminder",
-            autocomplete="off",
-            maxlength="256",
-            required=True,
-        ),
+        div(".quick-entry")[
+            icon("circle-plus", class_="quick-add-icon"),
+            input(
+                ".quick-add-input",
+                type="text",
+                name="title",
+                placeholder="Add a reminder",
+                aria_label="New Reminder",
+                aria_describedby="quick-target",
+                autocomplete="off",
+                maxlength="256",
+                required=True,
+            ),
+            button(".button.button-primary", type="submit")["Add"],
+        ],
+        div(".quick-info")[
+            span("#quick-target", title=target)[icon("list"), span[target], due],
+            span("#quick-status", role="status"),
+        ],
     ]
 
 
@@ -421,15 +488,18 @@ def reminders_content(
     page: RemindersPage, scope: Scope, csrf: str, zone: ZoneInfo, clock: str
 ) -> Node:
     return [
+        # A delete confirmation sits above Details. The shared keyboard handler focuses
+        # the first dialog, so the confirmation must also come first in the document.
+        div("#dialog-slot"),
         div(".panes.panes-two")[
             nav("#pane-sidebar.pane.pane-sidebar", aria_label="Lists")[sidebar(page, scope, csrf)],
             section("#pane-main.pane.pane-main", aria_label="Reminders")[
+                _toolbar(scope),
                 div(".main-scroll")[list_page(page, scope, csrf, zone, clock)],
                 quick_add(page, scope, csrf),
                 div("#reminder-popover.reminder-popover-slot"),
             ],
         ],
-        div("#dialog-slot"),
     ]
 
 
@@ -462,7 +532,11 @@ def details_form(
         repeat_options.append((REPEAT_CUSTOM, "Custom (kept as it is)"))
     action = f"/reminders/r/{mid}"
     return div(
-        ".reminder-popover-card", data_dismissable=True, role="dialog", aria_label="Details"
+        ".reminder-popover-card",
+        data_dismissable=True,
+        role="dialog",
+        aria_modal="true",
+        aria_label="Details",
     )[
         form(
             "#reminder-form.reminder-form",
@@ -475,7 +549,16 @@ def details_form(
             input(type="hidden", name=CSRF_FIELD, value=csrf),
             input(type="hidden", name="cn", value=str(change_number)),
             input(type="hidden", name="list_scope", value=scope.list),
-            div(".popover-title")[h2["Details"]],
+            div(".popover-title")[
+                h2["Details"],
+                button(
+                    ".close-reminder",
+                    type="button",
+                    aria_label="Close details",
+                    data_dismiss=True,
+                    data_popover_close=True,
+                )[icon("x")],
+            ],
             div(".changed-elsewhere.form-banner", role="alert")[
                 icon("refresh-cw", class_="icon-small"),
                 span[banner],
@@ -488,19 +571,23 @@ def details_form(
             ]
             if banner
             else None,
+            label(for_="reminder-title")["Title"],
             input(
-                ".edit-input",
+                "#reminder-title.edit-input",
                 {"aria-invalid": "true"} if "title" in errors else {},
                 type="text",
                 name="title",
                 value=data.title,
                 placeholder="Title",
                 aria_label="Title",
+                autofocus=True,
+                required=True,
                 maxlength="256",
             ),
             p(".form-error")[errors["title"]] if "title" in errors else None,
+            label(for_="reminder-notes")["Notes"],
             textarea(
-                ".edit-input.edit-notes",
+                "#reminder-notes.edit-input.edit-notes",
                 name="notes",
                 rows="3",
                 placeholder="Notes",
@@ -591,7 +678,9 @@ def details_form(
                     hx_target="#dialog-slot",
                 )["Delete"],
                 div(".popover-buttons")[
-                    button(".button", type="button", data_popover_close=True)["Cancel"],
+                    button(".button", type="button", data_dismiss=True, data_popover_close=True)[
+                        "Cancel"
+                    ],
                     button(".button.button-primary", type="submit")["Save"],
                 ],
             ],

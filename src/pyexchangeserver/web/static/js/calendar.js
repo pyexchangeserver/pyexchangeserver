@@ -105,7 +105,12 @@
       const hour = Number(scroller.getAttribute("data-scroll-hour"));
       const label = scroller.querySelector(".cal-hour");
       if (label && Number.isFinite(hour)) {
-        scroller.scrollTop = hour * label.getBoundingClientRect().height;
+        // A tall screen can show the working morning and the current hour together.
+        const height = label.getBoundingClientRect().height;
+        const before = Math.floor((scroller.clientHeight || 0) / height / 2);
+        const first = before ? Math.max(7, hour + 1 - before) : hour;
+        // Leave room above the first hour for the centred time label.
+        scroller.scrollTop = first * height - Math.min(12, height * 0.2);
       }
     }
   }
@@ -134,6 +139,12 @@
       }
     }
     keptScroll = null;
+    if (root.id === "event-panel") {
+      const aside = document.getElementById("cal-aside");
+      if (aside) {
+        aside.scrollTop = 0;
+      }
+    }
   });
 
   // Redraw the pane from the server (the current-time line moves, an answer or a drag landed).
@@ -174,20 +185,33 @@
     const endDate = form.elements.namedItem("end_date");
     const startTime = form.elements.namedItem("start_time");
     const endTime = form.elements.namedItem("end_time");
-    if (field === startDate && startDate.value && (!endDate.value || endDate.value < startDate.value)) {
-      endDate.value = startDate.value;
+    if (field === startDate && startDate.value) {
+      const old = form.dataset.startDate;
+      if (old && endDate.value && old <= endDate.value) {
+        const shifted = shiftWall(endDate.value, dayDifference(old, startDate.value) * 1440);
+        if (shifted) {
+          endDate.value = shifted.slice(0, 10);
+        }
+      } else if (!endDate.value || endDate.value < startDate.value) {
+        endDate.value = startDate.value;
+      }
+      form.dataset.startDate = startDate.value;
     }
     if (field === startTime) {
       const before = Number(form.dataset.startMinutes);
       const after = minutesOf(startTime.value);
       const end = minutesOf(endTime.value);
-      if (Number.isFinite(before) && after !== null && end !== null && startDate.value === endDate.value) {
-        const next = Math.min(end - before + after, 24 * 60 - 1);
-        if (next >= 0) {
-          endTime.value = pad(Math.floor(next / 60)) + ":" + pad(next % 60);
+      if (Number.isFinite(before) && after !== null && end !== null && startDate.value && endDate.value) {
+        const duration = dayDifference(startDate.value, endDate.value) * 1440 + end - before;
+        const next = shiftWall(endDate.value + "T" + endTime.value, after - before);
+        if (duration >= 0 && next) {
+          endDate.value = next.slice(0, 10);
+          endTime.value = next.slice(11, 16);
         }
       }
-      form.dataset.startMinutes = String(after);
+      if (after !== null) {
+        form.dataset.startMinutes = String(after);
+      }
     }
   });
 
@@ -197,12 +221,13 @@
     if (form && form.dataset.startMinutes === undefined) {
       const startTime = form.elements.namedItem("start_time");
       const minutes = startTime ? minutesOf(startTime.value) : null;
-      form.dataset.startMinutes = minutes === null ? "" : String(minutes);
+      form.dataset.startMinutes = String(minutes);
+      form.dataset.startDate = form.elements.namedItem("start_date").value;
     }
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") {
+    if (event.defaultPrevented || event.key !== "Escape") {
       return;
     }
     const form = document.querySelector(".event-form");

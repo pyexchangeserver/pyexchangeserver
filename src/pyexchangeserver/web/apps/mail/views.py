@@ -1,6 +1,6 @@
 """Mail: the htpy pages and components.
 
-The page is three panes (as on iCloud.com):
+The page has three panes:
 
 * the sidebar (a live pane): Inbox, Flagged, Drafts, Sent, Junk, Trash, Archive, then the user's
   folders as a tree, each with its unread count;
@@ -30,6 +30,7 @@ from htpy import (
     iframe,
     img,
     input,
+    kbd,
     li,
     p,
     span,
@@ -124,7 +125,9 @@ def initials(name: str, address: str) -> str:
 
 
 def avatar(name: str, address: str) -> Element:
-    return span(".mail-avatar", aria_hidden="true")[initials(name, address)]
+    # Keep a sender's colour stable between the list and reader and across page loads.
+    tone = sum(map(ord, (address or name).casefold())) % 6
+    return span(".mail-avatar", data_tone=str(tone), aria_hidden="true")[initials(name, address)]
 
 
 def size_text(size: int) -> str:
@@ -180,7 +183,6 @@ def tool_action(
     mids: str | None = None,
     extra: dict[str, str] | None = None,
     shortcut: str | None = None,
-    disabled: bool = False,
     show_if: str | None = None,
     hidden: bool = False,
     title: str | None = None,
@@ -204,8 +206,6 @@ def tool_action(
             aria_label=label,
             title=title or label,
             data_shortcut=shortcut,
-            data_needs_selection=True if disabled else None,
-            disabled=disabled,
         )[icon(icon_name)],
     ]
 
@@ -296,6 +296,7 @@ def _folder_menu(node: FolderNode) -> Element:
         ],
         label=f"Folder options for {node.name}",
         class_="folder-menu",
+        end=True,
     )
 
 
@@ -363,7 +364,7 @@ def sidebar_content(data: Sidebar, current: ListScope) -> Node:
     for node in data.tree:
         tree += _folder_row(node, current)
     return div(".mail-sidebar", data_inbox_unread=str(data.inbox_unread))[
-        ul(".mail-folders")[specials],
+        ul(".mail-folders", aria_label="Mailboxes")[specials],
         div(".sidebar-section-head")[
             h2(".sidebar-section-title")["Folders"],
             dialog_link(
@@ -373,13 +374,29 @@ def sidebar_content(data: Sidebar, current: ListScope) -> Node:
                 title="New Folder",
             ),
         ],
-        ul(".mail-folders")[tree],
+        ul(".mail-folders", aria_label="Personal folders")[tree]
+        if tree
+        else p(".mail-folder-tip")["Use + to create your first folder."],
     ]
+
+
+def _new_message(*, compact: bool = False) -> Element:
+    return a(
+        ".tool-button.mail-mobile" if compact else ".button.button-primary.mail-new",
+        href="/mail/compose",
+        hx_get="/mail/compose",
+        hx_target="body",
+        hx_swap="beforeend",
+        aria_label="Compose",
+        title="Compose (c)",
+        data_shortcut=None if compact else "compose",
+    )[icon("mail-pen"), None if compact else "Compose"]
 
 
 def sidebar_gear(ctx: ActionContext) -> Element:
     """The gear at the top of the sidebar: Refresh, Settings, Empty Trash, Empty Junk."""
     return div(".sidebar-head")[
+        h2(".sidebar-section-title")["Mailboxes"],
         popover_menu(
             icon("settings"),
             [
@@ -412,7 +429,7 @@ def sidebar_gear(ctx: ActionContext) -> Element:
             label="Mailbox options",
             class_="sidebar-gear",
             end=True,  # the gear sits at the sidebar's right edge: open inward, not out of it
-        )
+        ),
     ]
 
 
@@ -487,7 +504,15 @@ def message_row(view: ListView, message: MessageSummary) -> Element:
                 icon("reply", class_="icon-small") if message.replied else None,
                 icon("forward", class_="icon-small") if message.forwarded else None,
             ],
-        ]
+        ],
+        button(
+            ".mail-pick",
+            type="button",
+            aria_pressed="false",
+            aria_label=f"Select {message.subject or '(No Subject)'}",
+            title="Select message",
+            data_mail_pick=True,
+        )[icon("check", class_="icon-small")],
     ]
 
 
@@ -499,7 +524,7 @@ def more_sentinel(view: ListView) -> Element | None:
     return li(
         ".mail-more",
         hx_get=url,
-        hx_trigger="revealed",
+        hx_trigger="intersect once",
         hx_swap="outerHTML",
         data_mail_more=True,
     )[span(".secondary")["Loading more..."]]
@@ -537,7 +562,7 @@ def search_form(scope: ListScope, search: SearchSpec | None) -> Element:
             type="search",
             name="q",
             value=search.term if search else "",
-            placeholder="Search",
+            placeholder="Search mail",
             aria_label="Search subject, people and preview",
             autocomplete="off",
             minlength="2",
@@ -546,6 +571,15 @@ def search_form(scope: ListScope, search: SearchSpec | None) -> Element:
         ),
         input(type="hidden", name="field", value=search.field) if search else None,
         input(type="hidden", name="scope", value="all") if search and search.everywhere else None,
+        a(
+            ".mail-clear",
+            _swap_main(url),
+            href=url,
+            aria_label="Clear search",
+            title="Clear search",
+        )[icon("x", class_="icon-small")]
+        if search
+        else kbd(".mail-key", aria_hidden="true")["/"],
     ]
 
 
@@ -646,7 +680,11 @@ def list_content(view: ListView) -> Node:
         body: Node = None
     elif not messages:
         text = "No results." if view.search is not None else "No messages."
-        body = empty_state("search" if view.search is not None else "inbox", text)
+        body = empty_state(
+            "search" if view.search is not None else "inbox",
+            text,
+            "Try a shorter phrase or search all mail." if view.search else "This folder is empty.",
+        )
     else:
         body = ul(".mail-rows")[[message_row(view, m) for m in messages], more_sentinel(view)]
     title = f"Search in {scope.name}" if view.search and not view.search.everywhere else scope.name
@@ -659,7 +697,10 @@ def list_content(view: ListView) -> Node:
             data_total=str(view.page.total if view.page.total is not None else len(messages)),
             data_threaded="1" if view.threaded else "0",
         )[
-            div(".mail-list-title")[h2[title], p[_count_text(view)]],
+            div(".mail-list-title")[
+                h2(title=title)[title],
+                p[_count_text(view)] if view.page.total is not None else None,
+            ],
             _list_menu(view) if view.search is None or view.search.valid else None,
         ],
         _search_bar(view),
@@ -840,23 +881,16 @@ def _message_body(detail: MessageDetail) -> Node:
     ]
 
 
-def _compose_link(
-    href: str, icon_name: str, label: str, *, shortcut: str | None = None, disabled: bool = False
-) -> Element:
-    classes = ".tool-button" + (".is-disabled" if disabled else "")
+def _compose_link(href: str, icon_name: str, label: str, *, shortcut: str) -> Element:
     return a(
-        classes,
-        {"aria-disabled": "true"} if disabled else {},
+        ".tool-button",
         href=href,
         hx_get=href,
         hx_target="body",
         hx_swap="beforeend",
         aria_label=label,
         title=label,
-        # a switched-off link has no shortcut: r / R / f with no message open opened a blank
-        # compose from `?reply=0`
-        data_shortcut=None if disabled else shortcut,
-        data_needs_open=True if disabled else None,
+        data_shortcut=shortcut,
     )[icon(icon_name)]
 
 
@@ -911,20 +945,18 @@ def context_menu(ctx: ActionContext, *, in_trash: bool) -> Element:
 
 
 def reader_toolbar(
-    ctx: ActionContext, opened: MessageDetail | None, close_url: str, *, in_trash: bool
+    ctx: ActionContext, opened: MessageDetail, close_url: str, *, in_trash: bool
 ) -> Element:
-    """Reply, Reply All, Forward, Move, Trash, the ``...`` menu; Compose at the far right.
-    With nothing open (``opened`` is ``None``) the same toolbar is there, disabled."""
-    off = opened is None
-    mid = opened.mid if opened is not None else 0
+    """Only an open message has Reply, Reply All and Forward targets."""
+    mid = opened.mid
     reply = f"/mail/compose?reply={mid}"
     reply_all = f"/mail/compose?replyall={mid}"
     forward = f"/mail/compose?forward={mid}"
-    move = f"/mail/move?folder={ctx.ref}&mids={mid}" if not off else f"/mail/move?folder={ctx.ref}"
+    move = f"/mail/move?folder={ctx.ref}&mids={mid}"
     confirm_delete = f"/mail/confirm/delete?folder={ctx.ref}&mids={mid}"
-    unread = opened.unread if opened is not None else False
-    flagged = opened.flagged if opened is not None else False
-    junk_here = ctx.ref.isdigit() and opened is not None and opened.folder_role == "junk"
+    unread = opened.unread
+    flagged = opened.flagged
+    junk_here = ctx.ref.isdigit() and opened.folder_role == "junk"
     more = popover_menu(
         icon("ellipsis"),
         [
@@ -947,7 +979,7 @@ def reader_toolbar(
                     hx_target="body",
                     hx_swap="beforeend",
                     data_mail_dialog=True,
-                    data_mids=str(mid) if not off else "",
+                    data_mids=str(mid),
                 )[icon("folder-input"), span["Move..."]]
             ],
             menu_action(ctx, "archive", "archive", "Archive"),
@@ -968,31 +1000,26 @@ def reader_toolbar(
             ),
         ],
         label="More",
-        class_="reader-more" + (" is-disabled" if off else ""),
+        class_="reader-more",
         end=True,
     )
-    mids = str(mid) if not off else ""
     return div(".pane-toolbar.reader-toolbar")[
         a(
             ".tool-button.tool-close",
             href=close_url,
             aria_label="Close message",
-            data_shortcut="close" if not off else None,
+            data_shortcut="close",
             hx_get=close_url,
             hx_target="#main",
             hx_push_url="true",
-        )[icon("x")]
-        if not off
-        else span(".tool-close"),
+            title="Back to messages (Esc)",
+        )[icon("arrow-left")],
         div(".reader-actions")[
-            _compose_link(reply, "reply", "Reply (r)", shortcut="reply", disabled=off),
-            _compose_link(
-                reply_all, "reply-all", "Reply All (Shift+r)", shortcut="replyall", disabled=off
-            ),
-            _compose_link(forward, "forward", "Forward (f)", shortcut="forward", disabled=off),
+            _compose_link(reply, "reply", "Reply (r)", shortcut="reply"),
+            _compose_link(reply_all, "reply-all", "Reply All (Shift+r)", shortcut="replyall"),
+            _compose_link(forward, "forward", "Forward (f)", shortcut="forward"),
             a(
-                ".tool-button" + (".is-disabled" if off else ""),
-                {"aria-disabled": "true"} if off else {},
+                ".tool-button",
                 href=move,
                 hx_get=move,
                 hx_target="body",
@@ -1000,53 +1027,41 @@ def reader_toolbar(
                 aria_label="Move",
                 title="Move...",
                 data_mail_dialog=True,
-                data_mids=mids,
-                data_needs_selection=True if off else None,
+                data_mids=ctx.mids,
             )[icon("folder-input")],
-            _trash_tool(ctx, mids, in_trash=in_trash, disabled=off, confirm_href=confirm_delete),
+            _trash_tool(ctx, in_trash=in_trash),
             more,
         ],
-        a(
-            ".tool-button.tool-compose",
-            href="/mail/compose",
-            hx_get="/mail/compose",
-            hx_target="body",
-            hx_swap="beforeend",
-            aria_label="Compose",
-            title="Compose (c)",
-            data_shortcut="compose",
-        )[icon("mail-pen")],
+        _new_message(compact=True),
     ]
 
 
-def _trash_tool(
-    ctx: ActionContext, mids: str, *, in_trash: bool, disabled: bool, confirm_href: str
-) -> Element:
-    """The Trash icon. In Trash itself it opens the "delete for good?" dialog instead of posting."""
+def _trash_tool(ctx: ActionContext, *, in_trash: bool) -> Element:
+    """Use the checked rows in the selection bar. Always confirm permanent deletion."""
+    shortcut = "delete" if ctx.mids else "delete-selected"
     if in_trash:
+        path = f"/mail/confirm/delete?folder={ctx.ref}"
+        if ctx.mids:
+            path += f"&mids={ctx.mids}"
         return a(
-            ".tool-button" + (".is-disabled" if disabled else ""),
-            {"aria-disabled": "true"} if disabled else {},
-            href=confirm_href if not disabled else f"/mail/confirm/delete?folder={ctx.ref}",
-            hx_get=confirm_href if not disabled else f"/mail/confirm/delete?folder={ctx.ref}",
+            ".tool-button",
+            href=path,
+            hx_get=path,
             hx_target="body",
             hx_swap="beforeend",
-            aria_label="Delete",
-            title="Delete (Delete)",
-            data_shortcut="delete",
+            aria_label="Delete" if ctx.mids else "Delete selected",
+            title="Delete permanently…",
+            data_shortcut=shortcut,
             data_mail_dialog=True,
-            data_mids=mids,
-            data_needs_selection=True if disabled else None,
+            data_mids=ctx.mids,
         )[icon("trash")]
     return tool_action(
         ctx,
         "trash",
         "trash",
-        "Trash",
-        mids=mids,
-        shortcut="delete",
-        disabled=disabled,
-        title="Trash (Delete)",
+        "Trash" if ctx.mids else "Trash selected",
+        shortcut=shortcut,
+        title="Move to Trash (Delete)",
     )
 
 
@@ -1097,14 +1112,18 @@ def reader_content(
     ]
 
 
-def empty_reader(ctx: ActionContext, *, in_trash: bool = False) -> Node:
-    """Nothing open: the toolbar with its icons disabled and a large grey "No Message Selected"
-    (iCloud's look). ``mail.js`` enables the toolbar and says "N Messages Selected" for a
-    multi-selection."""
+def empty_reader() -> Node:
+    """With nothing open, show shortcuts. During selection the toolbar takes their place."""
     return div(".reader.reader-empty")[
-        reader_toolbar(ctx, None, "", in_trash=in_trash),
         div(".reader-empty-body")[
-            h2(".reader-empty-title", data_empty_title=True)["No Message Selected"]
+            div(".mail-illustration")[icon("mail-open")],
+            h2(".reader-empty-title", data_empty_title=True)["No Message Selected"],
+            p(".mail-empty-hint")["Choose a message to read it here."],
+            div(".mail-shortcuts")[
+                span[kbd["↑"], kbd["↓"], "Browse"],
+                span[kbd["C"], "Compose"],
+                span[kbd["/"], "Search"],
+            ],
         ],
     ]
 
@@ -1114,20 +1133,76 @@ def empty_reader(ctx: ActionContext, *, in_trash: bool = False) -> Node:
 # --------------------------------------------------------------------------------------------
 
 
+def _selection_bar(ctx: ActionContext, role: str | None) -> Element:
+    """A visible count and actions for the checked rows, even on a phone with no reader."""
+    move = f"/mail/move?folder={ctx.ref}"
+    return div(".mail-selection", hidden=True)[
+        button(
+            ".tool-button",
+            type="button",
+            data_clear_selection=True,
+            aria_label="Clear selection",
+            title="Clear selection (Esc)",
+        )[icon("x")],
+        span(role="status", data_selection_count=True),
+        tool_action(ctx, "archive", "archive", "Archive selected"),
+        a(
+            ".tool-button",
+            href=move,
+            hx_get=move,
+            hx_target="body",
+            hx_swap="beforeend",
+            data_mail_dialog=True,
+            aria_label="Move selected",
+            title="Move selected",
+        )[icon("folder-input")],
+        _trash_tool(ctx, in_trash=role == "deleted"),
+        popover_menu(
+            icon("ellipsis"),
+            [
+                menu_action(ctx, "read", "mail-open", "Mark as Read"),
+                menu_action(ctx, "unread", "mail", "Mark as Unread"),
+                menu_action(ctx, "flag", "flag", "Flag"),
+                menu_action(ctx, "unflag", "flag-off", "Unflag"),
+                menu_separator(),
+                menu_action(ctx, "notjunk", "shield-check", "Not Junk")
+                if role == "junk"
+                else menu_action(ctx, "junk", "shield-alert", "Move to Junk"),
+            ],
+            label="More actions for selection",
+            end=True,
+        ),
+    ]
+
+
 def mail_panes(view: ListView, data: Sidebar, reader: Node = None) -> Element:
     return three_pane(
         sidebar_label="Mailboxes",
         list_label="Messages",
         detail_label="Message",
-        sidebar=[sidebar_gear(action_context(view)), sidebar_pane(data, view.scope, view.search)],
+        sidebar=[
+            a(".mail-mobile.mail-back", href="#pane-list")[icon("chevron-left"), "Messages"],
+            _new_message(),
+            sidebar_gear(action_context(view)),
+            sidebar_pane(data, view.scope, view.search),
+            div(".mail-settings-links")[
+                a(".sidebar-item", href="/mail/settings/rules")[icon("funnel"), "Inbox rules"],
+                a(".sidebar-item", href="/mail/settings")[icon("settings"), "Mail settings"],
+            ],
+        ],
         list_pane=[
-            div(".pane-toolbar.mail-list-toolbar")[search_form(view.scope, view.search)],
+            div(".pane-toolbar.mail-list-toolbar")[
+                a(".mail-mobile.tool-button", href="#pane-sidebar", aria_label="Show mailboxes")[
+                    icon("panel-left")
+                ],
+                search_form(view.scope, view.search),
+                _new_message(compact=True),
+            ],
+            _selection_bar(action_context(view), view.scope.role),
             list_pane(view),
             context_menu(action_context(view), in_trash=view.scope.role == "deleted"),
         ],
-        detail=reader
-        if reader is not None
-        else empty_reader(action_context(view), in_trash=view.scope.role == "deleted"),
+        detail=reader if reader is not None else empty_reader(),
     )
 
 

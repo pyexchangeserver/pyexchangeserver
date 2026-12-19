@@ -238,6 +238,11 @@ function element(tag) {
 
 const rows = config.rows.map((mid) => {
   const row = element("a");
+  const pick = element("button");
+  pick.attrs["data-mail-pick"] = "";
+  pick.previousElementSibling = row;
+  pick.closest = (sel) => (sel === ".mail-row-item > [data-mail-pick]" ? pick : null);
+  row.nextElementSibling = pick;
   row.attrs["data-mid"] = mid;
   row.closest = (sel) => (sel === ".mail-row" ? row : null);
   return row;
@@ -291,6 +296,16 @@ form.closest = (sel) => (sel === "form.mail-action" ? form : null);
 const out = {};
 for (const step of config.steps) {
   if (step.select !== undefined) click(rows[step.select], true);
+  if (step.pick !== undefined) {
+    const pick = rows[step.pick].nextElementSibling;
+    click(pick, false);
+    (out.pressed ||= []).push(pick.getAttribute("aria-pressed"));
+  }
+  if (step.clear) {
+    const clear = element("button");
+    clear.closest = (sel) => sel === ".mail-selection [data-clear-selection]" ? clear : null;
+    click(clear, false);
+  }
   if (step.configure) {
     const parameters = { mids: step.configure };
     fire("htmx:configRequest", { detail: { elt: form, parameters } });
@@ -428,6 +443,14 @@ def test_undo_posts_the_id_the_server_gave_not_the_moved_messages() -> None:
     )
     (post,) = done["fetches"]
     assert post["url"] == "/mail/actions/undo" and post["body"] == "undo=Zx9_k2"
+
+
+def test_pick_buttons_work_without_modifier_keys_and_clear_the_bulk_action() -> None:
+    picked = run_actions(steps=[{"pick": 0}, {"pick": 1}, {"pick": 0}, {"configure": "9"}])
+    assert picked["pressed"] == ["true", "true", "false"]
+    assert picked["mids"] == "2"
+    cleared = run_actions(steps=[{"pick": 0}, {"clear": True}, {"configure": "9"}])
+    assert cleared["mids"] == "9"
 
 
 def test_the_selection_does_not_follow_the_user_to_another_folder() -> None:

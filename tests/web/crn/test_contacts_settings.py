@@ -72,6 +72,7 @@ async def test_the_sheet_saves_and_the_list_and_card_follow(make_web: WebFactory
     )  # over the app
     assert tree.xpath('//select[@name="sort"]/option[@selected]')[0].get("value") == "last"
     assert tree.xpath('//select[@name="display"]/option[@selected]')[0].get("value") == "first-last"
+    assert tree.xpath('//select[@name="display"]/option/text()') == ["Sam Lee", "Lee, Sam"]
     assert [o.text for o in tree.xpath('//select[@name="sort"]/option')] == [
         "First Name",
         "Last Name",
@@ -80,9 +81,9 @@ async def test_the_sheet_saves_and_the_list_and_card_follow(make_web: WebFactory
 
     before = parse(await (await browser.get("/contacts")).text())
     assert before.xpath('//li[@class="letter-header"]/text()') == ["A", "H", "T"]
-    assert [r.text_content() for r in before.xpath('//a[contains(@class,"contact-row")]')][0] == (
-        "Zed Adams"
-    )
+    assert [r.text_content() for r in before.xpath('//a[@data-mid]//span[@class="contact-name"]')][
+        0
+    ] == ("Zed Adams")
 
     saved = await browser.post("/contacts/settings", {"sort": "first", "display": "last-first"})
     assert saved.status == 303 and saved.headers["Location"] == "/contacts/settings?saved=1"
@@ -90,7 +91,9 @@ async def test_the_sheet_saves_and_the_list_and_card_follow(make_web: WebFactory
 
     after = parse(await (await browser.get("/contacts")).text())
     assert after.xpath('//li[@class="letter-header"]/text()') == ["A", "G", "Z"]  # first names
-    assert [r.text_content() for r in after.xpath('//a[contains(@class,"contact-row")]')] == [
+    assert [
+        r.text_content() for r in after.xpath('//a[@data-mid]//span[@class="contact-name"]')
+    ] == [
         "Turing, Alan",
         "Hopper, Grace",
         "Adams, Zed",
@@ -99,9 +102,9 @@ async def test_the_sheet_saves_and_the_list_and_card_follow(make_web: WebFactory
     card = parse(await (await browser.get(f"/contacts/c/{ids['Grace']}", htmx=True)).text())
     assert card.xpath('//div[@class="card-title"]/h2')[0].text == "Hopper, Grace"
     live = parse(await (await browser.get("/contacts/list", htmx=True)).text())
-    assert [r.text_content() for r in live.xpath('//a[contains(@class,"contact-row")]')][0] == (
-        "Turing, Alan"
-    )  # the live list follows too
+    assert [r.text_content() for r in live.xpath('//a[@data-mid]//span[@class="contact-name"]')][
+        0
+    ] == ("Turing, Alan")  # the live list follows too
 
     assert (await browser.post("/contacts/settings", {"sort": "x", "display": "y"})).status == 422
     assert box_of(harness).read(lambda s, mb: m.contacts_prefs(s, uid(harness))).sort == "first"

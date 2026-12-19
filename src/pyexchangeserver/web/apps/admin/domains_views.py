@@ -16,6 +16,7 @@ from htpy import (
     a,
     div,
     form,
+    h1,
     h2,
     h3,
     li,
@@ -78,11 +79,11 @@ def list_content(
         banner(notice),
         banner(error, error=True),
         div(".admin-card")[
-            table(".admin-table")[
+            table(".admin-table.admin-directory")[
                 thead[
                     tr[
                         th["Domain"],
-                        th["Where it stands"],
+                        th["Status"],
                         th["Addresses"],
                         th["Last checked"],
                     ]
@@ -96,9 +97,9 @@ def list_content(
                                     span(".admin-badge")["Main domain"] if row.is_primary else None
                                 ],
                             ],
-                            td[status_words(row)],
-                            td[str(row.addresses)],
-                            td[checked(row)],
+                            td(data_label="Status")[status_words(row)],
+                            td(data_label="Addresses")[str(row.addresses)],
+                            td(data_label="Last checked")[checked(row)],
                         ]
                         for row in rows
                     ]
@@ -159,7 +160,7 @@ def _key_facts(inputs: Inputs) -> Node:
 
 
 def make_key_form(domain_id: int, csrf_token: str) -> Element:
-    return form(method="post", action=domain_path(domain_id, "/dkim/make"))[
+    return form(".admin-form", method="post", action=domain_path(domain_id, "/dkim/make"))[
         csrf(csrf_token),
         p["This domain has no signing key yet, so its mail leaves unsigned."],
         submit("Make the signing key", primary=True),
@@ -287,7 +288,7 @@ def detail_content(
     return div(".admin-page")[
         div(".admin-head")[
             a(".admin-back", href=DOMAINS_PATH)["All domains"],
-            h2[
+            h1[
                 strong[inputs.name],
                 span(".admin-badges")[
                     span(".admin-badge")["Main domain"] if inputs.is_primary else None
@@ -300,20 +301,27 @@ def detail_content(
         ],
         banner(notice),
         banner(error, error=True),
-        div(".admin-card")[
+        div(".admin-tabs.admin-jump")[
+            a(".admin-tab", href="#domain-records")["DNS records"],
+            a(".admin-tab", href="#domain-signing")["Signing key"],
+            a(".admin-tab", href="#domain-tests")["Mail tests and reports"] if sections else None,
+        ],
+        div("#domain-records.admin-card")[
             h2["DNS records"],
             matrix_placeholder(inputs.id)
             if has_key
             else p["Make the signing key first (below): the records depend on it."],
         ],
-        dkim_section(
-            inputs=inputs,
-            csrf_token=csrf_token,
-            suggested=suggested_selector,
-            typed=typed_selector,
-            error=dkim_error,
-        ),
-        *sections,
+        div("#domain-signing")[
+            dkim_section(
+                inputs=inputs,
+                csrf_token=csrf_token,
+                suggested=suggested_selector,
+                typed=typed_selector,
+                error=dkim_error,
+            ),
+        ],
+        div("#domain-tests.admin-domain-tests")[sections] if sections else None,
         remove_section(inputs, csrf_token, remove_error),
     ]
 

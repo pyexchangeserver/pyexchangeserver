@@ -72,6 +72,12 @@ out.endAfterStartMove = fields.end_time.value;
 fields.start_date.value = "2026-10-25";
 fire("change", inForm(fields.start_date));
 out.endDateAfterStartDate = fields.end_date.value;
+fields.start_time.value = "23:30";
+fire("change", inForm(fields.start_time));
+out.overnight = [fields.end_date.value, fields.end_time.value];
+fields.start_date.value = "2026-10-20";
+fire("change", inForm(fields.start_date));
+out.movedEarlier = [fields.end_date.value, fields.end_time.value];
 
 // a redraw of the pane keeps the scroll; a navigation click starts at the working day
 const grid = { scrollTop: 480 };
@@ -113,5 +119,7 @@ def test_double_click_opens_an_editor_and_the_end_follows_the_start() -> None:
     assert out["linkInCell"] == 0
     assert out["endAfterStartMove"] == "12:30"
     assert out["endDateAfterStartDate"] == "2026-10-25"
+    assert out["overnight"] == ["2026-10-26", "01:00"]
+    assert out["movedEarlier"] == ["2026-10-21", "01:00"]
     assert out["keptByRedraw"] == 480
-    assert out["afterNavigation"] == 420  # 7 o'clock, 60 px an hour
+    assert out["afterNavigation"] == 408  # leave space for the 7 AM label

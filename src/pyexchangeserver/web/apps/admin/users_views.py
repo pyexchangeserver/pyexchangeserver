@@ -12,6 +12,7 @@ from htpy import (
     a,
     div,
     form,
+    h1,
     h2,
     li,
     nav,
@@ -74,7 +75,7 @@ def tab_head(row: UserRow, active: str) -> Element:
     """The top of every page of one account: back link, address, badges, the tabs."""
     return div(".admin-head")[
         a(".admin-back", href=USERS_PATH)["All users"],
-        h2[strong[row.address], _badges(row)],
+        h1[strong[row.address], _badges(row)],
         p(".admin-lead")[row.display_name],
         tab_strip(row.id, active),
     ]
@@ -106,23 +107,28 @@ def users_content(
 ) -> Element:
     pages = max(1, -(-total // per_page))
     return div(".admin-page")[
-        page_head(
-            "Users",
-            "Everyone with a mailbox on this server. Only counts and sizes are shown, never mail.",
-        ),
+        div(".admin-page-title")[
+            page_head(
+                "Users",
+                "Manage mailboxes and access. Only counts and sizes are shown, never mail.",
+            ),
+            a(".button.button-primary", href=f"{USERS_PATH}/new")[icon("plus"), "New account"],
+        ],
         banner(notice),
         div(".admin-card")[
             form(".admin-filter", method="get", action=USERS_PATH)[
-                text_field("q", "Search", q, hint="Part of an address, an alias or a name."),
+                text_field("q", "Name, address or alias", q, kind="search"),
                 choice("state", "Show", STATES, state),
                 choice("kind", "Mailbox", KIND_FILTER, kind),
                 submit("Search"),
-                a(".button.button-primary", href=f"{USERS_PATH}/new")[icon("plus"), " New account"],
+                a(".button", href=USERS_PATH)["Clear"]
+                if q or state != "all" or kind != "all"
+                else None,
             ],
-            p(".admin-note")[f"{total} account(s)."]
+            p(".admin-note")[f"{total} accounts" if total != 1 else "1 account"]
             if total
             else p(".admin-note")["No account matches."],
-            table(".admin-table")[
+            table(".admin-table.admin-directory")[
                 thead[
                     tr[
                         [
@@ -137,10 +143,10 @@ def users_content(
                             td(".admin-cell-main")[
                                 a(href=user_path(row.id))[row.address], _badges(row)
                             ],
-                            td[row.display_name],
-                            td[str(row.items)],
-                            td[size_text(row.size)],
-                            td[str(row.aliases)],
+                            td(data_label="Name")[row.display_name],
+                            td(data_label="Items")[str(row.items)],
+                            td(data_label="Size")[size_text(row.size)],
+                            td(data_label="Aliases")[str(row.aliases)],
                         ]
                         for row in rows
                     ]
@@ -188,7 +194,7 @@ def new_content(
     return div(".admin-page")[
         page_head("New account", "The address must be in one of this server's mail domains."),
         banner(error, error=True),
-        form(".admin-card.admin-form", method="post", action=USERS_PATH)[
+        form(".admin-card.admin-form.admin-new-account", method="post", action=USERS_PATH)[
             csrf(csrf_token),
             choice("kind", "What kind of mailbox", KIND_CHOICES, values.get("kind", KIND_USER)),
             _address_input("address", "Email address", values.get("address", ""), domains),
@@ -350,9 +356,10 @@ def access_sections(
             div(".admin-card")[
                 h2["This is you"],
                 p[
-                    "You cannot reset, disable or delete your own account here, so that you "
-                    "cannot lock yourself out by mistake. Change your own password in webmail "
-                    "Settings, or ask another admin."
+                    "To avoid locking yourself out, you cannot reset, disable or delete "
+                    "your own account here. ",
+                    a(href="/settings/password")["Change your password in personal settings"],
+                    " or ask another admin.",
                 ],
             ]
         ]

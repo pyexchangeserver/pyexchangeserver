@@ -1,10 +1,8 @@
-"""Notes: the htpy pages and components.
+"""Notes folders, search results and editor.
 
-Three panes like iCloud: Folders (yellow folder icons, "New Folder") | the notes (title, date and
-snippet, folder) | the editor. Every control is a link or a form with htmx attributes on top. The
-editor needs script (``notes.js`` loads the vendored Squire and DOMPurify, builds the toolbar's
-behaviour and autosaves); the note itself is rendered into the page already cleaned (``nh3``), so
-a browser without script shows it, read-only.
+Each pane doubles as a separate screen on phones. The editor needs script (``notes.js`` loads
+Squire and DOMPurify, connects the toolbar and autosaves). Without it, the server-rendered note
+is still readable and search submits as an ordinary GET.
 """
 
 from __future__ import annotations
@@ -108,7 +106,7 @@ class Scope:
 
 
 def sidebar(page: NotesPage, scope: Scope, csrf: str) -> Element:
-    """Folders: All Notes, then each folder (hover ⋯: Rename / Delete), "New Folder" at the foot."""
+    """All Notes, individual folders and their actions."""
     rows: list[Node] = [
         li[
             a(
@@ -116,7 +114,7 @@ def sidebar(page: NotesPage, scope: Scope, csrf: str) -> Element:
                 {"aria-current": "true"} if scope.folder == ALL else {},
                 href=Scope().page_url(),
             )[
-                icon("folder"),
+                icon("notebook-text"),
                 span(".sidebar-item-label")["All Notes"],
                 span(".sidebar-item-count")[str(page.total)],
             ]
@@ -167,14 +165,20 @@ def sidebar(page: NotesPage, scope: Scope, csrf: str) -> Element:
             ]
         )
     return div(".notes-sidebar")[
-        div(".sidebar-heading")[h1["Folders"]],
+        div(".sidebar-heading")[
+            h1["Folders"],
+            a(".notes-mobile", href="#pane-list")["Done"],
+        ],
         ul(".sidebar-list")[rows],
         button(
             ".new-folder",
             type="button",
             hx_get="/notes/folders/new",
             hx_target="#dialog-slot",
-        )[icon("circle-plus"), span["New Folder"]],
+        )[icon("folder-plus"), span["New Folder"]],
+        a(".notes-settings", href="/settings#regional")[
+            icon("clock"), span["Date & time settings"]
+        ],
     ]
 
 
@@ -194,11 +198,11 @@ def _row(row: NoteRow, scope: Scope, selected: int | None, zone: ZoneInfo, clock
             data_mid=str(row.mid),
             data_cn=str(row.change_number),
         )[
-            div(".note-title")[row.title or "New Note"],
             div(".note-line")[
+                div(".note-title")[row.title or "New Note"],
                 span(".note-date")[list_date(row.modified, zone, clock=clock)],
-                span(".note-snippet")[row.snippet],
             ],
+            span(".note-snippet")[row.snippet] if row.snippet else None,
             div(".note-folder")[icon("folder", class_="icon-small"), span[row.folder]],
         ]
     ]
@@ -211,17 +215,16 @@ def list_pane(
     zone: ZoneInfo,
     clock: str,
     *,
-    with_toolbar: bool = True,
+    toolbar_csrf: str | None = None,
 ) -> Node:
-    """The middle pane: the toolbar (search, new note) and the live list. ``with_toolbar=False`` is
-    the live pane alone (what a refresh or a search answers)."""
+    """A search or live refresh only needs the rows. Include the toolbar on full pages."""
     rows: Node
     if page.rows:
         rows = ul(".note-list")[[_row(r, scope, selected, zone, clock) for r in page.rows]]
     elif scope.query:
-        rows = empty_state("search", "No Results", "No note matches the search.")
+        rows = empty_state("search", "No Results", "Try another word or a different folder.")
     else:
-        rows = empty_state("notebook", "No Notes", "Use the new note button to write one.")
+        rows = empty_state("notebook", "No notes yet", "Choose New Note to start writing.")
     live = live_pane(
         "notes-live",
         url=scope.list_url(),
@@ -229,24 +232,37 @@ def list_pane(
         content=div(".notes-scroll")[rows],
         class_="notes-live",
     )
-    if not with_toolbar:
+    if toolbar_csrf is None:
         return live
+    title = next((f.name for f in page.folders if f.fid == scope.fid), "All Notes")
     return div(".notes-list-wrap")[
-        div(".pane-toolbar")[
+        div(".notes-mobile.notes-mobile-header")[
+            a(href="#pane-sidebar")[icon("chevron-left"), "Folders"],
+            span[title],
+            compose_button(scope, toolbar_csrf),
+        ],
+        form(
+            ".pane-toolbar",
+            method="get",
+            action="/notes",
+            role="search",
+            hx_get="/notes/list",
+            hx_trigger="input delay:250ms, submit",
+            hx_target="#notes-live",
+            hx_swap="outerHTML",
+            hx_sync="this:replace",
+            hx_push_url="false",
+        )[
+            icon("search"),
             input(
-                ".search-field",
+                "#notes-search.search-field",
                 type="search",
                 name="q",
                 value=scope.query,
-                placeholder="Search",
+                placeholder="Search notes",
+                maxlength="100",
                 aria_label="Search notes",
                 autocomplete="off",
-                hx_get="/notes/list",
-                hx_trigger="input changed delay:250ms, search",
-                hx_target="#notes-live",
-                hx_swap="outerHTML",
-                hx_include="[name='folder']",
-                hx_push_url="false",
             ),
             input(type="hidden", name="folder", value=scope.folder)
             if scope.folder != ALL
@@ -277,18 +293,18 @@ def _compose_form(scope: Scope, csrf: str, form_id: str | None, *content: Node) 
 
 
 def _compose_submit(form_id: str | None = None) -> Element:
-    """The gold compose button; with ``form_id`` it submits that form, wherever the form is."""
+    """New Note may target a sibling form to avoid nesting forms in the editor."""
     return button(
-        ".tool-button",
+        ".button.button-primary.write-note",
         {"form": form_id} if form_id else {},
         type="submit",
         aria_label="New Note",
         title="New Note",
-    )[icon("square-pen")]
+    )[icon("square-pen"), span["New Note"]]
 
 
 def compose_button(scope: Scope, csrf: str) -> Element:
-    """The gold compose button: a new note in the open folder (inside its own form)."""
+    """Create a new note in the open folder."""
     return _compose_form(scope, csrf, None, _compose_submit())
 
 
@@ -314,6 +330,16 @@ def _format_menu() -> Element:
         menu_item(label, icon_name=icon_name, attrs={"data-list": name})
         for name, label, icon_name in LIST_STYLES
     ]
+    items.append(menu_separator())
+    for label, name, tip in (
+        ("Checklist", "list-checks", CHECKLIST_TIP),
+        ("Table", "table", TABLE_TIP),
+    ):
+        items.append(
+            menu_item(
+                label, icon_name=name, attrs={"disabled": True, "aria-label": label, "title": tip}
+            )
+        )
     return popover_menu(
         icon("a-large-small"), items, label="Format", class_="format-menu tool-menu"
     )
@@ -333,6 +359,7 @@ def _move_menu(note: Note, folders: tuple[NotesFolder, ...]) -> Element:
         ],
         label="Move to Folder",
         class_="move-menu tool-menu",
+        end=True,
     )
 
 
@@ -392,44 +419,68 @@ def editor(
         )[
             input("#note-cn", type="hidden", name="cn", value=str(note.change_number)),
             div(".note-toolbar", role="toolbar", aria_label="Note")[
-                button(
-                    ".tool-button.tool-danger",
-                    type="button",
-                    aria_label="Delete Note",
-                    title="Delete Note",
-                    hx_get=f"/notes/n/{note.mid}/delete" + scope.qs(),
-                    hx_target="#dialog-slot",
-                )[icon("trash")],
+                a(".notes-mobile", href=scope.page_url())[icon("chevron-left"), "Notes"],
                 div(".tool-group")[
                     _format_menu(),
+                    [
+                        button(
+                            ".tool-button.tool-shortcut",
+                            type="button",
+                            aria_label=label,
+                            title=label,
+                            data_format=name,
+                        )[icon(name)]
+                        for name, label, _ in INLINE_STYLES[:3]
+                    ],
                     button(
-                        ".tool-button",
+                        ".tool-button.tool-shortcut",
                         type="button",
-                        disabled=True,
-                        aria_label="Checklist",
-                        title=CHECKLIST_TIP,
-                    )[icon("list-checks")],
-                    button(
-                        ".tool-button",
-                        type="button",
-                        disabled=True,
-                        aria_label="Table",
-                        title=TABLE_TIP,
-                    )[icon("table")],
-                    _move_menu(note, folders),
+                        data_list="ul",
+                        title="Bulleted List",
+                        aria_label="Bulleted List",
+                    )[icon("list")],
                 ],
-                _compose_submit(COMPOSE_FORM),
+                div(".tool-group")[
+                    _move_menu(note, folders),
+                    button(
+                        ".tool-button.tool-danger",
+                        type="button",
+                        aria_label="Delete Note",
+                        title="Delete Note",
+                        hx_get=f"/notes/n/{note.mid}/delete" + scope.qs(),
+                        hx_target="#dialog-slot",
+                    )[icon("trash")],
+                    _compose_submit(COMPOSE_FORM),
+                ],
             ],
             div(".note-scroll")[
-                p(".note-stamp", data_note_stamp=True)[long_date(note.modified, zone, clock=clock)],
+                div(".note-meta")[
+                    icon("folder", class_="icon-small"),
+                    span(".note-location")[note.folder],
+                    span(".note-stamp", data_note_stamp=True)[
+                        long_date(note.modified, zone, clock=clock)
+                    ],
+                ],
                 div(
                     "#note-editor.note-editor",
                     aria_label="Note",
+                    role="textbox",
+                    aria_multiline="true",
+                    aria_readonly="true",
                     data_note_editor=True,
                 )[Markup(note.html)],
                 noscript[p(".note-nojs")["Editing a note needs JavaScript."]],
             ],
-            p(".note-status", role="status", data_note_status=True),
+            div(".note-footer")[
+                button(
+                    ".save-note",
+                    type="button",
+                    data_note_save=True,
+                    aria_keyshortcuts="Control+S Meta+S",
+                    hidden=True,
+                )[icon("save", class_="icon-small"), "Save now"],
+                p(".note-status", role="status", data_note_status=True),
+            ],
         ],
         # not inside #note-form: a form inside a form is dropped by the HTML parser, and its end
         # tag would close the note form before the editor
@@ -439,8 +490,10 @@ def editor(
 
 def no_note(scope: Scope, csrf: str) -> Element:
     return div(".no-note")[
-        div(".note-toolbar")[div(".tool-group"), compose_button(scope, csrf)],
-        empty_state("notebook", "No Note Selected", "Choose a note, or write a new one."),
+        empty_state(
+            "notebook-pen", "No Note Selected", "Open a note from the list or start a new one."
+        ),
+        compose_button(scope, csrf),
     ]
 
 
@@ -552,7 +605,7 @@ def notes_content(
             list_label="Notes",
             detail_label="Note",
             sidebar=sidebar(page, scope, csrf),
-            list_pane=list_pane(page, scope, selected, zone, clock),
+            list_pane=list_pane(page, scope, selected, zone, clock, toolbar_csrf=csrf),
             detail=detail,
         ),
         div("#dialog-slot"),

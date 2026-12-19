@@ -131,6 +131,8 @@ async def test_an_admin_sees_admin_in_the_account_menu_everywhere(make_web: WebF
         tree = parse(await (await admin.browser.get(path)).text())
         links = tree.xpath("//header//a[@href='/admin']")
         assert [a.text_content().strip() for a in links] == ["Admin"], path
+        if path == "/settings":
+            assert tree.xpath('//main//nav[@aria-label="Settings"]/a[@href="/admin"]')
 
 
 async def test_a_non_admin_has_no_admin_entry(make_web: WebFactory) -> None:

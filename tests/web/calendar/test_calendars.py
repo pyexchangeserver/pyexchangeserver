@@ -246,11 +246,18 @@ async def test_settings_change_the_week_the_clock_and_the_zone(make_web: WebFact
             "//nav[contains(@class,'sheet-nav')]//a[contains(@class,'sheet-section')]"
         )
     ] == [
-        "Appearance",
-        "Formats & Time Zone",
+        "Week start",
+        "Time",
         "Events",
     ]
     assert page.xpath("//select[@name='week_start']/option[@selected]/@value") == ["0"]
+    assert page.xpath('//a[@href="/settings#regional"]')
+    formats = await web.page("/calendar/settings?section=formats")
+    assert formats.xpath('//a[@href="/settings#regional"]')
+    assert formats.xpath('//select[@name="clock"]/option/text()') == [
+        "12-hour (2:30 PM)",
+        "24-hour (14:30)",
+    ]
     assert (
         await web.post("/calendar/settings", {"section": "appearance", "week_start": "1"})
     ).status == 303

@@ -1,6 +1,6 @@
-"""Mail settings: the sheet over the Mail page and its three sections.
+"""Mail settings: the sheet over the Mail page.
 
-The look of iCloud.com: a centred modal, the sections in a left column,
+The sections in a left column,
 the section's form on the right. Auto-Reply (a checkbox, Starts / Ends, the message, the status
 line), Viewing (when a message is marked read, conversations, remote content and the senders it
 is always loaded for) and Composing (quote the original in a reply, the signature). Every form is a
@@ -58,7 +58,7 @@ def _outcome(errors: Sequence[str], saved: bool) -> Node:
 
 
 def _actions() -> Element:
-    return div(".settings-actions")[button(".button.button-primary", type="submit")["Save"]]
+    return div(".settings-actions")[button(".button.button-primary", type="submit")["Save changes"]]
 
 
 def _form(section: str, csrf_token: str, *content: Node) -> Element:
@@ -68,12 +68,18 @@ def _form(section: str, csrf_token: str, *content: Node) -> Element:
 
 
 def auto_reply_form(
-    values: AutoReply, csrf_token: str, *, errors: Sequence[str] = (), saved: bool = False
+    values: AutoReply,
+    csrf_token: str,
+    *,
+    zone: str,
+    errors: Sequence[str] = (),
+    saved: bool = False,
 ) -> Element:
     return _form(
         "auto-reply",
         csrf_token,
         _outcome(errors, saved),
+        p(".settings-status")[values.status] if not errors else None,
         label(".check")[
             input(
                 "#autoreply-enabled",
@@ -83,6 +89,10 @@ def auto_reply_form(
                 checked=values.enabled,
             ),
             span["Automatically reply to messages when I'm away"],
+        ],
+        h3["Schedule"],
+        p(".settings-note")[
+            f"Enter both dates in {zone}, or leave both blank to reply until you turn this off."
         ],
         div(".settings-row")[
             div(".field")[
@@ -94,10 +104,8 @@ def auto_reply_form(
                 input("#autoreply-end", type="datetime-local", name="end", value=values.end),
             ],
         ],
-        p(".settings-note")[
-            "Leave Starts and Ends empty to reply until you turn this off; give both to reply "
-            "only between them (in your time zone)."
-        ],
+        h3["Messages"],
+        p(".settings-note")["Each sender receives one reply while you’re away."],
         div(".field")[
             label(for_="autoreply-internal")["Message to people in your organisation"],
             textarea(
@@ -125,7 +133,6 @@ def auto_reply_form(
                 ]
             ],
         ],
-        p(".settings-status")[values.status],
         _actions(),
     )
 
@@ -133,7 +140,7 @@ def auto_reply_form(
 def viewing_form(
     prefs: MailPrefs, csrf_token: str, *, errors: Sequence[str] = (), saved: bool = False
 ) -> Element:
-    return _form(
+    preferences = _form(
         "viewing",
         csrf_token,
         _outcome(errors, saved),
@@ -162,6 +169,7 @@ def viewing_form(
             ),
             span["Organize by conversation"],
         ],
+        h3["Privacy"],
         label(".check")[
             input(
                 "#viewing-remote",
@@ -173,12 +181,13 @@ def viewing_form(
             span["Load remote content in messages"],
         ],
         p(".settings-note")[
-            "Remote images tell the sender you opened the message. Off, they are blocked and a "
-            "bar offers to load them for one message or one sender."
+            "Remote images can tell the sender you opened a message. Leave this off to choose "
+            "which messages or senders can load images."
         ],
         _actions(),
-        _allowed_senders(prefs, csrf_token),
     )
+    # Each sender has its own Remove form. Nesting those in preferences breaks the first one.
+    return div[preferences, _allowed_senders(prefs, csrf_token)]
 
 
 def _allowed_senders(prefs: MailPrefs, csrf_token: str) -> Element:
@@ -213,6 +222,7 @@ def composing_form(
         "composing",
         csrf_token,
         _outcome(errors, saved),
+        h3["Replies"],
         label(".check")[
             input(
                 "#composing-include",
@@ -223,6 +233,7 @@ def composing_form(
             ),
             span["Include the original message in a reply"],
         ],
+        h3["Signature"],
         label(".check")[
             input(
                 "#composing-signature-on",
@@ -234,14 +245,15 @@ def composing_form(
             span["Add a signature to new messages and replies"],
         ],
         div(".field")[
-            label(for_="composing-signature")["Signature"],
+            label(for_="composing-signature")["Signature text"],
             textarea(
                 "#composing-signature.settings-textarea",
                 name="signature",
                 rows="5",
                 maxlength=str(SIGNATURE_MAX),
-                placeholder="Sent from my web mail",
+                placeholder="Your name and contact details",
             )[prefs.signature],
+            p(".settings-note")["Applies to messages you write in webmail."],
         ],
         _actions(),
     )

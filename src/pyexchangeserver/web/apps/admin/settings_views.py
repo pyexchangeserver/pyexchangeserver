@@ -5,12 +5,32 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from htpy import Element, Node, code, div, form, h2, label, li, option, p, pre, select, span, ul
+from htpy import (
+    Element,
+    Node,
+    a,
+    code,
+    details,
+    div,
+    form,
+    h2,
+    label,
+    li,
+    option,
+    p,
+    pre,
+    select,
+    span,
+    strong,
+    summary,
+    ul,
+)
 from htpy import input as html_input
 
 from ....adminops import deployment
 from ....adminops.helperclient import RestartState
 from ....adminops.settings import EDITABLE, KNOWN, Editable, Pending
+from ...core.components.icons import icon
 from .ui import banner, csrf, submit
 from .views import page_head
 
@@ -28,7 +48,7 @@ GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "Limits on incoming connections",
-        "How much one address may do on the mail ports.",
+        "Limit messages, recipients and connection rates for each sending IP address.",
         (
             "SMTP_LIMITS",
             "SMTP_MAX_CONNECTIONS",
@@ -43,12 +63,12 @@ GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "Sign-in protection",
-        "Blocking an address after repeated wrong passwords.",
+        "Temporarily block an address after repeated failed sign-ins.",
         ("AUTH_LIMIT", "AUTH_LIMIT_THRESHOLD", "AUTH_LIMIT_WINDOW", "AUTH_LIMIT_BLOCKS"),
     ),
     (
         "Checks and reports",
-        "What the server records about mail it receives.",
+        "Check incoming sender identities and collect DMARC reports.",
         ("INBOUND_AUTH", "DMARC_REPORT_ADDRESS"),
     ),
     ("Logging", "How much the server writes to its log.", ("LOG_LEVEL",)),
@@ -280,10 +300,14 @@ def settings_content(
     busy = restart is not None and restart.state == "running"
     return div(".admin-page")[
         page_head(
-            "Settings",
-            "Server settings that can be changed here. A setting also written in the env file "
-            "is shown read-only: the env file wins.",
+            "Server settings",
+            "These settings affect all mailboxes. Values set in the env file are read-only here.",
         ),
+        p(".admin-note")[
+            "For your own password, devices and preferences, open ",
+            a(href="/settings")["personal settings"],
+            ".",
+        ],
         banner(notice),
         banner(error, error=True),
         outcome_card(restart, poll=True),
@@ -293,12 +317,25 @@ def settings_content(
         if pending
         else None,
         no_helper_card(helper_problem) if pending and not helper_present else None,
-        form(".admin-form", method="post", action=SETTINGS_PATH)[
+        div(".field.admin-setting-search", hidden=True)[
+            html_input(
+                "#admin-find",
+                type="search",
+                placeholder="Find a server setting",
+                aria_label="Find a server setting",
+                autocomplete="off",
+            ),
+            span(".admin-hint", role="status"),
+        ],
+        form(".admin-form.admin-settings", method="post", action=SETTINGS_PATH)[
             csrf(csrf_token),
             [
-                div(".admin-card")[
-                    h2[title],
-                    p(".admin-note")[lead],
+                details(".admin-group", open=any(key in (errors or {}) for key in keys))[
+                    summary[
+                        icon(group_icon),
+                        span[strong[title], span(".admin-note")[lead]],
+                        icon("chevron-down"),
+                    ],
                     *fields_for(
                         keys,
                         stored=stored,
@@ -308,20 +345,26 @@ def settings_content(
                         errors=errors,
                     ),
                 ]
-                for title, lead, keys in GROUPS
+                for (title, lead, keys), group_icon in zip(
+                    GROUPS,
+                    ("send", "gauge", "shield-check", "mail-check", "scroll-text"),
+                    strict=True,
+                )
             ],
-            div(".admin-actions")[submit("Save", primary=True)],
-            p(".admin-note")[
-                "Saving checks the values by building the server's configuration from them. "
-                "Nothing changes in the running server until you apply."
+            div(".admin-actions.admin-save")[
+                submit("Save", primary=True),
+                p(".admin-note")[
+                    "Save to validate and review your changes. Then apply and restart."
+                ],
             ],
         ],
         div(".admin-card")[
             h2["Who may reach the admin"],
+            span(".admin-badge.admin-badge-warn")["Changes take effect immediately"],
             p(".admin-note")[
-                "Addresses or networks (such as 203.0.113.0/24), comma-separated. Empty means "
-                "everyone who signs in. This takes effect at once and needs no restart. A list "
-                "that leaves out the address you are using now is refused."
+                "Enter IP addresses or networks (such as 203.0.113.0/24), separated by commas. "
+                "Include your current IP address, or leave the list empty to allow admins "
+                "to sign in from any address."
             ],
             form(".admin-form", method="post", action=f"{SETTINGS_PATH}/allow-list")[
                 csrf(csrf_token),

@@ -1,4 +1,4 @@
-"""The sidebar / list / detail layout every app uses (iCloud.com's three panes)."""
+"""Shared sidebar, list and detail panes for wide and narrow screens."""
 
 from __future__ import annotations
 

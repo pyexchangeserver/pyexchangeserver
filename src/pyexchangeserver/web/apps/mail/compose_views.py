@@ -1,7 +1,7 @@
 """Mail: the compose panel.
 
 A panel docked at the bottom right of the page:
-the toolbar (close, expand, undo, redo, attach, Aa, a round blue Send), the To field with chips and
+the title bar, the toolbar, the To field with chips and
 suggestions, "Cc/Bcc, From:" that opens the Cc, Bcc and From rows, the subject, the format bar
 (Aa), the Squire editor, the attachment chips and the "Save this message as a draft?" dialog.
 
@@ -74,8 +74,13 @@ def _recipient_row(field: str, text: str, people: tuple[Person, ...], *, hidden:
                 f"#compose-{field}.chip-input",
                 type="text",
                 autocomplete="off",
+                placeholder="Name or email address" if field == "to" and not people else None,
                 autocapitalize="off",
                 spellcheck="false",
+                role="combobox",
+                aria_autocomplete="list",
+                aria_expanded="false",
+                aria_controls="compose-suggestions",
                 aria_label=text.rstrip(":"),
                 data_chip_input=field,
             ),
@@ -165,8 +170,8 @@ def _later_dialog(zone: ZoneInfo, now: datetime) -> Element:
                 data_later="when",
             ),
             p(".secondary")[
-                f"In your time zone ({zone.key or 'UTC'}); up to a year ahead. "
-                "It stays in Scheduled until it goes out, and you can cancel or change it there."
+                f"Choose a time up to a year ahead in {zone.key or 'UTC'}. "
+                "You can change or cancel the message in Scheduled."
             ],
             p(".compose-later-error", role="alert", hidden=True, data_later="error"),
             div(".dialog-actions")[
@@ -224,6 +229,24 @@ def compose_panel(
             input(type="hidden", name="in_reply_to", value=seed.in_reply_to),
             input(type="hidden", name="references", value=seed.references),
             div(".compose-bar")[
+                icon("mail-pen"),
+                span(".compose-title", id="compose-title")[seed.title],
+                button(
+                    ".tool-button",
+                    type="button",
+                    data_compose="save",
+                    aria_label="Save draft",
+                    aria_keyshortcuts="Control+s Meta+s",
+                    title="Save draft (Ctrl or ⌘ + S)",
+                )[icon("save")],
+                button(
+                    ".tool-button",
+                    type="button",
+                    data_compose="expand",
+                    aria_label="Expand",
+                    aria_pressed="false",
+                    title="Expand",
+                )[icon("maximize-2")],
                 button(
                     ".tool-button",
                     type="button",
@@ -231,62 +254,6 @@ def compose_panel(
                     aria_label="Close",
                     title="Close",
                 )[icon("x")],
-                button(
-                    ".tool-button",
-                    type="button",
-                    data_compose="expand",
-                    aria_label="Expand",
-                    title="Expand",
-                )[icon("maximize-2")],
-                span(".compose-title", id="compose-title")[seed.title],
-                div(".compose-tools")[
-                    button(
-                        ".tool-button",
-                        type="button",
-                        data_compose="undo",
-                        aria_label="Undo",
-                        title="Undo",
-                    )[icon("undo-2")],
-                    button(
-                        ".tool-button",
-                        type="button",
-                        data_compose="redo",
-                        aria_label="Redo",
-                        title="Redo",
-                    )[icon("redo-2")],
-                    label(
-                        ".tool-button.compose-attach", title="Attach a file", for_="compose-file"
-                    )[icon("paperclip"), span(".visually-hidden")["Attach a file"]],
-                    input(
-                        "#compose-file.visually-hidden",
-                        type="file",
-                        multiple=True,
-                        tabindex="-1",
-                        data_compose="file",
-                    ),
-                    button(
-                        ".tool-button",
-                        type="button",
-                        data_compose="format",
-                        aria_label="Format",
-                        title="Format",
-                        aria_pressed="false",
-                    )[icon("type")],
-                ],
-                button(
-                    ".tool-button.compose-later-button",
-                    type="button",
-                    data_compose="later",
-                    aria_label="Send later",
-                    title="Send later",
-                )[icon("calendar-clock")],
-                button(
-                    ".compose-send",
-                    type="submit",
-                    data_compose="send",
-                    aria_label="Send",
-                    title="Send",
-                )[icon("arrow-up")],
             ],
             div(".compose-fields")[
                 _recipient_row("to", "To:", seed.to, hidden=False),
@@ -319,7 +286,7 @@ def compose_panel(
                     )
                 ],
             ],
-            ul(".compose-suggest", hidden=True, role="listbox"),
+            ul("#compose-suggestions.compose-suggest", hidden=True, role="listbox"),
             _format_bar(),
             div(
                 "#compose-editor.compose-editor",
@@ -339,7 +306,39 @@ def compose_panel(
                 span["This draft was deleted or sent on another device."],
                 button(".button", type="button", data_compose="savenew")["Save as New Draft"],
             ],
+            _compose_tools(),
         ],
         _save_dialog(),
         _later_dialog(zone or ZoneInfo("UTC"), now or datetime.now(UTC)),
+    ]
+
+
+def _compose_tools() -> Element:
+    def tool(name: str, glyph: str, text: str) -> Element:
+        return button(
+            ".tool-button",
+            type="button",
+            data_compose=name,
+            aria_label=text,
+            title=text,
+            aria_pressed="false" if name == "format" else None,
+        )[icon(glyph)]
+
+    return div(".compose-tools")[
+        tool("attach", "paperclip", "Attach a file"),
+        input("#compose-file", type="file", multiple=True, hidden=True, data_compose="file"),
+        tool("format", "type", "Format"),
+        span(".fmt-gap"),
+        tool("undo", "undo-2", "Undo"),
+        tool("redo", "redo-2", "Redo"),
+        button(
+            ".tool-button.compose-later-button",
+            type="button",
+            data_compose="later",
+            aria_label="Send later",
+            title="Send later",
+        )[icon("calendar-clock"), span["Send later"]],
+        button(".button.button-primary.compose-send", type="submit", data_compose="send")[
+            icon("send", class_="icon-small"), "Send"
+        ],
     ]

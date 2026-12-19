@@ -1,8 +1,7 @@
 """Menus and popovers: the apps popover, the account menu and every ``...`` menu of the apps.
 
 A popover is a ``<details>`` (it opens without JavaScript; ``components.js`` closes it on an
-outside click or Escape). Its rows are ~30 px high with a 16 px line icon in the accent colour on
-the left, thin separators between groups, and **destructive items in red at the bottom**.
+outside click or Escape). Place destructive items below a separator at the end of the menu.
 """
 
 from __future__ import annotations

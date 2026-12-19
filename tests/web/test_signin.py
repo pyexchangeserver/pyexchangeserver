@@ -68,6 +68,9 @@ async def test_the_form_is_plain_html_with_a_csrf_token_and_a_pre_session_cookie
     assert tree.xpath('//input[@name="username"]/@autocomplete') == ["username"]
     assert tree.xpath('//input[@type="password"]/@autocomplete') == ["current-password"]
     assert tree.xpath('//input[@name="keep"][@type="checkbox"]')
+    assert tree.xpath(
+        '//button[@type="button"][@aria-controls="signin-password"][@aria-pressed="false"][@hidden]'
+    )
     assert not tree.xpath("//header") and "Your apps" not in text  # no top bar, no app links
     assert not tree.xpath('//meta[@name="csrf-token"]')  # that one is for signed-in pages
     assert_clean_markup(text)

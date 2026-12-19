@@ -26,6 +26,10 @@ document.addEventListener("htmx:configRequest", (event) => {
   if (!zone) {
     return;
   }
+  const select = document.querySelector("#account-zone");
+  if (select?.options && Array.from(select.options).some(option => option.value === zone)) {
+    select.value = zone;
+  }
   fetch("/prefs/timezone", {
     method: "POST",
     credentials: "same-origin",

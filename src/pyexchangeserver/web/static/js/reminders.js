@@ -21,12 +21,24 @@
 
   document.addEventListener("htmx:afterRequest", (event) => {
     const form = event.target;
-    if (form && form.matches && form.matches("[data-quick-add]") && event.detail.successful) {
+    if (form && form.matches && form.matches("[data-quick-add]")) {
+      // A validation response can be swappable too. Only a successful add returns 204.
+      const added = event.detail.successful && (!event.detail.xhr || event.detail.xhr.status === 204);
       const input = form.querySelector("input[name=title]");
-      if (input) {
+      const status = document.getElementById("quick-status");
+      if (status) {
+        status.textContent = added ? "Reminder added" : "Couldn’t add reminder";
+      }
+      if (added && input) {
         input.value = "";
         input.focus();
       }
+    }
+  });
+
+  document.addEventListener("input", (event) => {
+    if (event.target.closest("[data-quick-add]")) {
+      document.getElementById("quick-status").textContent = "";
     }
   });
 
@@ -57,6 +69,10 @@
     const targets = document.querySelectorAll('[data-toggle-target="' + box.dataset.toggle + '"]');
     for (const target of targets) {
       target.hidden = !box.checked;
+      if (box.checked) {
+        const field = target.querySelector?.("input") || target;
+        field.focus?.();
+      }
     }
   });
 })();

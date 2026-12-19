@@ -53,14 +53,20 @@ def _switches(switches, token: str) -> Element:  # noqa: ANN001
     return div(".admin-card")[
         h2["Forwarding to outside addresses"],
         p[
-            "On: the rules of this domain's mailboxes may forward or redirect to any address. Off: "
-            "only to domains this server hosts; rules written before are skipped at delivery too."
+            "When allowed, rules for this domain can forward or redirect mail outside the server. "
+            "When blocked, each destination must be an existing user or alias on this server. "
+            "Existing rules skip outside destinations at delivery."
         ],
         [
-            form(".admin-inline-form", method="post", action=f"{PATH}/{domain_id}")[
+            form(
+                ".admin-inline-form.admin-forwarding", method="post", action=f"{PATH}/{domain_id}"
+            )[
                 csrf(token),
-                span[f"{name}: {'allowed' if allowed else 'not allowed'} "],
-                submit("Do not allow" if allowed else "Allow", danger=allowed),
+                span[name],
+                span(".admin-badge.admin-badge-ok")["Allowed"]
+                if allowed
+                else span(".admin-badge")["Blocked"],
+                submit("Block outside forwarding" if allowed else "Allow outside forwarding"),
                 _hidden(not allowed),
             ]
             for domain_id, name, allowed in switches
@@ -86,7 +92,7 @@ class ForwardingPanel:
             key="admin-forwarding",
         )
         content = div(".admin-page")[
-            page_head("Forwarding", "Rules that send mail on, and where they may send it."),
+            page_head("Forwarding", "Choose which domains can forward mail to outside addresses."),
             banner(notice_for(request.query.get("notice", ""))),
             _switches(switches, state.info.csrf_token),
             div(".admin-card")[h2["Rules that send mail"], _rows(rows, prefs.zone, prefs.clock)],

@@ -8,9 +8,9 @@ from htpy import (
     Node,
     VoidElement,
     a,
-    br,
     button,
     code,
+    details,
     div,
     form,
     h1,
@@ -24,12 +24,14 @@ from htpy import (
     pre,
     span,
     strong,
+    summary,
     textarea,
     ul,
 )
 
 from ..config import Config
 from ..web.core.components.dnsmatrix import copy_button
+from ..web.core.components.icons import icon
 from ..web.core.components.shell import document
 from ..web.core.render import html_response
 from ..web.core.security import CSRF_FIELD
@@ -60,10 +62,12 @@ def page_response(
     status: int = 200,
 ) -> web.Response:
     content = div(".setup")[
-        div(".setup-wrap")[
-            h1(".setup-title")["Set up your mail server"],
-            progress(current, done or []) if csrf else None,
-            body,
+        div(".setup-wrap" if csrf else ".setup-wrap.setup-single")[
+            div(".setup-guide")[
+                h1(".setup-title")["Set up your mail server"],
+                progress(current, done or []) if csrf else None,
+            ],
+            div(".setup-content")[body],
         ]
     ]
     # timezone="UTC": the shared app.js posts the browser's zone to /prefs/timezone when the meta
@@ -82,9 +86,18 @@ def page_response(
 
 def progress(current: str, done: list[str]) -> Element:
     items = []
-    for key, title in STEP_TITLES.items():
+    for index, (key, title) in enumerate(STEP_TITLES.items(), start=1):
         cls = "step-current" if key == current else ("step-done" if key in done else "")
-        items.append(li(class_=cls or None)[title])
+        items.append(
+            li(class_=cls or None, aria_current="step" if key == current else None)[
+                span(".step-number")[
+                    [icon("check"), span(".visually-hidden")["Complete"]]
+                    if cls == "step-done"
+                    else str(index)
+                ],
+                span(".step-name")[title],
+            ]
+        )
     return ol(".setup-progress", aria_label="Steps")[items]
 
 
@@ -135,15 +148,15 @@ def token_page(config: Config, *, status: int = 200, message: str | None = None)
     body = div(".setup-card.token-form")[
         h2["Enter your setup token"],
         p[
-            "The token was printed where you started the server (the terminal or the journal). "
-            "It works for one hour. If it ran out, run ",
+            "Find the one-hour token in your server terminal or journal. ",
+            "If it has expired, run ",
             code["pyexchange-admin setup-url"],
             " for a new one.",
         ],
         p(".setup-notice")[
-            "Your browser will say this connection is not private: the server made a temporary "
-            "certificate for itself. Compare its fingerprint with the one printed next to the "
-            "token before you go on."
+            strong["Check the certificate first. "],
+            "Your browser may flag the temporary certificate. Before entering the token, "
+            "compare the certificate fingerprint with the one printed next to your token.",
         ],
         error_note(message),
         form(method="post", action="/token")[
@@ -160,7 +173,6 @@ def token_page(config: Config, *, status: int = 200, message: str | None = None)
                     autofocus=True,
                 ),
             ],
-            br,
             button(".button.button-primary", type="submit")["Continue"],
         ],
     ]
@@ -177,7 +189,7 @@ _ERROR_WORDS = {
 
 def error_page(status: int) -> web.Response:
     text = _ERROR_WORDS.get(status, "Something went wrong. Please try again in a moment.")
-    body = card(h2["Not possible"], p[text], a(href="/")["Back to the start"])
+    body = card(h2["Setup interrupted"], p[text], a(href="/")["Back to the start"])
     return page_response("Error", body, csrf=None, status=status)
 
 
@@ -185,10 +197,16 @@ def error_page(status: int) -> web.Response:
 
 
 def checks_list(checks: list[Check]) -> Element:
+    icons = {"ok": "circle-check", "warn": "triangle-alert", "fail": "circle-x"}
+    status = {"ok": "Passed", "warn": "Warning", "fail": "Failed"}
     return ul(".check-list")[
         [
             li(f".check-item.check-{c.status}")[
-                h3[c.title],
+                h3[
+                    icon(icons[c.status]),
+                    c.title,
+                    span(".check-status")[status[c.status]],
+                ],
                 p[c.text],
                 p(".check-fix")[c.fix] if c.fix else None,
             ]
@@ -199,8 +217,8 @@ def checks_list(checks: list[Check]) -> Element:
 
 def preflight_body(csrf: str) -> Element:
     return card(
-        h2["First, a look at this machine"],
-        p["Mail needs a few things to be right. This only looks; nothing is changed."],
+        h2["Server checks"],
+        p["Check that this machine can run your mail server. These checks make no changes."],
         div(
             "#preflight-result.loading",
             hx_get="/step/preflight/run",
@@ -215,7 +233,7 @@ def preflight_result(
 ) -> Element:
     return div("#preflight-result")[
         checks_list(checks),
-        p(".setup-warning", role="alert")["Fix the red items, then check again."]
+        p(".setup-warning", role="alert")["Resolve the failed checks and try again."]
         if blocked
         else None,
         form(method="post", action="/step/preflight")[
@@ -242,28 +260,14 @@ def domain_body(csrf: str, values: dict[str, str], error: str | None) -> Element
                 "domain",
                 "Domain",
                 value=values.get("domain", ""),
-                help="For example example.com",
+                help="If your address is alex@example.com, enter example.com.",
                 autofocus=True,
-            ),
-            field(
-                "mail_host",
-                "Mail server name",
-                value=values.get("mail_host", ""),
-                help="Leave empty for mail.<your domain>. Other computers find this server by it.",
-                required=False,
-            ),
-            field(
-                "webmail_host",
-                "Webmail name",
-                value=values.get("webmail_host", ""),
-                help="Leave empty for webmail.<your domain>. This is where you sign in later.",
-                required=False,
             ),
             field(
                 "ipv4",
                 "This server's IPv4 address",
                 value=values.get("ipv4", ""),
-                help="Found automatically when it can be; check it.",
+                help="Check that this is the public IP address of your server.",
                 required=False,
                 inputmode="decimal",
             ),
@@ -273,12 +277,32 @@ def domain_body(csrf: str, values: dict[str, str], error: str | None) -> Element
                 value=values.get("ipv6", ""),
                 required=False,
             ),
-            field(
-                "selector",
-                "DKIM name",
-                value=values.get("selector", "mail"),
-                help="A short label for the key that signs your mail. 'mail' is fine.",
-            ),
+            details(".setup-fold", open=bool(error))[
+                summary[
+                    icon("sliders-horizontal"), "Hostnames and signing key", icon("chevron-down")
+                ],
+                p(".field-help")["These defaults work for most domains."],
+                field(
+                    "mail_host",
+                    "Mail server name",
+                    value=values.get("mail_host", ""),
+                    help="Other servers find your mail here. Default is mail.<your domain>.",
+                    required=False,
+                ),
+                field(
+                    "webmail_host",
+                    "Webmail name",
+                    value=values.get("webmail_host", ""),
+                    help="Leave empty for webmail.<your domain>. This is where you sign in later.",
+                    required=False,
+                ),
+                field(
+                    "selector",
+                    "DKIM name",
+                    value=values.get("selector", "mail"),
+                    help="A short label for the key that signs your mail. 'mail' is fine.",
+                ),
+            ],
             button(".button.button-primary", type="submit")["Make the signing key and continue"],
         ],
     )
@@ -290,10 +314,12 @@ def dns_body(csrf: str, domain: str) -> Element:
         p[
             "Add these records where you manage ",
             strong[domain],
-            ". The list checks itself against public DNS every few seconds. Start with the "
-            "address records. The MX record, which sends your mail here, goes in last: publish it "
-            "only when you are ready to receive mail on this server (the launch checklist in the "
-            "panel will remind you).",
+            ". Start with the address records. The list checks public DNS every few seconds.",
+        ],
+        p(".setup-notice")[
+            strong["Publish MX last. "],
+            "This record directs incoming mail here. Wait until the server is ready to receive it. "
+            "The Admin dashboard will remind you.",
         ],
         div(
             "#dns-matrix.loading",
@@ -324,22 +350,18 @@ SMTP_CERT_NOTE = (
 def tls_body(
     csrf: str, domain: str, hosts: list[str], values: dict[str, str], error: str | None, acme: bool
 ) -> Element:
+    use_proxy = values.get("mode") == "proxy"
     return card(
-        h2["The certificate"],
-        p["Browsers and mail programs need a certificate to trust this server."],
+        h2["Secure your connection"],
+        p["Choose how browsers and mail apps will verify this server's certificate."],
         error_note(error),
-        form(".setup-form", method="post", action="/step/tls")[
-            csrf_field(csrf),
-            div(".field")[
-                label(".check")[
-                    input(type="radio", name="mode", value="letsencrypt", checked=True),
-                    " Get a free certificate from Let's Encrypt (recommended)",
-                ],
-                p(".field-help")[
-                    "This server answers on ports 80 and 443 itself. It needs the A records of ",
-                    ", ".join(hosts),
-                    " to point here already.",
-                ],
+        details(".setup-fold", name="certificate", open=not use_proxy)[
+            summary[icon("shield-check"), "Let's Encrypt", icon("chevron-down")],
+            p[
+                "Get a free certificate directly on this server. It needs ports 80 and 443 "
+                "and the A records for ",
+                ", ".join(hosts),
+                " to point here.",
             ],
             None
             if acme
@@ -347,54 +369,58 @@ def tls_body(
                 "Port 80 could not be opened, so Let's Encrypt cannot reach this server. "
                 "Free the port, or choose your own proxy below."
             ],
-            field(
-                "email",
-                "Email for expiry notices (optional)",
-                value=values.get("email", ""),
-                required=False,
-                type="email",
-                autocomplete="email",
-            ),
-            div(".field")[
-                label(".check")[
-                    input(type="radio", name="mode", value="proxy"),
-                    " I have my own proxy in front of this server",
-                ],
-                p(".field-help")[
-                    "Your proxy keeps the certificate and passes webmail to this server."
-                ],
-                p(".field-help")[
-                    "Behind a proxy this server speaks plain HTTP, so it listens on the address "
-                    "below only (loopback unless you change it). Also: ",
-                    SMTP_CERT_NOTE,
-                ],
+            form(".setup-form", method="post", action="/step/tls")[
+                csrf_field(csrf),
+                input(type="hidden", name="mode", value="letsencrypt"),
+                field(
+                    "email",
+                    "Email for expiry notices (optional)",
+                    value=values.get("email", ""),
+                    required=False,
+                    type="email",
+                    autocomplete="email",
+                ),
+                button(".button.button-primary", type="submit")["Get certificate"],
             ],
-            field(
-                "bind",
-                "Address to listen on (own-proxy only)",
-                value=values.get("bind", "127.0.0.1"),
-                required=False,
-                inputmode="decimal",
-            ),
-            div(".field")[
-                label(for_="f-proxies")["Proxy addresses (only for the own-proxy choice)"],
-                textarea(
-                    "#f-proxies",
-                    name="proxies",
-                    rows="2",
-                    spellcheck="false",
-                    placeholder="172.18.0.0/16, 10.0.0.5",
-                )[values.get("proxies", "")],
-                p(".field-help")["Networks your proxy connects from, separated by commas."],
+        ],
+        details(".setup-fold", name="certificate", open=use_proxy)[
+            summary[icon("server"), "Use my own reverse proxy", icon("chevron-down")],
+            p["Your proxy keeps the certificate and passes webmail to this server."],
+            p(".field-help")[
+                "Behind a proxy this server speaks plain HTTP on the selected address "
+                "(loopback by default). Remember that ",
+                SMTP_CERT_NOTE,
             ],
-            field(
-                "web_port",
-                "Port for the proxy to connect to (own-proxy only)",
-                value=values.get("web_port", "8444"),
-                required=False,
-                inputmode="numeric",
-            ),
-            button(".button.button-primary", type="submit")["Continue"],
+            form(".setup-form", method="post", action="/step/tls")[
+                csrf_field(csrf),
+                input(type="hidden", name="mode", value="proxy"),
+                field(
+                    "bind",
+                    "Address to listen on",
+                    value=values.get("bind", "127.0.0.1"),
+                    required=False,
+                    inputmode="decimal",
+                ),
+                div(".field")[
+                    label(for_="f-proxies")["Proxy addresses"],
+                    textarea(
+                        "#f-proxies",
+                        name="proxies",
+                        rows="2",
+                        spellcheck="false",
+                        placeholder="172.18.0.0/16, 10.0.0.5",
+                    )[values.get("proxies", "")],
+                    p(".field-help")["Networks your proxy connects from, separated by commas."],
+                ],
+                field(
+                    "web_port",
+                    "Port for the proxy to connect to",
+                    value=values.get("web_port", "8444"),
+                    required=False,
+                    inputmode="numeric",
+                ),
+                button(".button.button-primary", type="submit")["Save proxy settings"],
+            ],
         ],
     )
 
@@ -434,27 +460,29 @@ def tls_waiting_body() -> Element:
 
 def account_body(csrf: str, domain: str, values: dict[str, str], error: str | None) -> Element:
     return card(
-        h2["Your account"],
+        h2["Create your admin account"],
         p[
-            "This is the first mailbox. It is the administrator: it manages the server from the "
-            "web admin panel."
+            "Use this first mailbox for your own mail and to manage the server. "
+            "You can add accounts for other people later in Admin."
         ],
         error_note(error),
         form(".setup-form", method="post", action="/step/account")[
             csrf_field(csrf),
             div(".field")[
                 label(for_="f-local")["Address"],
-                input(
-                    "#f-local",
-                    type="text",
-                    name="local",
-                    value=values.get("local", "admin"),
-                    required=True,
-                    autocomplete="username",
-                    autocapitalize="none",
-                    spellcheck="false",
-                ),
-                p(".field-help")[f"The part before @{domain}"],
+                div(".setup-address")[
+                    input(
+                        "#f-local",
+                        type="text",
+                        name="local",
+                        value=values.get("local", "admin"),
+                        required=True,
+                        autocomplete="username",
+                        autocapitalize="none",
+                        spellcheck="false",
+                    ),
+                    span[f"@{domain}"],
+                ],
             ],
             field("display_name", "Name", value=values.get("display_name", ""), required=False),
             field(
@@ -506,8 +534,10 @@ def twostep_body(csrf: str, address: str, qr: str, secret_text: str, error: str 
             "Passwords, Google Authenticator, 1Password...), then type the 6-digit code it shows."
         ],
         div(".two-step-qr", role="img", aria_label="QR code for the authenticator app")[Markup(qr)],
-        p["Or type this key into the app: "],
-        p(".two-step-secret")[secret_text],
+        details(".setup-fold")[
+            summary["Enter a key manually", icon("chevron-down")],
+            p(".two-step-secret")[secret_text],
+        ],
         error_note(error),
         form(".two-step-form", method="post", action="/step/twostep")[
             csrf_field(csrf),
@@ -560,8 +590,8 @@ def components_body(
     commands: dict[str, str],
 ) -> Element:
     def block(key: str, title: str, text: str, *forms: Node) -> Element:
-        return div(".setup-card")[
-            h3[title],
+        return details(".setup-fold")[
+            summary[title, icon("chevron-down")],
             p[text],
             forms
             if helper_ok
@@ -579,20 +609,18 @@ def components_body(
             csrf_field(csrf), fields, button(".button", type="submit")[label_]
         ]
 
-    return div(".setup-wrap")[
-        card(
-            h2["Optional extras"],
-            p["None of these is needed to start. Each can be added later from the admin panel."],
-            [p(".setup-notice")[n] for n in notices],
-            [
-                div(".setup-warning")[
-                    p[strong[title], ": shown once. Save it now."],
-                    pre(".setup-code")[value],
-                    copy_button(value),
-                ]
-                for title, value in secrets_shown
-            ],
-        ),
+    return div(".setup-card")[
+        h2["Optional extras"],
+        p["Choose the services you need now. You can add any of these later in Admin."],
+        [p(".setup-notice")[n] for n in notices],
+        [
+            div(".setup-warning")[
+                p[strong[title], ": shown once. Save it now."],
+                pre(".setup-code")[value],
+                copy_button(value),
+            ]
+            for title, value in secrets_shown
+        ],
         block(
             "rspamd",
             "Spam filter (rspamd)",
@@ -631,25 +659,23 @@ def components_body(
                 field("secret_access_key", "Secret access key", type="password"),
             ),
         ),
-        card(
-            form(method="post", action="/step/components")[
-                csrf_field(csrf),
-                button(".button.button-primary", type="submit")["Continue"],
-            ]
-        ),
+        form(method="post", action="/step/components")[
+            csrf_field(csrf),
+            button(".button.button-primary", type="submit")["Continue"],
+        ],
     ]
 
 
 def finish_body(csrf: str, summary: list[tuple[str, str]], missing: list[str]) -> Element:
     return card(
         h2["Ready to finish"],
-        ul[[li[strong[k], ": ", v] for k, v in summary]],
+        ul(".setup-summary")[[li[strong[k], span[v]] for k, v in summary]],
         p(".setup-warning", role="alert")[
             "Not done yet: ", ", ".join(STEP_TITLES.get(m, m) for m in missing)
         ]
         if missing
         else None,
-        p["Finishing restarts the server in its normal mode. This page then goes away for good."],
+        p["Finish setup to restart the server and close this wizard."],
         form(method="post", action="/finish")[
             csrf_field(csrf),
             button(".button.button-primary", type="submit", disabled=bool(missing))["Finish setup"],
@@ -661,11 +687,14 @@ def done_page(origin: str) -> web.Response:
     url = f"{origin}/admin"
     body = div(".setup-card")[
         h2["All set"],
-        p["The server is restarting in its normal mode. Wait a minute, then open:"],
-        p[a(href=url)[url]],
+        p["The server is restarting. Wait a minute, then sign in with your new account."],
+        div(".setup-actions")[
+            a(".button.button-primary", href=url)["Open Admin", icon("arrow-right")],
+            code[url],
+        ],
         p(".field-help")[
-            "Sign in with the account you just made. The dashboard there has a launch checklist: "
-            "publish the MX record, send a test mail both ways, and invite your family."
+            "Use the dashboard checklist to publish the MX record, test delivery in both "
+            "directions and add other accounts."
         ],
         p(".field-help")[
             "Before connecting your iPhone, Mac or SMTP client, open ",

@@ -53,8 +53,15 @@ async def test_the_page_is_three_panes_with_folders_rows_and_an_empty_editor(
     assert "Milk Eggs" in shopping.xpath('.//span[@class="note-snippet"]')[0].text
     assert "Recipes" in shopping.xpath('.//div[@class="note-folder"]')[0].text_content()
     assert "No Note Selected" in tree.xpath('//section[@id="pane-detail"]')[0].text_content()
+    assert tree.xpath('//a[@href="/settings#regional"]')
+    # On a phone the empty detail pane is hidden. Notes must also be creatable from the list.
+    assert tree.xpath('//section[@id="pane-list"]//form[@action="/notes/new"]//button')
+    assert tree.xpath('//section[@id="pane-list"]//a[@href="#pane-sidebar"]')
     assert "notes.js" in text and "notes.css" in text
     only = parse(await (await harness.client.get(f"/notes?folder={recipes.fid}")).text())
+    search = only.xpath('//form[@role="search"][@action="/notes"]')[0]
+    assert search.get("hx-target") == "#notes-live"
+    assert search.xpath('.//input[@name="folder"]/@value') == [str(recipes.fid)]
     assert [r.get("data-mid") for r in only.xpath('//a[contains(@class,"note-row")]')] == [str(two)]
     odd = parse(await (await harness.client.get("/notes?folder=junk")).text())
     assert len(odd.xpath('//a[contains(@class,"note-row")]')) == 2  # junk reads as All Notes
@@ -108,6 +115,9 @@ async def test_a_note_opens_in_the_editor_with_the_toolbar_and_the_note_cleaned(
     assert [i.get("data-list") for i in menu.xpath(".//button[@data-list]")] == ["ul", "dash", "ol"]
     assert toolbar.xpath('.//button[@aria-label="Delete Note"]')
     assert toolbar.xpath('.//button[@aria-label="New Note"]')
+    assert toolbar.xpath('.//button[@data-format="bold"][not(ancestor::details)]')
+    assert toolbar.xpath('.//a[@href="/notes"]')
+    assert form.xpath('.//button[@data-note-save][@aria-keyshortcuts="Control+S Meta+S"]')
     fragment = await browser.get(f"/notes/n/{mid}", htmx=True)
     assert "<html" not in await fragment.text()
 

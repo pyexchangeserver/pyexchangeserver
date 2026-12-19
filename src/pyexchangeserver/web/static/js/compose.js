@@ -93,6 +93,7 @@
   class Compose {
     constructor(panel) {
       this.panel = panel;
+      this.defaultTitle = panel.getAttribute("aria-label");
       this.form = panel.querySelector(".compose-form");
       this.composeId = panel.getAttribute("data-compose-id");
       const mid = panel.getAttribute("data-mid");
@@ -217,9 +218,7 @@
     refreshTitle() {
       const subject = this.$("#compose-subject").value.trim();
       const title = this.$("#compose-title");
-      if (subject) {
-        title.textContent = subject;
-      }
+      title.textContent = subject || this.defaultTitle;
     }
 
     focusStart() {
@@ -232,6 +231,29 @@
     }
 
     // -- saving -------------------------------------------------------------------------------
+
+    // Recipient blur is delayed so a click on a suggestion can win. An explicit action must
+    // also include an address the user just finished typing before that delay ran out.
+    commitRecipients() {
+      for (const input of this.outside(this.panel.querySelectorAll("[data-chip-input]"))) {
+        if (input.value.trim()) {
+          this.commit(input);
+        }
+      }
+    }
+
+    saveNow() {
+      if (this.sending || this.closed || this.gone || !this.$(".compose-dialog").hidden ||
+          !this.$(".compose-later").hidden) {
+        return;
+      }
+      this.commitRecipients();
+      if (this.mid !== null && !this.unsaved()) {
+        this.status("Draft saved");
+        return;
+      }
+      this.save({ create: true });
+    }
 
     changed() {
       this.refreshTitle();
@@ -550,6 +572,7 @@
         this.status("This draft was deleted elsewhere. Choose Save as New Draft first.");
         return Promise.resolve();
       }
+      this.commitRecipients();
       const recipients = FIELDS.reduce((n, field) => n + this.people(field).length, 0);
       if (recipients === 0) {
         this.status("Add at least one recipient.");
@@ -606,6 +629,7 @@
         error.hidden = false;
       };
       if (action === "open") {
+        this.commitRecipients();
         if (this.sending) {
           return Promise.resolve();
         }
@@ -703,6 +727,7 @@
         later.hidden = true;
         return;
       }
+      this.commitRecipients();
       if (!this.unsaved()) {
         this.close();
         return;
@@ -827,7 +852,15 @@
         this.send();
       });
       panel.addEventListener("click", (event) => this.click(event));
-      panel.addEventListener("keydown", (event) => this.escape(event));
+      panel.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+            event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          this.saveNow();
+        } else {
+          this.escape(event);
+        }
+      });
       for (const input of this.outside(panel.querySelectorAll("[data-chip-input]"))) {
         this.wireChips(input);
       }
@@ -883,6 +916,12 @@
         return;
       }
       switch (target.getAttribute("data-compose")) {
+        case "save":
+          this.saveNow();
+          break;
+        case "attach":
+          this.$("#compose-file").click();
+          break;
         case "later":
           this.later("open");
           break;
@@ -892,6 +931,8 @@
         case "expand": {
           const expanded = this.panel.classList.toggle("is-expanded");
           target.setAttribute("aria-pressed", expanded ? "true" : "false");
+          target.title = expanded ? "Restore size" : "Expand";
+          target.setAttribute("aria-label", target.title);
           break;
         }
         case "undo":
@@ -1082,7 +1123,7 @@
       fetch("/mail/compose/suggest?q=" + encodeURIComponent(text), { credentials: "same-origin" })
         .then((response) => (response.ok ? response.json() : []))
         .then((found) => {
-          if (input.value.trim() !== text) {
+          if (input.value.trim() !== text || document.activeElement !== input) {
             return;
           }
           this.showSuggestions(input, found);
@@ -1092,14 +1133,14 @@
 
     showSuggestions(input, found) {
       const list = this.$(".compose-suggest");
-      list.textContent = "";
+      this.hideSuggestions();
       if (found.length === 0) {
-        list.hidden = true;
         return;
       }
       for (const person of found) {
         const item = document.createElement("li");
         item.className = "compose-suggestion";
+        item.id = "compose-suggestion-" + list.children.length;
         item.setAttribute("role", "option");
         item.setAttribute("data-name", person.name);
         item.setAttribute("data-address", person.address);
@@ -1119,16 +1160,24 @@
         });
         list.append(item);
       }
-      list.firstChild.classList.add("is-active");
       input.closest(".compose-row").append(list);
       list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      this.moveSuggestion(1);
     }
 
     moveSuggestion(step) {
       const items = Array.from(this.$(".compose-suggest").children);
       const current = items.findIndex((item) => item.classList.contains("is-active"));
       const next = (current + step + items.length) % items.length;
-      items.forEach((item, index) => item.classList.toggle("is-active", index === next));
+      items.forEach((item, index) => {
+        item.classList.toggle("is-active", index === next);
+        item.setAttribute("aria-selected", String(index === next));
+      });
+      const active = items[next];
+      const input = active.closest(".compose-row").querySelector("[data-chip-input]");
+      input.setAttribute("aria-activedescendant", active.id);
+      active.scrollIntoView({ block: "nearest" });
     }
 
     pick(input, item) {
@@ -1145,6 +1194,11 @@
     hideSuggestions() {
       const list = this.$(".compose-suggest");
       if (list) {
+        const input = list.parentElement?.querySelector('[data-chip-input][aria-expanded="true"]');
+        if (input) {
+          input.setAttribute("aria-expanded", "false");
+          input.removeAttribute("aria-activedescendant");
+        }
         list.hidden = true;
         list.textContent = "";
       }

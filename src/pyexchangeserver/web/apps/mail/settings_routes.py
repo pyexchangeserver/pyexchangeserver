@@ -64,7 +64,9 @@ class MailSettings:
             values = auto_reply or await self.dbwork.read(
                 settings_model.load_auto_reply, info.user_id, zone, clock, key=info.id_hash
             )
-            form = auto_reply_form(values, info.csrf_token, errors=errors, saved=saved)
+            form = auto_reply_form(
+                values, info.csrf_token, zone=zone.key or "UTC", errors=errors, saved=saved
+            )
         else:
             prefs = await self.dbwork.read(model.mail_prefs, info.user_id, key=info.id_hash)
             build = viewing_form if section == "viewing" else composing_form

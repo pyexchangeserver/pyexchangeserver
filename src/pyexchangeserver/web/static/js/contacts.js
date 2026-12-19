@@ -89,19 +89,25 @@
     if (!target || typeof target.closest !== "function") {
       return;
     }
-    if (target.closest("[data-select-all]")) {
+    const selectAll = target.closest("[data-select-all]");
+    if (selectAll || target.closest("[data-select-some]")) {
       const form = selectionForm();
       if (form) {
         form.classList.add("selecting");
         for (const box of form.querySelectorAll(".contact-check")) {
-          box.checked = true;
+          box.checked = Boolean(selectAll);
         }
         updateSelection();
       }
     } else if (target.closest("[data-selection-clear]")) {
       endSelection();
+    } else if (target.closest(".selecting .contact-row[data-mid]")) {
+      // Keep the whole row tappable while picking contacts on small screens.
+      event.preventDefault();
+      event.stopPropagation();
+      target.closest(".contact-item").querySelector(".contact-check").click();
     }
-  });
+  }, true);
   document.addEventListener("change", (event) => {
     if (event.target.matches && event.target.matches(".contact-check")) {
       updateSelection();
@@ -177,6 +183,21 @@
     return null;
   }
 
+  function initials(form) {
+    const initial = (name) => Array.from((form.elements.namedItem(name)?.value || "").trim())[0] || "";
+    return ((initial("first") + initial("last")) || initial("company") || "?").toUpperCase();
+  }
+
+  document.addEventListener("input", (event) => {
+    const field = event.target;
+    if (field.form?.id === "contact-form" && ["first", "last", "company"].includes(field.name)) {
+      const preview = field.form.querySelector(".monogram[data-photo-preview]");
+      if (preview) {
+        preview.textContent = initials(field.form);
+      }
+    }
+  });
+
   function setPhoto(form, base64) {
     const action = form.querySelector("[data-photo-action]");
     const data = form.querySelector("[data-photo-data]");
@@ -184,11 +205,19 @@
     if (!action || !data) {
       return;
     }
+    const remove = form.querySelector("[data-photo-remove]");
+    if (remove) {
+      remove.hidden = base64 === null;
+    }
     if (base64 === null) {
       action.value = "remove";
       data.value = "";
       if (preview && preview.tagName === "IMG") {
-        preview.removeAttribute("src");
+        const placeholder = document.createElement("span");
+        placeholder.className = "contact-photo contact-photo-large monogram";
+        placeholder.setAttribute("data-photo-preview", "");
+        placeholder.textContent = initials(form);
+        preview.replaceWith(placeholder);
       }
       return;
     }
@@ -229,7 +258,6 @@
     const remove = event.target.closest && event.target.closest("[data-photo-remove]");
     if (remove) {
       setPhoto(remove.closest("form"), null);
-      remove.remove();
     }
   });
 })();

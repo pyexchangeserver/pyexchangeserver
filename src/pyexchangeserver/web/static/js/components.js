@@ -1,42 +1,111 @@
-// Behaviour of the shared components (menus, dialogs). Plain script, no framework.
-
+// All links, menus and forms also work on a full page load without scripts.
 (function () {
   "use strict";
 
-  // A popover is a <details>: close the open ones on an outside click or Escape.
+  const openDialogs = new WeakMap();
+  const focusable = 'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]';
+
+  function visibleControls(container) {
+    return Array.from(container.querySelectorAll(focusable)).filter(el => el.getClientRects().length);
+  }
+
   function closeMenus(except) {
     for (const menu of document.querySelectorAll("details.menu[open]")) {
-      if (menu !== except) {
-        menu.removeAttribute("open");
-      }
+      if (menu !== except) menu.removeAttribute("open");
     }
   }
 
+  function prepareDialog() {
+    const dialog = document.querySelector("[data-dismissable]") || document.querySelector(".sheet");
+    if (!dialog || openDialogs.has(dialog)) return;
+    openDialogs.set(dialog, document.activeElement);
+    const activeSection = dialog.querySelector('.sheet-section[aria-current="page"]');
+    activeSection?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!dialog.contains(document.activeElement)) {
+      const first = dialog.querySelector("[autofocus]") || activeSection || visibleControls(dialog)[0];
+      first?.focus({ preventScroll: true });
+    }
+  }
+
+  function dismiss(dialog) {
+    const previous = openDialogs.get(dialog);
+    dialog.remove();
+    if (previous?.isConnected) previous.focus();
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    prepareDialog();
+    const toggle = document.querySelector(".password-toggle");
+    if (toggle) {
+      const input = document.getElementById(toggle.getAttribute("aria-controls"));
+      toggle.hidden = false;
+      toggle.addEventListener("click", () => {
+        const reveal = input.type === "password";
+        input.type = reveal ? "text" : "password";
+        toggle.setAttribute("aria-pressed", String(reveal));
+      });
+    }
+  });
+  document.addEventListener("htmx:afterSettle", prepareDialog);
+  document.addEventListener("focusin", event => {
+    if (event.target.closest) closeMenus(event.target.closest("details.menu"));
+  });
+
   document.addEventListener("click", (event) => {
     const target = event.target;
-    if (!target || typeof target.closest !== "function") {
-      return;
-    }
+    if (!target || typeof target.closest !== "function") return;
     closeMenus(target.closest("details.menu"));
-    // A dialog's Cancel: close it in place (the link still works without JavaScript).
-    const dismiss = target.closest("[data-dismiss]");
-    if (dismiss) {
-      const dialog = dismiss.closest("[data-dismissable]");
+    const cancel = target.closest("[data-dismiss]");
+    if (cancel) {
+      const dialog = cancel.closest("[data-dismissable]");
       if (dialog) {
         event.preventDefault();
-        dialog.remove();
+        dismiss(dialog);
       }
     }
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") {
+    if (event.defaultPrevented) return;
+    const menu = event.target?.closest?.("details.menu");
+    if (menu && ["ArrowDown", "ArrowUp"].includes(event.key) &&
+        event.target.matches("summary, a, button")) {
+      event.preventDefault();
+      if (!menu.open) {
+        closeMenus(menu);
+        menu.open = true;
+      }
+      const items = visibleControls(menu).filter(el => !el.matches("summary"));
+      const index = items.indexOf(event.target);
+      const next = event.key === "ArrowDown" ? index + 1 : (index <= 0 ? items.length : index) - 1;
+      items[next % items.length]?.focus();
       return;
     }
-    closeMenus(null);
+    if (event.key !== "Tab" && event.key !== "Escape") return;
+    if (event.key === "Escape") {
+      const open = menu?.open;
+      closeMenus(null);
+      if (open) {
+        event.preventDefault();
+        menu.querySelector("summary").focus();
+        return;
+      }
+    }
     const dialog = document.querySelector("[data-dismissable]");
-    if (dialog) {
-      dialog.remove();
+    const surface = dialog || document.querySelector(".sheet");
+    if (!surface) return;
+    if (event.key === "Escape") {
+      event.preventDefault?.();
+      if (dialog) dismiss(dialog);
+      else surface.querySelector(".sheet-close")?.click();
+      return;
+    }
+    const items = visibleControls(surface);
+    const start = items[0];
+    const end = items[items.length - 1];
+    if (!items.includes(document.activeElement) || document.activeElement === (event.shiftKey ? start : end)) {
+      event.preventDefault();
+      (event.shiftKey ? end : start)?.focus();
     }
   });
 })();

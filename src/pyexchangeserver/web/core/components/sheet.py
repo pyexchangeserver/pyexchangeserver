@@ -1,8 +1,7 @@
-"""The settings sheet: a centred two-column modal (sections on the left, the form on the right).
+"""Shared app settings with a link back to the account directory.
 
-Reusable by every app's settings (Mail: Account, Auto-Reply...; Calendar: Appearance...). Sections
-are links, so the sheet works without JavaScript; ``close_href`` is where the close button (top
-left) and the dimmed backdrop go.
+Section links work without JavaScript. The close link returns to the current app. On small
+screens the controls sit above the form so the whole width is available for editing.
 """
 
 from __future__ import annotations
@@ -39,17 +38,23 @@ def settings_sheet(
     return div(".sheet-backdrop")[
         div(".sheet", role="dialog", aria_modal="true", aria_labelledby="sheet-title")[
             nav(".sheet-nav", aria_label=f"{title} sections")[
-                a(".sheet-close", href=close_href, aria_label="Close")[icon("x")],
-                [
-                    a(
-                        ".sheet-section",
-                        {"aria-current": "page"} if section.key == current else {},
-                        href=section.href,
-                    )[
-                        _chip(section),
-                        section.title,
+                div(".sheet-heading")[
+                    a(".sheet-account", href="/settings#apps")[icon("arrow-left"), "All settings"],
+                    a(".sheet-close", href=close_href, aria_label="Close")[icon("x")],
+                ],
+                span(".sheet-label")[title],
+                div(".sheet-links")[
+                    [
+                        a(
+                            ".sheet-section",
+                            {"aria-current": "page"} if section.key == current else {},
+                            href=section.href,
+                        )[
+                            _chip(section),
+                            section.title,
+                        ]
+                        for section in sections
                     ]
-                    for section in sections
                 ],
             ],
             div(".sheet-content")[h2("#sheet-title")[_current_title(sections, current)], content],
