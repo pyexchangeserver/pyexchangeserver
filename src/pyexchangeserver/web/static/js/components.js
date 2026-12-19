@@ -9,13 +9,27 @@
     return Array.from(container.querySelectorAll(focusable)).filter(el => el.getClientRects().length);
   }
 
+  // Without a selected option a single select shows its first enabled one; that is no change.
+  function selectionChanged(select) {
+    const options = Array.from(select.options);
+    if (select.multiple) return options.some(option => option.selected !== option.defaultSelected);
+    let initial = -1;
+    options.forEach((option, index) => { if (option.defaultSelected) initial = index; });
+    if (initial === -1 && !(select.size > 1)) initial = options.findIndex(option => !option.disabled);
+    return select.selectedIndex !== initial;
+  }
+
   // Escape leaves a settings sheet only when nothing typed or chosen there would be lost.
   function hasUnsavedChanges(container) {
+    // An alert means a save was refused: the values shown, though rendered as defaults, are not stored.
+    if (container.querySelector('[role="alert"]')) return true;
     for (const field of container.querySelectorAll("input, textarea, select")) {
+      // A half-typed date or time reads as an empty value.
+      if (field.validity?.badInput) return true;
       if (field.type === "checkbox" || field.type === "radio") {
         if (field.checked !== field.defaultChecked) return true;
       } else if (field.tagName === "SELECT") {
-        if (Array.from(field.options).some(option => option.selected !== option.defaultSelected)) return true;
+        if (selectionChanged(field)) return true;
       } else if (field.type !== "hidden" && field.value !== field.defaultValue) {
         return true;
       }

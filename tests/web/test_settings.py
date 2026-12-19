@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pyexchangeserver.store import session_scope
-from pyexchangeserver.web.core.prefs import SharedPrefs, shared_prefs
+from pyexchangeserver.web.core.prefs import WEEK_START_KEY, SharedPrefs, set_pref, shared_prefs
 
 from .harness import ORIGIN, WebFactory
 from .helpers import assert_clean_markup, parse
@@ -82,3 +82,33 @@ async def test_regional_post_is_protected_and_atomic(make_web: WebFactory) -> No
         assert "Nothing was saved" in await result.text()
     with session_scope(harness.factory) as session:
         assert shared_prefs(session, harness.user.user_id) == SharedPrefs()
+
+
+async def test_a_stored_week_start_outside_the_offered_days_is_kept(make_web: WebFactory) -> None:
+    harness = await make_web()
+    assert harness.user
+    user_id = harness.user.user_id
+    with session_scope(harness.factory) as session:
+        set_pref(session, user_id, WEEK_START_KEY, "3")  # Wednesday, stored by an older client
+    client = harness.client
+    for path in ("/settings", "/calendar/settings?section=appearance"):
+        tree = parse(await (await client.get(path)).text())
+        assert tree.xpath('//select[@name="week_start"]/option/@value') == ["0", "1", "3", "6"]
+        assert tree.xpath('//select[@name="week_start"]/option[@selected]/@value') == ["3"], path
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": await harness.csrf_token(client)}
+    # Changing only the clock keeps Wednesday; so does saving Calendar's week section as shown.
+    changed = CHOICES | {"week_start": "3"}
+    result = await client.post(PATH, data=changed, headers=headers, allow_redirects=False)
+    assert result.status == 303
+    week = {"section": "appearance", "week_start": "3"}
+    result = await client.post(
+        "/calendar/settings", data=week, headers=headers, allow_redirects=False
+    )
+    assert result.status == 303
+    with session_scope(harness.factory) as session:
+        assert shared_prefs(session, user_id) == SharedPrefs("Asia/Tokyo", "24", 3)
+    # Another day that is neither offered nor stored is still refused, with nothing saved.
+    result = await client.post(PATH, data=CHOICES | {"week_start": "4"}, headers=headers)
+    assert result.status == 422
+    with session_scope(harness.factory) as session:
+        assert shared_prefs(session, user_id).week_start == 3

@@ -73,6 +73,12 @@ def _check(key: str, value: str) -> None:
         raise ValueError('clock is "12" or "24"')
 
 
+def week_start_choices(current: int) -> tuple[int, ...]:
+    """The first days a form offers: :data:`WEEK_START_CHOICES` and, when another valid day is
+    stored, that day too. A form without it would show Sunday and save it over the stored day."""
+    return tuple(sorted({*WEEK_START_CHOICES, current}))
+
+
 def get_prefs(session: Session, user_id: int, prefix: str) -> dict[str, str]:
     """Every preference of the user whose key starts with ``prefix`` (``"mail."``; ``""``: all)."""
     query = select(WebPref.key, WebPref.value).where(WebPref.user_id == user_id)

@@ -46,11 +46,11 @@ from ...core.prefs import (
     CLOCK_KEY,
     CLOCKS,
     TIMEZONE_KEY,
-    WEEK_START_CHOICES,
     WEEK_START_KEY,
     delete_pref,
     get_prefs,
     set_pref,
+    week_start_choices,
     zone_named,
 )
 from ...core.render import (
@@ -923,7 +923,8 @@ class CalendarRoutes:
         def save(session: Any) -> str:
             if section == "appearance":
                 value = text_of(form, "week_start")
-                if value not in {str(day) for day in WEEK_START_CHOICES}:
+                offered = week_start_choices(request_prefs(request).week_start)
+                if value not in {str(day) for day in offered}:
                     return "Choose Sunday, Monday or Saturday."
                 set_pref(session, info.user_id, WEEK_START_KEY, value)
             elif section == "formats":

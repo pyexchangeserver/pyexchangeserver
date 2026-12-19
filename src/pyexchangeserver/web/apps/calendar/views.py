@@ -53,7 +53,7 @@ from ...core.components.segmented import Segment, segmented_control
 from ...core.components.sheet import SheetSection, settings_sheet
 from ...core.components.shell import APPS_BY_SLUG
 from ...core.dates import MONTHS, WEEKDAYS, clock_time
-from ...core.prefs import WEEK_START_CHOICES
+from ...core.prefs import week_start_choices
 from ...core.render import Page
 from ...core.security import CSRF_FIELD
 from .layout import Block, blocks_for_day, rows_on_day
@@ -1717,7 +1717,7 @@ def settings_content(
                 select("#set-week", name="week_start")[
                     [
                         option(value=str(d), selected=d == week_start)[DAY_NAMES[d]]
-                        for d in WEEK_START_CHOICES
+                        for d in week_start_choices(week_start)
                     ]
                 ],
             ],

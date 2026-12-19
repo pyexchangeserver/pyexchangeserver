@@ -767,8 +767,9 @@ hit Let's Encrypt limits.
    Preserve `Host` and set `PYEXCHANGE_WEB_ORIGIN` to the public HTTPS webmail origin.
 3. Configure `PYEXCHANGE_TLS_CERT` and `PYEXCHANGE_TLS_KEY` for SMTP STARTTLS on 25 and
    587 and implicit TLS on 465. With this pair both web backends speak HTTPS too. Configure
-   the proxy for HTTPS. If it verifies the upstream certificate, set the upstream server
-   name to the certificate's host name, since the backends listen on a private address.
+   the proxy for HTTPS. A proxy on another machine should verify the upstream certificate:
+   turn verification on and set the upstream server name to the certificate's host name,
+   because the backends listen on a private address that the certificate doesn't name.
    Without the pair the backends use HTTP, and the submission listeners won't start.
 4. List only actual proxy source addresses or narrow networks in
    `PYEXCHANGE_TRUSTED_PROXIES`. Have the proxy overwrite `X-Real-IP` with the client's

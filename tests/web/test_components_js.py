@@ -108,13 +108,34 @@ SHEET_HARNESS = r"""
 const fs = require("fs");
 const listeners = {};
 const closed = [];
-const field = { type: "text", tagName: "TEXTAREA", value: "Away until Monday", defaultValue: "Away until Monday" };
+let alert = null;
+const field = { type: "textarea", tagName: "TEXTAREA", value: "Away until Monday", defaultValue: "Away until Monday" };
+const date = { type: "datetime-local", tagName: "INPUT", value: "", defaultValue: "", validity: { badInput: false } };
 const box = { type: "checkbox", tagName: "INPUT", checked: false, defaultChecked: false };
-const option = { selected: true, defaultSelected: true };
-const choice = { type: "select-one", tagName: "SELECT", options: [option] };
+function select(options, attrs = {}) {
+  return {
+    type: "select-one", tagName: "SELECT", options, size: 0, ...attrs,
+    get selectedIndex() { return options.findIndex(option => option.selected); },
+  };
+}
+function option(selected, defaultSelected, disabled = false) {
+  return { selected, defaultSelected, disabled };
+}
+// A select whose markup marks the stored choice, and three of a new rule with none marked:
+// the browser shows the first option (the second when the first is disabled).
+const chosen = [option(false, false), option(true, true)];
+const implicit = [
+  select([option(true, false), option(false, false)]),
+  select([option(false, false, true), option(true, false)]),
+  select([option(true, false)]),
+];
+const fields = [field, date, box, select(chosen), ...implicit];
 const sheet = {
-  querySelector: (sel) => (sel === ".sheet-close" ? { click() { closed.push(true); } } : null),
-  querySelectorAll: (sel) => (sel === "input, textarea, select" ? [field, box, choice] : []),
+  querySelector: (sel) => {
+    if (sel === ".sheet-close") return { click() { closed.push(true); } };
+    return sel === '[role="alert"]' ? alert : null;
+  },
+  querySelectorAll: (sel) => (sel === "input, textarea, select" ? fields : []),
 };
 global.document = {
   addEventListener: (name, fn) => { listeners[name] = fn; },
@@ -127,15 +148,25 @@ function escape(extra = {}) {
   return closed.length;
 }
 const out = {};
+out.untouched = escape();
 field.value = "Away until Tuesday";
 out.typed = escape();
 field.value = field.defaultValue;
+date.validity.badInput = true;  // the browser reports "" for a half-typed date
+out.halfDate = escape();
+date.validity.badInput = false;
 box.checked = true;
 out.ticked = escape();
 box.checked = false;
-option.selected = false;
+chosen[0].selected = true; chosen[1].selected = false;
 out.chosen = escape();
-option.selected = true;
+chosen[0].selected = false; chosen[1].selected = true;
+implicit[0].options[0].selected = false; implicit[0].options[1].selected = true;
+out.implicitChosen = escape();
+implicit[0].options[0].selected = true; implicit[0].options[1].selected = false;
+alert = {};  // a refused save shows its values as the form's defaults
+out.refused = escape();
+alert = null;
 out.composing = escape({ isComposing: true });
 out.clean = escape();
 console.log(JSON.stringify(out));
@@ -153,6 +184,10 @@ def test_escape_closes_a_settings_sheet_only_without_unsaved_changes() -> None:
         check=True,
     )
     out = json.loads(result.stdout)
-    # Typed text, a ticked box or another choice stays; so does an input method's Escape.
-    assert [out["typed"], out["ticked"], out["chosen"], out["composing"]] == [0, 0, 0, 0]
-    assert out["clean"] == 1
+    # A sheet as loaded closes, including selects that show their first option by default.
+    assert out["untouched"] == 1
+    # Typed text, a half-typed date, a ticked box, another choice, the values of a refused save
+    # and an input method's Escape all keep it open.
+    kept = ["typed", "halfDate", "ticked", "chosen", "implicitChosen", "refused", "composing"]
+    assert {name: out[name] for name in kept} == dict.fromkeys(kept, 1)
+    assert out["clean"] == 2
