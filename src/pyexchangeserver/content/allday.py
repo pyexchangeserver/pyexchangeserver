@@ -153,8 +153,12 @@ def day_of_instant(instant: str, zone: CalendarZone | None) -> datetime | None:
     if local is None:
         return None
     day = datetime(local.year, local.month, local.day)
-    if local.time() < _HALF_DAY:
-        return day
+    return day if local.time() < _HALF_DAY else _day_after(day)
+
+
+def _day_after(day: datetime) -> datetime:
+    """Midnight of the day after ``day`` (a midnight). The calendar's last day, 9999-12-31 (a
+    sender's "forever"), has none: it stands, and an all-day event on it has no length."""
     try:
         return day + timedelta(days=1)
     except OverflowError:
@@ -172,7 +176,7 @@ def span_of_instants(start: str, end: str, zone: CalendarZone | None) -> tuple[s
     if first is None or last is None:
         return start, end
     if last <= first:
-        last = first + timedelta(days=1)
+        last = _day_after(first)
     return floating_of(first), floating_of(last)
 
 
@@ -187,7 +191,7 @@ def covering_span(start: str, end: str, zone: CalendarZone | None) -> tuple[str,
     first_day = datetime(first.year, first.month, first.day)
     last_day = datetime(last.year, last.month, last.day)
     if last.time() != time(0, 0) or last_day <= first_day:
-        last_day += timedelta(days=1)  # the midnight after the last day it touches
+        last_day = _day_after(last_day)  # the midnight after the last day it touches
     return floating_of(first_day), floating_of(last_day)
 
 
@@ -208,10 +212,10 @@ def settled_end(start: str, end: str | None) -> str:
     client assume it)."""
     first, last = _parse(start), _parse(end)
     if first is not None and (last is None or last <= first):
-        return floating_of(datetime(first.year, first.month, first.day) + timedelta(days=1))
+        return floating_of(_day_after(datetime(first.year, first.month, first.day)))
     return end or start
 
 
 def _next_day(floating: str) -> datetime:
     parsed = _parse(floating) or datetime.now(UTC).replace(tzinfo=None)
-    return datetime(parsed.year, parsed.month, parsed.day) + timedelta(days=1)
+    return _day_after(datetime(parsed.year, parsed.month, parsed.day))

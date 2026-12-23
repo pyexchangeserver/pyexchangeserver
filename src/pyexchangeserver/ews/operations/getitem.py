@@ -3,7 +3,8 @@
 This is the item read path: after SyncFolderItems hands a client ItemIds, GetItem returns the
 items — the body in the requested BodyType, recipients, and (when IncludeMimeContent is true) the
 raw RFC 5322 bytes. Batch semantics apply: one ``m:GetItemResponseMessage`` per requested id, so a
-bad id in a batch fails alone (ErrorItemNotFound) while the rest succeed. A request is answered for
+bad id in a batch fails alone (ErrorItemNotFound) while the rest succeed, and so does an item that
+cannot be read (ErrorItemCorrupt, :mod:`~pyexchangeserver.unreadable`). A request is answered for
 at most ``MAX_REQUESTED_IDS`` ids and ``MAX_ANSWER_BYTES`` of answer; each id past either gets
 ErrorBatchProcessingStopped (:func:`.base.answer_ids`).
 
@@ -21,9 +22,11 @@ SyncFolderItems answer their ItemShape the same way.
 
 from __future__ import annotations
 
+import logging
 from xml.etree.ElementTree import Element
 
 from ...content.htmlbody import HtmlRewrite
+from ...unreadable import UNREADABLE
 from ..access import Right
 from ..itemshape import ItemShape
 from ..occurrences import references, resolve
@@ -36,6 +39,8 @@ from .base import (
     operation,
     requested_extended_field_uris,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _include_mime_content(request: Element) -> bool:
@@ -100,18 +105,22 @@ def handle_get_item(ctx: EwsContext) -> str:
         if item is None:
             return response_message("GetItem", "Error", ref.error, "<m:Items/>")
         may_view_private = ctx.access.can_view_private(item.mailbox_id)
-        xml = serialize_item(
-            item,
-            shape,
-            include_mime=include_mime,
-            body_type=body_type,
-            mask_private=is_private(item) and not may_view_private,
-            may_view_private=may_view_private,
-            extended_field_uris=extended,
-            server_version=ctx.header.request_server_version,
-            occurrence=ref.occurrence,
-            html_rewrite=rewrite,
-        )
+        try:
+            xml = serialize_item(
+                item,
+                shape,
+                include_mime=include_mime,
+                body_type=body_type,
+                mask_private=is_private(item) and not may_view_private,
+                may_view_private=may_view_private,
+                extended_field_uris=extended,
+                server_version=ctx.header.request_server_version,
+                occurrence=ref.occurrence,
+                html_rewrite=rewrite,
+            )
+        except UNREADABLE:
+            logger.exception("GetItem: item %s cannot be read", item.id)
+            return response_message("GetItem", "Error", "ErrorItemCorrupt", "<m:Items/>")
         return response_message("GetItem", "Success", "NoError", f"<m:Items>{xml}</m:Items>")
 
     nodes = references(first_child(ctx.request, "ItemIds"))

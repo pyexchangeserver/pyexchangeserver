@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -29,6 +30,7 @@ from pyexchangeserver.delivery import deliver
 from pyexchangeserver.eas.client import EasClient
 from pyexchangeserver.eas.commands import sync as sync_module
 from pyexchangeserver.eas.commands.base import filter_cutoff
+from pyexchangeserver.eas.dataclasses import DataClass
 from pyexchangeserver.eas.transport import build_eas_app
 from pyexchangeserver.eas.wbxml import Element
 from pyexchangeserver.store import (
@@ -40,6 +42,7 @@ from pyexchangeserver.store import (
     create_db_engine,
     create_session_factory,
     create_user,
+    delete_item,
     init_schema,
     session_scope,
     touch_item,
@@ -567,6 +570,72 @@ async def test_widen_pages_through_a_run_of_equal_dates_without_skipping_any(
     added, pages = await _all_pages(eas_client, fid, key, "Add", filter_type=0, window_size=25)
     assert sorted(added) == sorted(old)  # all 26, each once
     assert pages == 2
+
+
+def _unreadable(subject: str) -> Callable[..., Element]:
+    """The reader of the items, but failing for those whose subject begins so."""
+    reader = sync_module.serialize_for_request
+
+    def reading(data_class: DataClass, item: Item, *rest: Any) -> Element:
+        if item.subject.startswith(subject):
+            raise ValueError(subject)
+        return reader(data_class, item, *rest)
+
+    return reading
+
+
+async def test_widen_passes_over_messages_that_cannot_be_read(
+    eas: Fixture, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve of one instant in pages of five, and three older ones behind them. A page left out
+    whole is read again for ever by a next page that only knows what the phone holds."""
+    factory, client = eas
+    old = [_deliver(factory, f"old{n}", days_old=21 + n) for n in range(3)]
+    for n in range(12):
+        _deliver(factory, f"odd{n}", days_old=20)
+    _deliver(factory, "recent", days_old=2)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+    monkeypatch.setattr(sync_module, "serialize_for_request", _unreadable("odd"))
+    added, pages = await _all_pages(eas_client, fid, key, "Add", filter_type=0, window_size=5)
+    assert (added, pages) == (old, 3)
+    assert "unread" not in _cached_options(factory, fid)  # (kept while it went on)
+
+
+async def test_a_message_passed_over_once_is_not_passed_over_for_ever(
+    eas: Fixture, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phone goes back to two weeks of mail and to all of it again. By then the message that
+    could not be read can be, and the one that was still to come the first time is deleted."""
+    factory, client = eas
+    for n, subject in enumerate(("odd", "older")):
+        _deliver(factory, subject, days_old=20 + n)
+    _deliver(factory, "recent", days_old=2)
+    fid = _inbox_fid(factory)
+    eas_client = _client(client)
+    key = await _prime_and_load(eas_client, fid, filter_type=3)
+
+    async def poll(filter_type: int) -> Element | None:
+        return await eas_client.sync_poll(
+            fid, key, filter_type=filter_type, body_type=1, window_size=1
+        )
+
+    with monkeypatch.context() as broken:
+        broken.setattr(sync_module, "serialize_for_request", _unreadable("odd"))
+        page = await poll(0)
+    assert page is not None and (_added_ids(page), _has_more(page)) == ([], True)
+    key = _text(page, "SyncKey")
+    with session_scope(factory) as session:
+        older = session.scalar(select(Item).where(Item.subject == "older"))
+        assert older is not None
+        delete_item(session, older)
+    for filter_type in (0, 3):
+        page = await poll(filter_type)
+        key = _text(page, "SyncKey") if page is not None else key
+    added, _pages = await _all_pages(eas_client, fid, key, "Add", filter_type=0, window_size=5)
+    with session_scope(factory) as session:
+        assert added == [str(session.scalar(select(Item.mid).where(Item.subject == "odd")))]
 
 
 async def test_shrink_pages_through_a_run_of_equal_dates_without_skipping_any(

@@ -113,6 +113,7 @@ MESSAGE_TEXT: dict[str, str] = {
     "ErrorInvalidValueForProperty": "The value of the property is not valid.",
     "ErrorInvalidWatermark": "The watermark is not valid.",
     "ErrorIrresolvableConflict": "The item was changed since it was read; update it and retry.",
+    "ErrorItemCorrupt": "The item cannot be read.",
     "ErrorItemNotFound": "The specified object was not found in the store.",
     "ErrorItemSave": "The item could not be saved.",
     "ErrorMailboxDataArrayTooBig": (

@@ -239,7 +239,7 @@ from ...meetings import (
     reply_is_stored_here,
     reply_wanted,
 )
-from ...occurrences import series_of
+from ...occurrences import UNPLACEABLE, series_of
 from ...smtp.sendkey import AlreadySentError, fingerprint_of
 from ...smtp.submission import (
     HUGE_SEND_BYTES,
@@ -1019,12 +1019,16 @@ def _occurrence_instance(view: OccurrenceView) -> str:
 
 def _view_of_request(appointment: Item, request: Item) -> OccurrenceView | None:
     """The occurrence of the recurring ``appointment`` that the REQUEST for one occurrence
-    (``request``) is about, or None when ``request`` is not one (or the copy does not repeat)."""
+    (``request``) is about, or None when ``request`` is not one (or the copy does not repeat, or
+    the day has no place on the calendar)."""
     instance = rec_engine.parse_instant(calendar_prop(request, "RecurrenceId"))
     series = series_of(appointment) if instance is not None else None
     if instance is None or series is None:
         return None
-    return view_of(appointment, series, instance)
+    try:
+        return view_of(appointment, series, instance)
+    except UNPLACEABLE:  # a day at the very end of the calendar, outside the series
+        return None
 
 
 def _comment_source(element: Element) -> tuple[str, bool] | None:

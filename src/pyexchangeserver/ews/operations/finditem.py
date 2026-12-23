@@ -90,7 +90,7 @@ from ..paging import (
     paginate,
     parse_page_view,
 )
-from ..serializers import is_private, serialize_item
+from ..serializers import is_private, serialize_listed_item
 from ..soap import (
     DEFAULT_REQUEST_VERSION,
     first_child,
@@ -212,7 +212,7 @@ def _render_root(
 
     def render(rows: Sequence[Item], offset: int = 0) -> str:
         return "".join(
-            serialize_item(
+            serialize_listed_item(
                 item,
                 shape,
                 mask_private=is_private(item) and not access.can_view_private(item.mailbox_id),

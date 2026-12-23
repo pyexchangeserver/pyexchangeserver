@@ -862,7 +862,7 @@ def _update_needs_an_answer(existing: Item, request: dict[str, str]) -> bool:
     if status & _CANCELLED_BIT:
         return True  # a cancelled meeting taken up again
     # lazy: occurrences imports this module
-    from .occurrences import series_of
+    from .occurrences import UNPLACEABLE, series_of
 
     series = series_of(existing)
     instance = request.get("recurrenceid")
@@ -886,7 +886,10 @@ def _update_needs_an_answer(existing: Item, request: dict[str, str]) -> bool:
         return True
     # a significant change: where it is, or how it repeats
     if instance and series is not None:
-        view = series.occurrence_at(parse_instant(instance) or series.start)
+        try:
+            view = series.occurrence_at(parse_instant(instance) or series.start)
+        except UNPLACEABLE:  # it ends past the calendar's last instant
+            return True
         moved_from = (_compact_of(view.start), _compact_of(view.end))
         return moved_from != (
             request.get("dtstart"),

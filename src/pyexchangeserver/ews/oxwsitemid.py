@@ -201,8 +201,9 @@ def encode_occurrence_id(mailbox_id: int, master_mid: int, original_start: int) 
     Same envelope and mailbox moniker as an ItemId, with a longer store id: the master's mid
     and the occurrence's ORIGINAL start (Unix seconds -- what an EAS ``InstanceId`` names), so
     the id is deterministic, needs no stored state and can only name an occurrence the pattern
-    (or an exception) really has. Decoded by :func:`decode_occurrence_id`; never decodes as an
-    item id (:func:`decode_wire_id` insists on the 9-byte store id).
+    (or an exception) really has. The start is a SIGNED number: a birthday or an anniversary may
+    begin before 1970. Decoded by :func:`decode_occurrence_id`; never decodes as an item id
+    (:func:`decode_wire_id` insists on the 9-byte store id).
     """
     moniker = _mailbox_moniker(mailbox_id)
     blob = struct.pack("<BBH", _COMPRESSION_NONE, _STORAGE_MAILBOX_GUID_BASED, len(moniker))
@@ -210,7 +211,7 @@ def encode_occurrence_id(mailbox_id: int, master_mid: int, original_start: int) 
     blob += struct.pack("<BH", _PROCESSING_RECURRENCE, _OCCURRENCE_STORE_ID_LEN)
     blob += bytes((ID_TYPE_OCCURRENCE,))
     blob += _mask(master_mid.to_bytes(8, "big"), _OBJECT_KEYSTREAM)
-    blob += _mask(original_start.to_bytes(8, "big"), _OCCURRENCE_START_KEYSTREAM)
+    blob += _mask(original_start.to_bytes(8, "big", signed=True), _OCCURRENCE_START_KEYSTREAM)
     return base64.b64encode(blob).decode("ascii")
 
 
@@ -241,7 +242,7 @@ def decode_occurrence_id(value: str) -> tuple[int, int, int] | None:
         return None
     master_mid = int.from_bytes(_mask(blob[offset + 1 : offset + 9], _OBJECT_KEYSTREAM), "big")
     original_start = int.from_bytes(
-        _mask(blob[offset + 9 : offset + 17], _OCCURRENCE_START_KEYSTREAM), "big"
+        _mask(blob[offset + 9 : offset + 17], _OCCURRENCE_START_KEYSTREAM), "big", signed=True
     )
     return mailbox_id, master_mid, original_start
 

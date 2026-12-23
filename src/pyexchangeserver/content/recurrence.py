@@ -847,7 +847,7 @@ def bounding_occurrences(
     if until is None:
         return first, None
     for span in (timedelta(days=62), timedelta(days=800), None):
-        window = None if span is None else until - span
+        window = None if span is None else _instant_before(until, span)
         live = [
             at
             for _p, at in _series(start, rec, rules, skip_before=window)

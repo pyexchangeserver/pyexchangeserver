@@ -52,6 +52,7 @@ from ...store import (
     sync_folder_items,
 )
 from ...store.service import folder_by_role
+from ...unreadable import UNREADABLE
 from .. import held
 from ..dataclasses import (
     BodyPartPreference,
@@ -464,6 +465,7 @@ def _persist_filter_type(
     if priming:
         options.pop("window_start", None)
         options.pop("prev_window_start", None)
+        options.pop("unread", None)
     store_options(state, options)
     value = options.get("filter_type", 0)
     return value if isinstance(value, int) else 0
@@ -866,8 +868,10 @@ def _apply_client_commands(
                 fetch_resp.add(Element(AIRSYNC, "Status", text=STATUS_RETRY))
             else:
                 # Built apart: a Fetch the budget does not stretch to is dropped, not sent.
-                app_data = serialize_for_request(data_class, item, prefs, body_parts)
-                if fetch_budget.admit(app_data):
+                app_data = _application_data(data_class, item, prefs, body_parts)
+                if app_data is None:  # "Stop sending the item. This is not a transient condition."
+                    fetch_resp.add(Element(AIRSYNC, "Status", text="6"))
+                elif fetch_budget.admit(app_data):
                     fetch_resp.add(Element(AIRSYNC, "Status", text="1"))
                     fetch_resp.add(app_data)
                 else:
@@ -1451,13 +1455,15 @@ def _compute_synthetics(
     pim: PimWindow | None,
     state: SyncState,
     held_set: Collection[int],
+    passed_over: Collection[int],
     authoritative: bool = False,
 ) -> _Synthetics:
     """Resolve the boundary/cutoff mismatch into SoftDelete or backfill-Add sets.
 
     ``pim`` is the Calendar or Tasks window when the collection has one (``cutoff`` is then its
     cutoff): its items are placed by their horizon, read item by item, where email's are placed by
-    ``date_received`` in SQL.
+    ``date_received`` in SQL. ``passed_over`` are the mids earlier pages of this backfill had to
+    leave out (:func:`_note_passed_over`).
 
     Precondition: ``boundary != cutoff`` and ``budget >= 1``. Never writes state --
     returns the plan; the caller rotates the cursors at the ack/quiet seam.
@@ -1509,7 +1515,7 @@ def _compute_synthetics(
             and horizon < boundary
         }
     upgrades -= set(held_set)  # an item the device holds is a Change, whatever its date now says
-    exclude = {change.mid for change in delta_page}
+    exclude = {change.mid for change in delta_page}.union(passed_over)
     if pim is None:
         items, more, oldest = _backfill_set(
             session, folder, cutoff, boundary, budget, exclude, held_subquery(state)
@@ -1526,10 +1532,34 @@ def _compute_synthetics(
     return _Synthetics([], items, upgrades, False, cutoff, clear=False)
 
 
+def _passed_over(options: dict[str, object]) -> set[int]:
+    """The mids :func:`_note_passed_over` has noted."""
+    noted = options.get("unread")
+    return {mid for mid in noted if isinstance(mid, int)} if isinstance(noted, list) else set()
+
+
+def _note_passed_over(
+    options: dict[str, object], synth: _Synthetics | None, left_out: set[int]
+) -> None:
+    """Remember what this page of a backfill left out until the backfill is through.
+
+    The next page begins at the last date of this one and tells what it has sent by the record of
+    what the device holds. An item that was left out is not held, so a page full of such items of
+    one date would be read again for ever, and nothing older would arrive."""
+    if synth is None:
+        return
+    noted = _passed_over(options) | left_out & {item.mid for item in synth.backfill}
+    if synth.more and synth.backfill and noted:
+        options["unread"] = sorted(noted)
+    else:
+        options.pop("unread", None)
+
+
 def _apply_quiet_cursor(options: dict[str, object], synth: _Synthetics) -> None:
     """Quiet-path cursor write (no SyncKey minted): only window_start moves, so
     the prev_sync_key twin is left untouched (unless the filter-off drain clears
     both). Legal server bookkeeping — the client's state is genuinely unchanged."""
+    options.pop("unread", None)  # (a backfill is through: what it still owed has been deleted)
     if synth.clear:
         options.pop("window_start", None)
         options.pop("prev_window_start", None)
@@ -1566,6 +1596,21 @@ def _apply_ack_cursor(
         options.pop("prev_window_start", None)
 
 
+def _application_data(
+    data_class: DataClass,
+    item: Item,
+    prefs: list[BodyPreference],
+    body_parts: Sequence[BodyPartPreference],
+) -> Element | None:
+    """The ApplicationData of one item of an answer, or None for an item that cannot be read
+    (:mod:`...unreadable`): the caller leaves it out, and the rest of the folder arrives."""
+    try:
+        return serialize_for_request(data_class, item, prefs, body_parts)
+    except UNREADABLE:
+        logger.exception("Sync: item %s cannot be read and is left out", item.id)
+        return None
+
+
 def _serialize_item_changes(
     delta_changes: list,
     data_class: DataClass,
@@ -1575,8 +1620,9 @@ def _serialize_item_changes(
     backfill: Sequence[Item] = (),
     body_parts: Sequence[BodyPartPreference] = (),
     omit: Collection[int] = (),
-) -> Element:
-    """Build the AirSync:Commands element for a Collection ack.
+) -> tuple[Element, set[int]]:
+    """Build the AirSync:Commands element for a Collection ack, and the mids of the Adds it leaves
+    out because their items cannot be read (:func:`_application_data`).
 
     ``soft_deletes``/``backfill`` are the item-05 boundary synthetics appended to
     the same Commands element the delta populates: a SoftDelete carries only the
@@ -1587,6 +1633,18 @@ def _serialize_item_changes(
     have a live Add on the page, and that one is sent.
     """
     commands_el = Element(AIRSYNC, "Commands")
+    left_out: set[int] = set()
+
+    def send(tag: str, mid: int, item: Item) -> None:
+        data = _application_data(data_class, item, prefs, body_parts)
+        if data is None:
+            if tag == "Add":  # (of a Change the device keeps the item as it has it)
+                left_out.add(mid)
+            return
+        entry = commands_el.add(Element(AIRSYNC, tag))
+        entry.add(Element(AIRSYNC, "ServerId", text=str(mid)))
+        entry.add(data)
+
     for change in delta_changes:
         if id(change) in omit:
             continue
@@ -1601,18 +1659,13 @@ def _serialize_item_changes(
             soft_el.add(Element(AIRSYNC, "ServerId", text=str(change.mid)))
             continue
         assert change.item is not None
-        tag = "Add" if change.kind is ChangeKind.ADD else "Change"
-        entry = commands_el.add(Element(AIRSYNC, tag))
-        entry.add(Element(AIRSYNC, "ServerId", text=str(change.mid)))
-        entry.add(serialize_for_request(data_class, change.item, prefs, body_parts))
+        send("Add" if change.kind is ChangeKind.ADD else "Change", change.mid, change.item)
     for mid in soft_deletes:
         soft_del = commands_el.add(Element(AIRSYNC, "SoftDelete"))
         soft_del.add(Element(AIRSYNC, "ServerId", text=str(mid)))
     for item in backfill:
-        entry = commands_el.add(Element(AIRSYNC, "Add"))
-        entry.add(Element(AIRSYNC, "ServerId", text=str(item.mid)))
-        entry.add(serialize_for_request(data_class, item, prefs, body_parts))
-    return commands_el
+        send("Add", item.mid, item)
+    return commands_el, left_out
 
 
 def _client_added_mids(responses: Element | None) -> set[int]:
@@ -1966,6 +2019,7 @@ def _serialize_collection(
                     pim,
                     state,
                     held_set,
+                    _passed_over(options),
                     tracked,
                 )
                 if budget > 0:
@@ -2151,7 +2205,7 @@ def _serialize_collection(
     soft_deletes = synth.soft_deletes if synth is not None else []
     backfill = synth.backfill if synth is not None else []
     if delta.item_changes or soft_deletes or backfill:
-        commands_el = _serialize_item_changes(
+        commands_el, left_out = _serialize_item_changes(
             delta.item_changes,
             data_class,
             prefs,
@@ -2160,6 +2214,12 @@ def _serialize_collection(
             body_parts=body_parts,
             omit=omit,
         )
+        # The device does not hold what this answer does not carry, also where the record said so
+        # already (a ServerId that MoveItems handed it): a later change of one is sent as the Add
+        # it then is.
+        held.record(ctx.session, state, new_key, removed=left_out)
+        _note_passed_over(options, synth, left_out)
+        store_options(state, options)
         if commands_el.children:
             result.add(commands_el)
     if delta.more_available or owed_more or (synth is not None and synth.more):

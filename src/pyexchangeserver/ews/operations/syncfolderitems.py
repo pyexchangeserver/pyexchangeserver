@@ -39,7 +39,7 @@ from ...store import ChangeKind, Folder, sync_folder_items
 from ...store.service import content_change_number_of
 from ..folders import encode_change_key, folder_for_reference
 from ..items import encode_item_id, mid_for_item_id
-from ..serializers import is_private, serialize_item
+from ..serializers import is_private, serialize_listed_item
 from ..soap import first_child, local_name, operation_response, response_message
 from ..state import SyncStateKind, decode_item_sync_state, encode_item_sync_state
 from .base import EwsContext, item_response_shape, operation, requested_extended_field_uris
@@ -204,7 +204,7 @@ def handle_sync_folder_items(ctx: EwsContext) -> str:
             )
             continue
         tag = "Create" if change.kind is ChangeKind.ADD else "Update"
-        rendered = serialize_item(
+        rendered = serialize_listed_item(
             change.item,
             shape,
             mask_private=masked,

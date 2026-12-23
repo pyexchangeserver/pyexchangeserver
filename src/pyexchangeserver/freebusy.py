@@ -85,6 +85,24 @@ def _recurring_events(
     return rows
 
 
+def _one_off_events(
+    item: Item, start_w: datetime | None, end_w: datetime | None
+) -> list[BusyEvent]:
+    """The row of an appointment that does not repeat; none for one with no usable times or
+    outside the window."""
+    start_text, end_text = item_times(item)  # (an item with no times is placed by its creation)
+    start, end = parse_instant(start_text), parse_instant(end_text)
+    if calendar_prop(item, "AllDayEvent") == "1":
+        # An all-day event busies the day its zone has (local midnight to local midnight), not
+        # the UTC day its stored dates are spelled in.
+        start, end = real_times(item) or (None, None)
+    if start is None or end is None:
+        return []
+    if (start_w is not None and end <= start_w) or (end_w is not None and start >= end_w):
+        return []  # no overlap with the requested window
+    return [(iso(start), iso(end), _busy_name(calendar_prop(item, "BusyStatus")))]
+
+
 #: Why a calendar cannot be read for free/busy: no such mailbox, or its calendar's Default
 #: principal has no access ([MS-OXWAVLS]: ``ErrorMailRecipientNotFound`` /
 #: ``ErrorNoFreeBusyAccess``).
@@ -146,25 +164,14 @@ def busy_events(
         if meeting_status(item) & CANCELLED_BIT:
             continue  # a cancelled meeting is not an engagement: it blocks nothing
         try:
-            recurring = _recurring_events(item, start_w, end_w)
+            rows = _recurring_events(item, start_w, end_w)
+            if rows is None:
+                rows = _one_off_events(item, start_w, end_w)
         except UNPLACEABLE:
             # An event the calendar cannot place at all blocks no time we can name.
             logger.warning("free/busy: cannot place item %s", item.id)
             continue
-        if recurring is not None:
-            events.extend(recurring)
-            continue
-        start_text, end_text = item_times(item)  # (an item with no times is placed by its creation)
-        start, end = parse_instant(start_text), parse_instant(end_text)
-        if calendar_prop(item, "AllDayEvent") == "1":
-            # An all-day event busies the day its zone has (local midnight to local midnight), not
-            # the UTC day its stored dates are spelled in.
-            start, end = real_times(item) or (None, None)
-        if start is None or end is None:
-            continue
-        if (start_w is not None and end <= start_w) or (end_w is not None and start >= end_w):
-            continue  # no overlap with the requested window
-        events.append((iso(start), iso(end), _busy_name(calendar_prop(item, "BusyStatus"))))
+        events.extend(rows)
     events.sort()
     return events
 

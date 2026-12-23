@@ -110,6 +110,7 @@ from ..store import (
 )
 from ..store.constants import MSG_MODIFIED as MSG_MODIFIED
 from ..store.service import folder_by_role
+from ..unreadable import UNREADABLE
 from . import fieldmaps, timezones
 from .attachments import PHOTO_ATTACH_NUMBER, encode_attachment_id
 from .computed_properties import (
@@ -1814,6 +1815,18 @@ def _series_fragments(c: _Ctx, m: _Meeting, *, with_detail: bool) -> list[str]:
     return parts
 
 
+def _reminder_due_by(start: datetime | None, minutes: str) -> list[str]:
+    """``ReminderDueBy``: ``start`` less the reminder's ``minutes``. Left out where there is no such
+    instant: anybody can mail a meeting of the calendar's first days with an alert before it."""
+    if start is None:
+        return []
+    try:
+        due = start - timedelta(minutes=int(minutes))
+    except OverflowError:
+        return []
+    return _simple("ReminderDueBy", _iso_utc(due))
+
+
 def _reminder_fragments(m: _Meeting) -> list[str]:
     """The ItemType reminder children of a request: the alert the invitation carried (a VALARM,
     minutes before the start) -- ``ReminderIsSet``, ``ReminderMinutesBeforeStart``,
@@ -1826,9 +1839,7 @@ def _reminder_fragments(m: _Meeting) -> list[str]:
         f"<t:ReminderMinutesBeforeStart>{minutes}</t:ReminderMinutesBeforeStart>",
     ]
     start = parse_instant(m.served.get(fieldmaps.CALENDAR_START_TIME))
-    if start is not None:
-        due = _iso_utc(start - timedelta(minutes=int(minutes)))
-        parts.append(f"<t:ReminderDueBy>{due}</t:ReminderDueBy>")
+    parts.extend(_reminder_due_by(start, minutes))
     return parts
 
 
@@ -2487,9 +2498,7 @@ def _x_reminder_due_by(c: _Ctx) -> list[str]:
     values = _calendar_values(c.item, c.occurrence)
     minutes = fieldmaps.reminder_minutes(values.get("eas:Calendar:Reminder") or "")
     start = parse_instant(values.get(fieldmaps.CALENDAR_START_TIME) or "")
-    if minutes is None or start is None:
-        return []
-    return _simple("ReminderDueBy", _iso_utc(start - timedelta(minutes=int(minutes))))
+    return _reminder_due_by(start, minutes) if minutes is not None else []
 
 
 def _folder_role(item: Item) -> str | None:
@@ -3165,6 +3174,34 @@ def _exported_mime(item: Item) -> bytes | None:
         values.get(fieldmaps.CALENDAR_ORGANIZER_EMAIL) or "",
     )
     return export_mime(item, owner, organizer if organizer[1] else owner)
+
+
+def serialize_listed_item(
+    item: Item,
+    shape: ItemShape,
+    *,
+    mask_private: bool,
+    may_view_private: bool,
+    extended_field_uris: Sequence[ExtendedFieldURI],
+    server_version: str,
+    occurrence: OccurrenceView | None = None,
+) -> str:
+    """:func:`serialize_item` for one item of a list (FindItem, SyncFolderItems). An item that
+    cannot be read (:mod:`..unreadable`) is listed by its id alone: the rest of the folder arrives,
+    and a GetItem of that id says what is wrong with it."""
+    try:
+        return serialize_item(
+            item,
+            shape,
+            mask_private=mask_private,
+            may_view_private=may_view_private,
+            extended_field_uris=extended_field_uris,
+            server_version=server_version,
+            occurrence=occurrence,
+        )
+    except UNREADABLE:
+        logger.exception("listing: item %s cannot be read, only its id is served", item.id)
+        return serialize_item(item, "IdOnly", occurrence=occurrence)
 
 
 def serialize_item(

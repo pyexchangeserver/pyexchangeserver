@@ -1420,7 +1420,8 @@ def _all_day_span(start: str, end: str) -> tuple[str, str]:
     """
     first, last = start[:8], end[:8]
     if last <= first:
-        with suppress(ValueError):  # not a date at all: send what the item holds
+        # Not a date at all, or the calendar's last day: send what the item holds.
+        with suppress(ValueError, OverflowError):
             last = timefmt.strftime(
                 datetime.strptime(first, "%Y%m%d") + timedelta(days=1), "%Y%m%d"
             )

@@ -1159,8 +1159,11 @@ def event_detail(
             return None
         # An all-day series is read over its floating dates, not the instants of its anchor zone.
         shown = replace(series, zone=None) if all_day else series
-        placed = shown.occurrence_at(original)
-        start, end = placed.start, placed.end
+        try:
+            placed = shown.occurrence_at(original)
+            start, end = placed.start, placed.end
+        except (OverflowError, ValueError):  # it ends past the calendar's last instant
+            start = end = original
     elif instance:
         return None
     elif all_day:

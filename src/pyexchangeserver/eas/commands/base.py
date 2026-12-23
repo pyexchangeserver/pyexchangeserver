@@ -250,11 +250,14 @@ def advance_sync_state(
 #
 #     {"filter_type":      <int, the FilterType value as received>,
 #      "window_start":     "<compact UTC yyyyMMddTHHmmssZ>"  | absent,
-#      "prev_window_start": "<compact UTC yyyyMMddTHHmmssZ>" | absent}
+#      "prev_window_start": "<compact UTC yyyyMMddTHHmmssZ>" | absent,
+#      "unread":           [<mid>, ...]                        | absent}
 #
 # ``window_start`` is the client-visible window boundary cursor (the oldest
 # ``date_received`` the client's item set reflects; absent = unbounded), and
 # ``prev_window_start`` its lockstep twin for the prev_sync_key replay path.
+# ``unread`` names the items a widened window still being sent has passed over
+# because they cannot be read (:mod:`...unreadable`).
 # The cursors are written by the boundary engine; this module only reads the
 # filter and clears the cursors on a re-prime. BodyPreference/MIMESupport
 # caching and the Supported set are deliberately NOT in this JSON.

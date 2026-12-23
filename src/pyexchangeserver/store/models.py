@@ -718,9 +718,9 @@ class SyncState(Base):
     #: Per-collection FilterType / sync-window cache, JSON (the schema
     #: is designed once in ``eas/commands/base.py``):
     #: ``{"filter_type": <int>, "window_start": <compact UTC>|absent,
-    #: "prev_window_start": <compact UTC>|absent}``. ``filter_type`` is the cached
-    #: [MS-ASCMD] 2.2.3.64.2 FilterType; the two cursors are the SoftDelete
-    #: boundary engine's window boundary. BodyPreference/MIMESupport
+    #: "prev_window_start": <compact UTC>|absent, "unread": [<mid>]|absent}``.
+    #: ``filter_type`` is the cached [MS-ASCMD] 2.2.3.64.2 FilterType; the rest is
+    #: the SoftDelete boundary engine's. BodyPreference/MIMESupport
     #: caching is deliberately NOT here; Supported ghosting lives in its
     #: own ``supported_tags`` column above.
     cached_options: Mapped[str | None] = mapped_column(Text, nullable=True)

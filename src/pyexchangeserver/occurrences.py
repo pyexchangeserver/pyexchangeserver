@@ -100,15 +100,20 @@ def _in_span[V](
     the series is never dropped over a rounding of the time of day. The slack past the end is half
     a day, not a whole one: a daily series' next occurrence is a day after its last, and the
     first day a cut takes away must go with the rest. A key that is not an instant is not a
-    position in the series at all and goes too.
+    position in the series at all and goes too. The distance to an end is compared, never an end
+    moved by its slack: a series may begin on the calendar's first day or end on its last (a
+    sender's "forever"), and there is no instant beyond those.
     """
-    last = rec_engine.bounding_occurrences(start, recurrence, tz_blob, all_day=all_day)[1]
+    try:
+        last = rec_engine.bounding_occurrences(start, recurrence, tz_blob, all_day=all_day)[1]
+    except UNPLACEABLE:  # no last occurrence can be worked out: nothing lies past it
+        last = None
     kept: dict[str, V] = {}
     for key, entry in exceptions.items():
         at = rec_engine.parse_instant(key)
-        if at is None or at < start - _SLACK_BEFORE_START:
+        if at is None or start - at > _SLACK_BEFORE_START:
             continue
-        if last is not None and at > last + _SLACK_PAST_END:
+        if last is not None and at - last > _SLACK_PAST_END:
             continue
         kept[key] = entry
     return kept
