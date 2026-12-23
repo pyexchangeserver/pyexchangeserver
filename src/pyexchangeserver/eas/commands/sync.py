@@ -64,7 +64,11 @@ from ..dataclasses import (
     class_fence,
     for_folder,
 )
-from ..dataclasses.calendar import RESERVED_CALENDAR_TYPES, find_by_client_uid
+from ..dataclasses.calendar import (
+    RESERVED_CALENDAR_TYPES,
+    find_by_client_uid,
+    occurrence_named,
+)
 from ..dataclasses.email import (
     AddedAttachment,
     DraftAddPlan,
@@ -954,7 +958,7 @@ def _apply_client_commands(
             # one occurrence of a recurring item ([MS-ASCMD] 2.2.3.87.2). Record
             # it as a Deleted exception on the master; deleting/moving the item
             # here would destroy the whole series.
-            instance_id = _instance_id_of(cmd)
+            instance_id = occurrence_named(item, _instance_id_of(cmd))
             if instance_id and isinstance(data_class, CalendarClass):
                 data_class.delete_occurrence(
                     ctx.session,

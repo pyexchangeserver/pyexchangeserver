@@ -48,6 +48,7 @@ from ...content.recurrence import parse_instant
 from ...store import Item
 from ...store.search import SearchHit, gal_hits, search_items, text_matches
 from ..dataclasses import BodyPartPreference, BodyPreference, for_folder, is_served
+from ..dataclasses.calendar import SYNC_ONLY
 from ..dataclasses.datatypes import parse_int
 from ..dataclasses.email import (
     _conversation_id_value,
@@ -77,11 +78,12 @@ STATUS_END_OF_RANGE = "12"
 _AND_ONLY = frozenset(
     {"Class", "CollectionId", "FreeText", "ConversationId", "GreaterThan", "LessThan"}
 )
-#: Email serializer children that are not members of SearchResponse.xsd's SearchProperties
-#: choice, so a Search ``Properties`` leaves them out: the item-level ``email2:MeetingMessageType``
+#: Serializer children that are not members of SearchResponse.xsd's SearchProperties choice, so a
+#: Search ``Properties`` leaves them out: the item-level ``email2:MeetingMessageType``
 #: ([MS-ASEMAIL] 2.2.2.47) a meeting request carries when it is synced (S14 Search validates
-#: every Result against the schema, and a hit on a meeting request would otherwise break it).
-_NOT_SEARCHABLE = frozenset({("Email2", "MeetingMessageType")})
+#: every Result against the schema, and a hit on a meeting request would otherwise break it), and
+#: the day an orphan instance is (:data:`~..dataclasses.calendar.SYNC_ONLY`).
+_NOT_SEARCHABLE = frozenset({("Email2", "MeetingMessageType"), SYNC_ONLY})
 
 #: Elements a mailbox ``And`` may contain. Anything else is an invalid search
 #: parameter ([MS-ASCMD] R4329 -> Status 2; S14_TC11 smuggles in an email:To).

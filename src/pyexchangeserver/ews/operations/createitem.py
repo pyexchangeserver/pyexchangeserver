@@ -205,7 +205,15 @@ from ...content.mime import (
 )
 from ...content.reading import MessageReading
 from ...content.textconv import html_to_text
-from ...delivery import PreparedDelivery, prepare_delivery, store_delivery
+from ...delivery import (
+    CANCELLED_DAYS_KEY,
+    DayName,
+    PreparedDelivery,
+    meetings_by_uid,
+    prepare_delivery,
+    repeats,
+    store_delivery,
+)
 from ...eas.dataclasses.email import FLAG_KEY
 from ...meetinganswers import (
     RESPONSES,
@@ -219,6 +227,7 @@ from ...meetinganswers import (
     request_is_out_of_date,
 )
 from ...meetings import (
+    CANCELLED_BIT,
     LARGE_REPLY_FACTS,
     MEETING_CANCELLATION_CLASS,
     MEETING_REQUEST_CLASS,
@@ -230,6 +239,7 @@ from ...meetings import (
     existing_appointment,
     is_organizer_meeting,
     is_respondable,
+    meeting_status,
     occurrence_from_entry,
     occurrence_to_answer,
     own_addresses,
@@ -1269,11 +1279,24 @@ def _cancel_calendar_item(ctx: EwsContext, element: Element, disposition: str) -
     return response_message("CreateItem", "Success", "NoError", "<m:Items/>")
 
 
+def _cancelled_days(cancellation: Item) -> list[DayName]:
+    """The occurrences a cancellation message names; none for one of the whole meeting."""
+    first = DayName.of(cancellation)
+    if first is None:
+        return []
+    several = next(
+        (p.value_text for p in cancellation.properties if p.prop_key == CANCELLED_DAYS_KEY), None
+    )
+    return [replace(first, instance=named) for named in several.split(",")] if several else [first]
+
+
 def _remove_item(ctx: EwsContext, element: Element) -> str:
     """Apply one t:RemoveItem ([MS-OXWSMTGS] 2.2.4.26): the way a client clears a received meeting
     cancellation. The cancelled meeting leaves the calendar (moved to Deleted Items, so it stays
     recoverable) and the cancellation message leaves the Inbox the same way; a cancellation of one
-    occurrence only retires the message (the series stays, with the occurrence already gone).
+    occurrence only retires the message (the series stays, with the occurrence already gone) --
+    unless the owner was invited to that day alone, which is then the cancelled meeting. A meeting
+    that is no longer cancelled, because its owner was invited to it again, stays.
     Anything but a meeting cancellation is ErrorInvalidItemForOperationRemoveItem."""
     cancellation = item_for_item_id(ctx.session, ctx.mailbox, _reference_item_id(element))
     if cancellation is None:
@@ -1287,16 +1310,22 @@ def _remove_item(ctx: EwsContext, element: Element) -> str:
     deleted = folder_by_role(ctx.session, ctx.mailbox.id, SpecialFolder.DELETED)
     calendar = folder_by_role(ctx.session, ctx.mailbox.id, SpecialFolder.CALENDAR)
     uid = calendar_prop(cancellation, "UID")
-    if (
-        deleted is not None
-        and calendar is not None
-        and uid
-        and not calendar_prop(cancellation, "RecurrenceId")
-    ):
-        held = existing_appointment(ctx.session, calendar, uid)
-        # Never the organizer's own meeting: a cancellation that looped back is not theirs.
-        if held is not None and not is_organizer_meeting(held):
-            move_item(ctx.session, held, deleted)
+    if deleted is not None and calendar is not None and uid:
+        held = meetings_by_uid(ctx.session, calendar, uid)
+        # Never the organizer's own meeting (a cancellation that looped back is not theirs), nor
+        # one that is on again: only what is cancelled goes. A cancellation of one or a few days
+        # leaves the series; one of the series takes the days along that were held without it.
+        cancelled = [
+            copy
+            for copy in held
+            if not is_organizer_meeting(copy) and meeting_status(copy) & CANCELLED_BIT
+        ]
+        days = _cancelled_days(cancellation)
+        if days:
+            named = [existing_appointment(ctx.session, calendar, uid, day) for day in days]
+            cancelled = [copy for copy in cancelled if copy in named and not repeats(copy)]
+        for copy in cancelled:
+            move_item(ctx.session, copy, deleted)
     if not cancellation.is_read:
         update_item(ctx.session, cancellation, is_read=True)
     if deleted is not None:

@@ -14,10 +14,17 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Setting an end date on a repeating event in webmail or on the Mac no longer brings back days
   you deleted or undoes days you changed. Events on every second weekend stay on the same
   weekends. An event on the last day of the month now says so on the iPhone and in webmail.
+- An invitation that only says "every week", as Apple's calendars write it, now tells the iPhone
+  and the Mac which day it repeats on. Editing such an event on the iPhone no longer brings back
+  days you deleted. An event that is already on a device is corrected when it next changes.
 - An invitation to single days of someone's series now gives you an event for each day. A day
   the organizer moves is moved, and answering or cancelling one day leaves the others alone.
-  If you are invited to the whole series later, those days keep your answers. Accepting a day
-  you declined earlier puts it back on your calendar.
+  If you are invited to the whole series later, those days keep your answers, and files you
+  added to them move to the series. Forwarding one of these days from a phone no longer invites
+  people to the whole series.
+- Accepting a day you declined earlier puts it back on your calendar. If you accept a changed day
+  from Junk or a folder of your own, your calendar now shows its new time.
+- A message about one day of a series that arrives late no longer undoes a newer one.
 - An invitation dated at the very ends of the calendar no longer stops an iPhone or a Mac from
   syncing. If the server can't read an item for any other reason, it logs the error, leaves
   that item out and delivers the rest of the folder.

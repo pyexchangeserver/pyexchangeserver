@@ -31,6 +31,7 @@ from .calzone import (
 )
 from .headerguard import DEFAULT_POLICY, CalendarMessage, parse_bytes
 from .mime import fit_addresses, format_address, header_safe, part_text
+from .recurrence import parse_instant
 from .wintz import (
     YEARS_PROPERTY,
     TimeZoneRules,
@@ -319,6 +320,7 @@ def _vevent_lines(
     busy_status: int,
     method: str,
     dt_param: str,
+    zone_param: str,
     disallow_counter: bool,
     sequence: int,
     recurrence_id: str | None,
@@ -334,11 +336,15 @@ def _vevent_lines(
     The lines come back UNFOLDED; :func:`build_vcalendar` folds every line of the calendar (RFC
     5545 section 3.1) in one place, so no property can be left out of it.
     """
+    # (An all-day event may be one day of a series that is not all-day: it is still named by the
+    # hour of that series, in the zone of the series or in UTC.)
+    timed = "" if (recurrence_id or "").endswith("Z") else zone_param
+    name_param = timed if "T" in (recurrence_id or "") else dt_param
     lines = [
         "BEGIN:VEVENT",
         f"UID:{uid}",
         f"DTSTAMP:{dtstamp}",
-        *([f"RECURRENCE-ID{dt_param}:{recurrence_id}"] if recurrence_id else []),
+        *([f"RECURRENCE-ID{name_param}:{recurrence_id}"] if recurrence_id else []),
         f"DTSTART{dt_param}:{dtstart}",
         f"DTEND{dt_param}:{dtend}",
         f"SUMMARY:{_escape(summary)}",
@@ -455,7 +461,9 @@ def build_vcalendar(
 
     ``all_day`` makes every date-time ``VALUE=DATE`` (RFC 5545 §3.3.4): the caller passes
     ``YYYYMMDD`` for ``dtstart``/``dtend`` (DTEND is the day AFTER the last one, as the
-    protocol has it) and ``recurrence_id``/``exdates``/override times alike, and no ``tzid``.
+    protocol has it) and ``recurrence_id``/``exdates``/override times alike, and no ``tzid``. Only
+    the ``recurrence_id`` of an all-day event in a series that is not one is a time, in UTC or in
+    ``tzid``.
 
     ``disallow_counter`` emits ``X-MICROSOFT-DISALLOW-COUNTER:TRUE`` — the Outlook
     iCalendar property carrying the organizer's "attendees may not propose a new
@@ -504,7 +512,8 @@ def build_vcalendar(
     a REQUEST carries it as a ``VALARM`` in every VEVENT ([MS-OXCICAL] 2.1.3.1.1.20.62); a
     CANCEL / REPLY / COUNTER never does.
     """
-    dt_param = ";VALUE=DATE" if all_day else (f";TZID={_param(tzid)}" if tzid else "")
+    zone_param = f";TZID={_param(tzid)}" if tzid else ""
+    dt_param = ";VALUE=DATE" if all_day else zone_param
 
     def vevent(
         *,
@@ -533,6 +542,7 @@ def build_vcalendar(
             busy_status=busy_status,
             method=method,
             dt_param=dt_param,
+            zone_param=zone_param,
             disallow_counter=disallow_counter,
             sequence=sequence,
             recurrence_id=recurrence_id,
@@ -960,6 +970,30 @@ def _spelled_all_day(lines: list[tuple[str, dict[str, str], str]]) -> bool:
         and _FLOATING_MIDNIGHT.fullmatch(value.strip()) is not None
         for params, value in ends.values()
     )
+
+
+_COMPACT_UTC = re.compile(r"\d{8}T\d{6}Z")
+
+
+def _at_midnight(name: str, named: str, begins: str | None) -> bool:
+    """Whether the RECURRENCE-ID ``name`` of an all-day event is that of a day in a series of
+    all-day events. ``named`` is the instant it stands for, ``begins`` that of the event's DTSTART,
+    None for one that is a date.
+
+    The all-day flag is the event's, the name is the series': when one day of a 9 o'clock series is
+    made an all-day event it is still named "9 o'clock" ([MS-OXCICAL] 2.1.3.1.1.20.20: the
+    RECURRENCE-ID is a date when "the recurring parent is all-day"). In a series of all-day events
+    spelled in date-times it says midnight, or in UTC the hour the DTSTART says, which is another
+    by one where the clocks have changed between the two.
+    """
+    if _COMPACT_UTC.fullmatch(named) is None:
+        return False
+    if not name.strip().upper().endswith("Z"):  # (by the clock of its own zone)
+        return name.strip()[9:] == "000000"
+    if begins is None or _COMPACT_UTC.fullmatch(begins) is None:
+        return False
+    named_at, begins_at = (int(at[9:11]) * 60 + int(at[11:13]) for at in (named, begins))
+    return (named_at - begins_at) % 1440 in (0, 60, 1380)
 
 
 def _day_of(raw: str, params: dict[str, str]) -> str | None:
@@ -1779,7 +1813,8 @@ def _project_vevent(
     importance_raw: dict[str, str] = {}
     event_zone: CalendarZone | None = None
     # The local date of DTSTART picks the era of a multi-era VTIMEZONE for every value below.
-    era = next((_local_datetime(v) for n, _p, v in lines if n == "DTSTART"), None)
+    begins, its_params = next(((v, p) for n, p, v in lines if n == "DTSTART"), ("", {}))
+    era = _local_datetime(begins)
     spelled = _spelled_all_day(lines)
     for name, params, value in lines:
         if name not in _WANTED:
@@ -1805,8 +1840,16 @@ def _project_vevent(
                 # RANGE=THISANDFUTURE splits the series at this occurrence; with no
                 # occurrence-expansion engine (B5) we record only the single override.
                 logger.warning("RECURRENCE-ID RANGE=THISANDFUTURE treated as single override")
-            compact, _is_date = _normalize_dt(value, params, zones, era, as_date=spelled)
+            compact, named_by_date = _normalize_dt(value, params, zones, era)
+            starts, is_date = _normalize_dt(begins, its_params, zones, era)
+            if spelled and _at_midnight(value, compact, None if is_date else starts):
+                compact, named_by_date = _normalize_dt(value, params, zones, era, as_date=True)
             result["recurrenceid"] = compact
+            if (spelled or is_date) and not named_by_date and with_zone:
+                # An all-day event that is named by an hour: DTSTART says nothing of the zone.
+                zone = _event_zone(value, params, zones, era)
+                if zone is not None:
+                    result["namezone"], result["tzid"] = zone.blob, params["TZID"]
         elif name == "EXDATE":
             for part in value.split(","):
                 if part.strip():
@@ -1941,6 +1984,16 @@ def _exception_entry(projection: dict[str, str]) -> dict[str, str]:
     return entry
 
 
+def _version_of(projection: dict[str, str]) -> list[object]:
+    return [sequence_of(projection), dtstamp_of(projection)]
+
+
+def _names_an_instant(override: dict[str, str]) -> bool:
+    """Whether the RECURRENCE-ID of an override is one: text that is no time names no occurrence,
+    and would be handed on to the devices as the name of one."""
+    return parse_instant(override.get("recurrenceid")) is not None
+
+
 def _select_result(projections: list[dict[str, str]]) -> dict[str, str]:
     """Pick the master VEVENT and fold its UID-scoped overrides into ``exceptions``.
 
@@ -1951,8 +2004,13 @@ def _select_result(projections: list[dict[str, str]]) -> dict[str, str]:
     exception entry keyed by its canonical compact-UTC InstanceId; each master EXDATE
     value becomes ``{"Deleted": true}``. With NO master (an override-only REQUEST) the
     first override projects as the flat result — keeping its ``recurrenceid`` as the
-    override-only signal for delivery — and still supplies its own exception entry, so
-    the B3.4 merge is never a silent no-op. ``exceptions`` is omitted when empty; the
+    override-only signal for delivery — and every override of its UID supplies its exception
+    entry, so the B3.4 merge is never a silent no-op: one message may carry several days of a series
+    (RFC 5546 §3.2.2; sabre/dav servers such as Nextcloud write all the days somebody is invited
+    to into one). One that is an all-day event beside days that are not, or the other way round,
+    says so in its entry. ``versions`` beside them is each override's own SEQUENCE and DTSTAMP
+    (``{InstanceId: [n or null, stamp]}``), which are not the series'. ``exceptions`` is omitted
+    when empty; the
     stored JSON matches the B3.0 shape (``eas.dataclasses.calendar.EXCEPTIONS_KEY``).
     """
     if not projections:
@@ -1961,20 +2019,25 @@ def _select_result(projections: list[dict[str, str]]) -> dict[str, str]:
     overrides = [p for p in projections if "recurrenceid" in p]
     if master is None:
         result = overrides[0]
-        instance_id = result.get("recurrenceid")
-        if instance_id:
-            result["exceptions"] = json.dumps({instance_id: _exception_entry(result)})
-            # A CANCEL naming several occurrences of one series carries one VEVENT each; the
-            # flat result is the first, so list every occurrence it names (same UID) here.
-            named = [
-                o["recurrenceid"]
-                for o in overrides
-                if o.get("uid") == result.get("uid") and o.get("recurrenceid")
-            ]
-            if len(named) > 1:
-                result["recurrenceids"] = ",".join(dict.fromkeys(named))
+        days: dict[str, dict[str, str]] = {}
+        versions: dict[str, list[object]] = {}
+        for override in overrides:
+            if override.get("uid") == result.get("uid") and _names_an_instant(override):
+                entry = _exception_entry(override)
+                if override.get("allday") != result.get("allday"):  # (the flat result's is said)
+                    entry["AllDayEvent"] = override.get("allday", "0")
+                days.setdefault(override["recurrenceid"], entry)
+                versions.setdefault(override["recurrenceid"], _version_of(override))
+        if days:
+            result["exceptions"] = json.dumps(days)
+        # A CANCEL naming several occurrences of one series carries one VEVENT each; the
+        # flat result is the first, so list every occurrence it names (same UID) here.
+        if len(days) > 1:
+            result["recurrenceids"] = ",".join(days)
+            result["versions"] = json.dumps(versions)
         return result
     exceptions: dict[str, object] = {}
+    versions = {}
     for override in overrides:
         if override.get("uid") != master.get("uid"):
             logger.warning(
@@ -1983,14 +2046,16 @@ def _select_result(projections: list[dict[str, str]]) -> dict[str, str]:
                 master.get("uid"),
             )
             continue
-        instance_id = override.get("recurrenceid")
-        if instance_id:
-            exceptions[instance_id] = _exception_entry(override)
+        if _names_an_instant(override):
+            exceptions[override["recurrenceid"]] = _exception_entry(override)
+            versions[override["recurrenceid"]] = _version_of(override)
     for value in master.get("exdate", "").split(","):
-        if value:
+        if parse_instant(value) is not None:
             exceptions[value] = {"Deleted": True}
+            versions.pop(value, None)
     if exceptions:
         master["exceptions"] = json.dumps(exceptions)
+        master["versions"] = json.dumps(versions)
     return master
 
 

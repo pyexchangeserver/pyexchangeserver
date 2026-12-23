@@ -1191,6 +1191,7 @@ class World:
         method: str = "REQUEST",
         to: str | None = None,
         to_name: str = "",
+        folder: SpecialFolder = SpecialFolder.INBOX,
     ) -> None:
         """Any iMIP message from the outside world, into ``to`` (default: the world's mailbox)."""
         recipient = to or self.address
@@ -1206,7 +1207,7 @@ class World:
             assert user is not None
             mailbox = session.scalar(select(Mailbox).where(Mailbox.owner_user_id == user.id))
             assert mailbox is not None
-            deliver(session, mailbox, raw)
+            deliver(session, mailbox, raw, folder_role=folder)
 
     def deliver_request(
         self,
@@ -1224,15 +1225,17 @@ class World:
         to: str | None = None,
         to_name: str = "",
         recurrence_id: str | None = None,
+        dtstamp: str = "20260801T080000Z",
     ) -> None:
         """An organizer in the outside world sends (or re-sends, or updates) an invitation.
 
         The same ``uid`` with a higher ``sequence`` is an update; the same ``sequence`` again is a
-        re-send. ``recurrence_id`` makes it the REQUEST for ONE occurrence of a series."""
+        re-send. ``recurrence_id`` makes it the REQUEST for ONE occurrence of a series.
+        ``dtstamp`` is when it was sent."""
         recipient = to or self.address
         vcalendar = build_vcalendar(
             uid=uid,
-            dtstamp="20260801T080000Z",
+            dtstamp=dtstamp,
             dtstart=start,
             dtend=end,
             summary=summary,
@@ -1260,6 +1263,7 @@ class World:
         rrule: str | None = None,
         to: str | None = None,
         mail_subject: str | None = None,
+        dtstamp: str = "20260801T080000Z",
     ) -> None:
         """The organizer cancels the meeting -- or, with ``recurrence_id``, ONE occurrence of it.
 
@@ -1268,7 +1272,7 @@ class World:
         recipient = to or self.address
         vcalendar = build_vcalendar(
             uid=uid,
-            dtstamp="20260801T080000Z",
+            dtstamp=dtstamp,
             dtstart=start,
             dtend=end,
             summary=summary,

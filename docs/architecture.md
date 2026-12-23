@@ -130,6 +130,11 @@ iCalendar mail format (iMIP). `meetings.py` handles invitations, updates, cancel
 `meetinganswers.py` handles Accept, Maybe and Decline for a series or a single occurrence. Rooms can
 automatically respond to invitations from within the organisation.
 
+A guest invited to one day of someone else's series has a calendar item for that day alone. Items for several
+such days share the series' UID, so a message about one of them is matched by its UID and its day
+(`meeting_by_uid` in `delivery.py`). If the invitation to the whole series arrives later, the days become
+exceptions of it.
+
 For a date that appears wrong on one device, check how `content/recurrence.py` and `occurrences.py` expand
 the series and exceptions. `content/calzone.py`, `content/wintz.py`, `content/tzblob.py` and
 `content/windows_zones.py` handle the time zone, Windows identifiers and binary data clients exchange.

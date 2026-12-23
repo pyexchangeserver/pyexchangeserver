@@ -204,6 +204,39 @@ async def test_the_invitation_can_be_declined_on_the_iphone(world: World, odd: l
     assert {entry.subject for entry in world.iphone.view("Calendar")} == {"Dentist"}
 
 
+#: The Monday club's neighbour: every day from 23:30 for an hour, "for ever". It has no last end.
+FOR_EVER = _invitation(
+    "DTSTART:20260727T233000Z", "DTEND:20260728T003000Z", "RRULE:FREQ=DAILY;UNTIL=99991231T235959Z"
+)
+LAST_DAY = "99991231T233000Z"
+
+
+async def test_the_series_after_an_invitation_to_its_last_day(world: World) -> None:
+    world.deliver_ical(
+        _moved_day(LAST_DAY, LAST_DAY, "99991231T235900Z"), subject="Club", sender=CAROL
+    )
+    world.deliver_ical(FOR_EVER, subject="Club", sender=CAROL)
+    (event,) = (await world.iphone.sync("Calendar")).added
+    assert event.get("StartTime") == "20260727T233000Z"
+
+
+@pytest.mark.parametrize("last", ["UNTIL=99991231T235959Z", "COUNT=5"])
+async def test_an_update_of_a_day_that_has_no_end(world: World, last: str) -> None:
+    """...of the series, or beyond it, once the guest has answered; and the answer on the Mac."""
+    series = FOR_EVER.replace("UNTIL=99991231T235959Z", last)
+    world.deliver_ical(series, subject="Club", sender=CAROL)
+    (request,) = (await world.iphone.sync("Inbox")).added
+    assert (await world.iphone.respond(request.server_id, 1))["Status"] == "1"
+    day = _moved_day(LAST_DAY, "99991231T200000Z", "99991231T210000Z")
+    world.deliver_ical(day, subject="Club, the last day", sender=CAROL)
+    update = await world.mac_2013.item("inbox", "Club, the last day")
+    answer = await world.mac_2013.ews.call(
+        '<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:AcceptItem>'
+        f'<t:ReferenceItemId Id="{update.item_id}"/></t:AcceptItem></m:Items></m:CreateItem>'
+    )
+    assert answer.findtext(f".//{{{NS_M}}}ResponseCode") == "NoError"
+
+
 def _calendar_rows(world: World) -> list[tuple[int, str | None]]:
     """``(ServerId, title)`` of everything on the calendar, the unreadable included."""
     with session_scope(world.server.factory) as session:

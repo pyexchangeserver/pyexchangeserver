@@ -130,6 +130,7 @@ from ...store import (
     User,
     user_by_address,
 )
+from ..dataclasses.calendar import occurrence_named
 from ..dataclasses.datatypes import parse_int
 from ..wbxml import Element
 from .base import (
@@ -213,8 +214,11 @@ def _instance_status(item: Item, instance_text: str, command_tag: str) -> str | 
     table: "tried to forward an occurrence of a meeting that has no recurrence"); an InstanceId
     that names no occurrence of a recurring item -- or one that was deleted -- is 150 ("the
     InstanceId ... could not be found in the mailbox"). SmartReply is spec'd only for the second:
-    an InstanceId on a reply to a non-recurring item is left alone, as it always was.
+    an InstanceId on a reply to a non-recurring item is left alone, as it always was. A single day
+    of somebody's series is served with the InstanceId that is its own: that names the item.
     """
+    if occurrence_named(item, instance_text) is None:
+        return None
     if not _recurs(item):
         return "146" if command_tag == "SmartForward" else None
     from ...occurrences import series_of  # lazy: occurrences imports meetings

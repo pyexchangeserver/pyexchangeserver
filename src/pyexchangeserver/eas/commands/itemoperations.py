@@ -36,6 +36,7 @@ from sqlalchemy import select
 from ... import itemactions
 from ...store import Attachment, Folder, Item
 from ..dataclasses import for_folder, is_served
+from ..dataclasses.calendar import SYNC_ONLY
 from ..dataclasses.datatypes import parse_int
 from ..dataclasses.email import (
     parse_body_part_preferences,
@@ -103,7 +104,8 @@ def _item_properties(item: Item, folder: Folder, fetch: Element) -> Element:
         properties = serialize_email_properties(item, prefs, body_parts=parts)
     else:
         properties = Element(IO, "Properties")
-        properties.children = list(serialize_for_request(data_class, item, prefs, parts).children)
+        served = serialize_for_request(data_class, item, prefs, parts).children
+        properties.children = [child for child in served if (child.ns, child.tag) != SYNC_ONLY]
     schema = _schema_tags(options)
     if schema is not None:
         properties.children = [child for child in properties.children if child.tag in schema]

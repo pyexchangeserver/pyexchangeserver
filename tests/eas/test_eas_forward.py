@@ -23,6 +23,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from pyexchangeserver.content.imip import Party, build_meeting_email, build_vcalendar
 from pyexchangeserver.delivery import deliver
 from pyexchangeserver.eas.client import EasClient
 from pyexchangeserver.eas.transport import build_eas_app
@@ -312,6 +313,52 @@ async def test_forwardees_form_forwards_the_whole_series_without_an_instance(eas
     method, event = _ics_of(_sent_to(factory, CAROL))
     assert "FREQ=WEEKLY" in event["RRULE"]
     assert "RECURRENCE-ID" not in event
+
+
+@pytest.mark.parametrize("instance_id", [SECOND_MONDAY, None], ids=["by its day", "as an item"])
+async def test_forwarding_a_single_day_of_a_series_says_which_day_it_is(
+    eas: Fixture, instance_id: str | None
+) -> None:
+    """Alice is invited to one Monday of Bob's series. Without the day's name, Carol would be
+    invited to, and would answer for, all of it."""
+    factory, client = eas
+    day, bob = "20260720T090000Z", Party(email=BOB, name="Bob")
+    vcalendar = build_vcalendar(
+        uid="weekly@remote.example",
+        dtstamp="20260701T090000Z",
+        dtstart="20260720T140000Z",
+        dtend="20260720T150000Z",
+        summary="Weekly sync",
+        organizer=bob,
+        attendees=[Party(email="alice@example.com", name="Alice")],
+        recurrence_id=day,
+    )
+    invitation = build_meeting_email(
+        organizer=bob,
+        attendees=[Party(email="alice@example.com", name="Alice")],
+        subject="Weekly sync",
+        vcalendar=vcalendar,
+        method="REQUEST",
+    )
+    with session_scope(factory) as session:
+        mailbox = session.scalar(select(Mailbox))
+        assert mailbox is not None
+        deliver(session, mailbox, invitation)
+        held = session.scalar(select(Item).where(Item.message_class == "IPM.Appointment"))
+        assert held is not None
+        fid, mid = str(held.folder.fid), str(held.mid)
+    request = _smart_forward(
+        folder_id=fid,
+        item_id=mid,
+        client_id="fw-6",
+        instance_id=instance_id,
+        forwardees=[("", CAROL)],
+    )
+    assert await _phone(client).send("SmartForward", request) is None
+    method, event = _ics_of(_sent_to(factory, CAROL))
+    assert (method, event["UID"]) == ("REQUEST", "weekly@remote.example")
+    assert event["RECURRENCE-ID"] == day
+    assert event["DTSTART"] == "20260720T140000Z"
 
 
 async def test_forwardees_form_forwards_an_all_day_event_as_dates(eas: Fixture) -> None:

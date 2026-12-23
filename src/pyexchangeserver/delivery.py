@@ -28,10 +28,11 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
@@ -62,6 +63,7 @@ from .content.imip import (
 from .content.mime import ParsedAttachment, ParsedMessage
 from .content.reading import MessageReading, read_for
 from .content.recurrence import (
+    canonical_instance_id,
     from_rrule,
     parse_instant,
     recurrences_equal,
@@ -88,6 +90,7 @@ from .store import (
 )
 from .store.accessor import holding
 from .store.blobstore import Blob, Mime, as_stored
+from .store.constants import CATEGORIES_KEY
 from .store.service import folder_by_role
 
 if TYPE_CHECKING:
@@ -162,6 +165,9 @@ _REQUEST_TO_CALENDAR = {
     # The TZID text DTSTART carried, verbatim (content.imip._project_vevent): an answer to ONE
     # occurrence spells its RECURRENCE-ID in the organizer's own TZID (meetings.enqueue_reply).
     "tzid": "_tzid",
+    # The zone (an EAS TimeZone blob) the RECURRENCE-ID of an all-day event was written in, when
+    # that is a time and not a date: one day of a series that is not all-day. Bag-only.
+    "namezone": "_name_zone",
     # The ATTENDEE addresses the organizer invited (JSON list), so a response is sent FROM the
     # address the invitation named when it is one of the mailbox's own (an alias) -- see
     # meetings.reply_address. Server-internal (underscore), like the recurrence/exceptions JSON.
@@ -207,6 +213,7 @@ _APPOINTMENT_CARRY = (
     "Sequence",
     "_invited",
     "_tzid",
+    "_name_zone",
     "RecurrenceId",
     "Reminder",
     "Sensitivity",
@@ -327,7 +334,13 @@ def _meeting_request_properties(
                 value_text=request["exceptions"],
             )
         )
+        if request.get("versions"):
+            props.extend(_versions_said(request).rows())
     return props
+
+
+#: The occurrences a stored CANCEL of several names, comma-separated. Bag-only.
+CANCELLED_DAYS_KEY = "eas:Calendar:_cancelled_days"
 
 
 def _meeting_cancel_properties(cancel: dict[str, str]) -> list[ItemProperty]:
@@ -356,6 +369,8 @@ def _meeting_cancel_properties(cancel: dict[str, str]) -> list[ItemProperty]:
     # the EAS RecurrenceId / Recurrences of the cancellation message serve.
     if cancel.get("recurrenceid"):
         props.append(_uni("eas:Calendar:RecurrenceId", cancel["recurrenceid"]))
+        if cancel.get("recurrenceids"):  # (all of them, for whoever clears the message away)
+            props.append(_uni(CANCELLED_DAYS_KEY, cancel["recurrenceids"]))
     elif cancel.get("rrule") and (recurrence := from_rrule(cancel["rrule"])) is not None:
         props.append(_uni(RECURRENCE_KEY, recurrence.to_json()))
     # The cancellation message's own importance ([MS-OXCICAL] 2.1.3.1.1.20.17: PidTagImportance
@@ -769,6 +784,7 @@ def _tentative_appointment_properties(request_item: Item) -> list[ItemProperty]:
     exceptions = _prop_value(request_item, EXCEPTIONS_KEY)
     if exceptions is not None:
         props.append(_uni(EXCEPTIONS_KEY, exceptions))
+    props.extend(spoken_of(request_item))
     props.extend(_copied_importance(request_item))
     props.append(_uni("eas:Calendar:MeetingStatus", "3"))
     intended_free = (_cal_prop(request_item, "IntendedBusyStatus") or "").strip() == "0"
@@ -789,8 +805,122 @@ def _tentative_appointment_properties(request_item: Item) -> list[ItemProperty]:
     return props
 
 
+def repeats(item: Item) -> bool:
+    """Whether a calendar copy is a series."""
+    return bool(_prop_value(item, RECURRENCE_KEY))
+
+
+def _is_cancelled(item: Item) -> bool:
+    return bool(_meeting_status(item) & _CANCELLED_BIT)
+
+
+def orphan_instance(item: Item) -> str | None:
+    """The day a calendar copy stands for when it is ONE day of somebody's series and the calendar
+    does not hold the series: its canonical InstanceId. None for every other item.
+
+    An "orphan instance" ([MS-OXOCAL] 1.1). Somebody invited to single days of a series ("this
+    event only") has an item for each, all with the UID of the series ([MS-ASEMAIL] 3.1.4.7: "in the
+    case that a user has been invited to multiple orphan instances, multiple calendar items will
+    exist with the same unique identifier"), and the day is what tells them apart.
+    """
+    named = _cal_prop(item, "RecurrenceId")
+    if not named or repeats(item) or parse_instant(named) is None:
+        return None  # (a name that is no instant says nothing of a day)
+    return canonical_instance_id(named)
+
+
+def meetings_by_uid(session: Session, calendar: Folder, uid: str) -> list[Item]:
+    """Every MEETING item of the calendar with this iMIP UID, oldest first: usually one, several
+    where the owner was invited to single days of a series (:func:`orphan_instance`)."""
+    rows = session.scalars(
+        select(Item)
+        .join(ItemProperty, ItemProperty.item_id == Item.id)
+        .where(
+            Item.folder_id == calendar.id,
+            Item.message_class.like("IPM.Appointment%"),
+            ItemProperty.prop_key == "eas:Calendar:UID",
+            ItemProperty.value_text == uid,
+        )
+        .order_by(Item.id)
+    ).all()
+    return [row for row in rows if _meeting_status(row) & _MEETING_BIT]
+
+
+@dataclass(frozen=True, slots=True)
+class DayName:
+    """How a message names the day of a series it is about, and what it says to read the name by."""
+
+    #: Its original start (canonical InstanceId): in a series of all-day events a date.
+    instance: str
+    #: The EAS TimeZone blob the message carries (of an all-day event: that its name is written
+    #: in); None, or UTC: it does not say.
+    zone: str | None = None
+    #: Whether the message is about an all-day event.
+    all_day: bool = False
+
+    @classmethod
+    def of(cls, item: Item) -> DayName | None:
+        """The day a stored message, or a calendar copy, is about; None for one that names none,
+        or names it by what is no time."""
+        zone = _cal_prop(item, "_name_zone") or _cal_prop(item, "Timezone")
+        return cls._read(
+            _cal_prop(item, "RecurrenceId"), zone, _cal_prop(item, "AllDayEvent") == "1"
+        )
+
+    @classmethod
+    def in_event(cls, event: Mapping[str, str]) -> DayName | None:
+        """The day a parsed VEVENT is about (:meth:`of`)."""
+        zone = event.get("namezone") or event.get("timezone")
+        return cls._read(event.get("recurrenceid"), zone, event.get("allday") == "1")
+
+    @classmethod
+    def _read(cls, named: str | None, zone: str | None, all_day: bool) -> DayName | None:
+        if not named or parse_instant(named) is None:
+            return None
+        return cls(canonical_instance_id(named), zone, all_day)
+
+    def is_of_the_day_of(self, copy: Item) -> bool:
+        """Whether this names the day that ``copy``, a single day held by itself, is, by another
+        hour: the date is the same.
+
+        The date is all Exchange knows such a day by ([MS-OXOCAL] 2.2.1.27, [MS-OXCICAL]
+        2.1.3.1.1.20.26: that of the RECURRENCE-ID "in its local time zone"), and it has to be known
+        by that when the organizer moves the whole series to another hour, or makes it one of
+        all-day events: every day is then named anew.
+
+        An organizer who writes in UTC does not say by which clock the dates are: 00:30 and 23:30 of
+        one date are two evenings in America. Then the two are of one day when less than half a day
+        apart.
+        """
+        held = DayName.of(copy)
+        if held is None:
+            return False
+        first, second = held._date(self.zone), self._date(held.zone)
+        if first is not None and second is not None:
+            return first == second
+        at, named = parse_instant(held.instance), parse_instant(self.instance)
+        if at is None or named is None:  # pragma: no cover - neither is a name then
+            return False
+        if first is not None or second is not None:  # a date, and an hour of who knows where
+            return at.date() == named.date()
+        return abs(at - named) < timedelta(hours=12)
+
+    def _date(self, other_zone: str | None) -> date | None:
+        """The date this names, by its own clock or else by that of ``other_zone``; None when
+        neither is known."""
+        if self.all_day and self.instance.endswith("T000000Z"):
+            return starting_date(self.instance, None, all_day=True)
+        zone = next((z for z in (self.zone, other_zone) if z and z != _utc_blob()), None)
+        return starting_date(self.instance, zone, all_day=False) if zone else None
+
+
 def meeting_by_uid(
-    session: Session, calendar: Folder, uid: str | None, *, organized: bool = False
+    session: Session,
+    calendar: Folder,
+    uid: str | None,
+    *,
+    day: DayName | None = None,
+    organized: bool = False,
 ) -> Item | None:
     """The calendar's copy of the MEETING with this iMIP UID, or None.
 
@@ -803,35 +933,78 @@ def meeting_by_uid(
     attendee's copy is the one a message from the organizer is about; ``organized=True`` asks for
     the mailbox's own meeting alone, which is what an attendee's REPLY is about.
 
+    ``day`` is the day of a series a message names, None for one about the meeting as a whole,
+    which has no copy where only single days are held (:func:`_received_copy` says which copy a day
+    has).
+
     Shared by the tentative-placement idempotency check, the inbound-CANCEL mark and every
     answer. Lives here, below :mod:`.meetings` (which re-exports it as ``existing_appointment``),
     because that module imports this one.
     """
     if not uid:
         return None
-    rows = session.scalars(
-        select(Item)
-        .join(ItemProperty, ItemProperty.item_id == Item.id)
-        .where(
-            Item.folder_id == calendar.id,
-            Item.message_class.like("IPM.Appointment%"),
-            ItemProperty.prop_key == "eas:Calendar:UID",
-            ItemProperty.value_text == uid,
-        )
-        .order_by(Item.id)
-    ).all()
-    meetings = [row for row in rows if _meeting_status(row) & _MEETING_BIT]
+    meetings = meetings_by_uid(session, calendar, uid)
     own = next((row for row in meetings if not _meeting_status(row) & _RECEIVED_BIT), None)
     if organized:
         return own
-    received = next((row for row in meetings if _meeting_status(row) & _RECEIVED_BIT), None)
-    return received if received is not None else own
+    about = _received_copy(meetings, day)
+    return about if about is not None else own
 
 
-def _appointment_by_uid(session: Session, calendar: Folder, uid: str) -> Item | None:
-    """:func:`meeting_by_uid` for the delivery layer's own callers: the tentative-placement
-    idempotency check and the inbound-CANCEL mark."""
-    return meeting_by_uid(session, calendar, uid)
+def _received_copy(meetings: Sequence[Item], day: DayName | None) -> Item | None:
+    """The copy, among the ``meetings`` of one UID, that a message from the organizer about ``day``
+    is about (None: about the meeting as a whole).
+
+    The series is the copy of a message about one of its days, an exception of it. Where the
+    calendar holds no series, the item of that very day is (:func:`orphan_instance`): what is said
+    of 10 August is not about 3 August because both are days of one series ([MS-ASEMAIL] 3.1.4.7;
+    [MS-OXOCAL] 4.2.2.7: the series is searched for first, then the orphan instance). The day may
+    have another name by now (:meth:`DayName.is_of_the_day_of`).
+
+    A cancelled series is still on the calendar until its owner removes it. A day held beside it
+    was invited to since, and comes first. A meeting that does not repeat is the copy of a message
+    about a day only when it takes place at that very time.
+    """
+    received = [row for row in meetings if _meeting_status(row) & _RECEIVED_BIT]
+    whole = [row for row in received if orphan_instance(row) is None]
+    if day is None:
+        return whole[0] if whole else None
+    series = next((row for row in whole if repeats(row)), None)
+    if series is not None and not _is_cancelled(series):
+        return series
+    single = [row for row in received if orphan_instance(row) is not None]
+    for row in single:
+        if orphan_instance(row) == day.instance:
+            return row
+    renamed = [row for row in single if day.is_of_the_day_of(row)]
+    if len(renamed) == 1:
+        return renamed[0]
+    if series is not None:
+        return series
+    return next((row for row in whole if _cal_prop(row, "StartTime") == day.instance), None)
+
+
+def copy_about(session: Session, calendar: Folder, message: Item) -> Item | None:
+    """The calendar's copy of the meeting ``message`` is about, by its UID and the day it names
+    (:func:`meeting_by_uid`), None for one it does not hold.
+
+    An answer may be given on an event of the calendar itself, which is then the copy, whatever
+    else has its UID. And a series that was cancelled for its guest is no copy of an invitation to
+    one of its days that was sent afterwards: they need not come every week, but on that day.
+    """
+    if message.folder_id == calendar.id and message.message_class.startswith("IPM.Appointment"):
+        return message
+    uid, day = _cal_prop(message, "UID"), DayName.of(message)
+    held = meeting_by_uid(session, calendar, uid, day=day)
+    return None if held is not None and _anew_since(message, held) else held
+
+
+def _anew_since(message: Item, held: Item) -> bool:
+    """Whether ``message`` is about one day of the series ``held`` and was sent after somebody else
+    cancelled that series for its owner, or along with it (see :func:`copy_about`)."""
+    if DayName.of(message) is None or not repeats(held) or not _is_cancelled(held):
+        return False
+    return bool(_meeting_status(held) & _RECEIVED_BIT) and not _said_later(held, message)
 
 
 def _derive_meeting_message_type(
@@ -860,7 +1033,7 @@ def _derive_meeting_message_type(
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
     if calendar is None:  # pragma: no cover - default folders always exist
         return "1"
-    existing = _appointment_by_uid(session, calendar, uid)
+    existing = meeting_by_uid(session, calendar, uid, day=DayName.in_event(request))
     if existing is None:
         return "1"
     return "2" if _update_needs_an_answer(existing, request) else "3"
@@ -950,20 +1123,17 @@ def _retitle_cancelled(
 def _mark_appointment_cancelled(
     session: Session, mailbox: Mailbox, cancel_item: Item, summary: str = ""
 ) -> None:
-    """Mark the mailbox's calendar appointment cancelled for an inbound CANCEL.
+    """Mark the mailbox's calendar copy of the meeting cancelled for an inbound CANCEL of the whole
+    of it: the series or the one meeting, and every single day of it the owner was invited to
+    (:func:`orphan_instance`), which go with the series they are days of.
 
-    UID-locates the appointment and sets ``MeetingStatus |= 4`` (attendee copy
-    3 → 7) and the cancelled title ("Canceled: X", :func:`_retitle_cancelled`; ``summary`` is the
-    CANCEL's SUMMARY) so the change syncs — but ONLY when the appointment is an attendee/room
-    copy (the received bit is set). An inbound CANCEL must never touch a meeting
-    this mailbox ORGANIZES (status 1/5): a self-addressed, bounce-embedded, or
+    ONLY attendee/room copies (the received bit is set). An inbound CANCEL must never touch a
+    meeting this mailbox ORGANIZES (status 1/5): a self-addressed, bounce-embedded, or
     spoofed CANCEL matching an organizer meeting would otherwise silently kill a
     live meeting with no fan-out. The room case is covered by the same received-bit
     check (a booked room copy is MeetingStatus 3); marking cancelled frees the slot
-    (``meetings._room_has_conflict`` skips the cancelled bit). Mark, never delete —
-    real Exchange leaves the cancelled meeting for the user's own removal. A missing
-    UID or no matching appointment is a no-op (the email is still filed). A repeated CANCEL
-    that changes nothing (status, SEQUENCE and title already hold) writes nothing.
+    (``meetings._room_has_conflict`` skips the cancelled bit). A missing UID or no matching
+    appointment is a no-op (the email is still filed).
     """
     uid = _cal_prop(cancel_item, "UID")
     if not uid:
@@ -971,15 +1141,59 @@ def _mark_appointment_cancelled(
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
     if calendar is None:  # pragma: no cover - default folders always exist
         return
-    existing = _appointment_by_uid(session, calendar, uid)
-    if existing is None:
-        return
+    for held in meetings_by_uid(session, calendar, uid):
+        if not _meeting_status(held) & _RECEIVED_BIT:
+            continue  # organizer's own meeting -- never cancel it from an inbound message
+        with_its_series = orphan_instance(held) is not None
+        _cancel_copy(session, held, cancel_item, summary, with_its_series=with_its_series)
+
+
+def _said_later(message: Item, other: Item) -> bool:
+    """Whether the organizer sent ``message`` after what ``other`` stands at, where one of the two
+    is about a series and the other about a single day of it.
+
+    By their DTSTAMPs: the two may be counted apart (the SEQUENCE belongs to one calendar component,
+    RFC 5546 section 2.1.4), so that a day which was changed more often than its series says
+    nothing against a later cancellation of them all. By the SEQUENCE where a stamp is missing or
+    both are of one second.
+    """
+    stamp, held_stamp = _stamp_of(message), _stamp_of(other)
+    if stamp and held_stamp and stamp != held_stamp:
+        return stamp > held_stamp
+    return _sequence_of(message) > _sequence_of(other)
+
+
+def _cancel_copy(
+    session: Session,
+    existing: Item,
+    cancel_item: Item,
+    summary: str,
+    *,
+    with_its_series: bool = False,
+) -> bool:
+    """Mark one attendee copy cancelled; whether that changed it.
+
+    ``MeetingStatus |= 4`` (attendee copy 3 -> 7) and the cancelled title ("Canceled: X",
+    :func:`_retitle_cancelled`; ``summary`` is the CANCEL's SUMMARY), so the change syncs. Mark,
+    never delete -- real Exchange leaves the cancelled meeting for the user's own removal. A
+    repeated CANCEL that changes nothing (status, SEQUENCE and title already hold) writes nothing,
+    and nor does one that is older than the copy.
+
+    ``with_its_series``: the copy is a single day and the CANCEL is of the series. The day keeps
+    its own SEQUENCE, by which the organizer goes on counting its versions, and takes the time the
+    CANCEL was sent (:func:`_said_later`).
+    """
     status = _meeting_status(existing)
-    if not status & _RECEIVED_BIT:
-        return  # organizer's own meeting — never cancel it from an inbound message
     held_sequence, held_stamp = _sequence_of(existing), _stamp_of(existing)
     sequence, stamp = _sequence_of(cancel_item), _stamp_of(cancel_item)
-    if _is_outdated(sequence, stamp, held_sequence, held_stamp):
+    if with_its_series:
+        outdated = _said_later(existing, cancel_item)
+        stands_at = held_sequence, max(held_stamp, stamp)
+    else:
+        outdated = _is_outdated(sequence, stamp, held_sequence, held_stamp)
+        merged = _merged_stamp(held_sequence, held_stamp, sequence, stamp)
+        stands_at = max(held_sequence, sequence), merged
+    if outdated:
         # A cancellation of an older version than the copy holds ([MS-OXOCAL] 3.1.4.9.2.1: the
         # Meeting object is not updated; RFC 5546 section 2.1.4): the mail is filed, the copy stays.
         logger.info(
@@ -987,25 +1201,45 @@ def _mark_appointment_cancelled(
             sequence,
             held_sequence,
         )
-        return
+        return False
     changed = _retitle_cancelled(
         existing, cancel_item, summary, already_cancelled=bool(status & _CANCELLED_BIT)
     )
-    # The copy now stands at the cancellation's SEQUENCE, so a REQUEST that crossed it in the
-    # mail (an older version of the meeting) cannot bring it back -- see the re-send guard in
-    # :func:`_place_tentative_appointment`.
+    # The copy now stands at the cancellation's version, so a REQUEST that crossed it in the mail
+    # (an older version of the meeting) cannot bring it back -- see :func:`_leaves_as_it_is`.
     marks = [
         ("eas:Calendar:MeetingStatus", str(status | _CANCELLED_BIT)),
-        ("eas:Calendar:Sequence", str(max(held_sequence, sequence))),
+        ("eas:Calendar:Sequence", str(stands_at[0])),
     ]
-    if merged := _merged_stamp(held_sequence, held_stamp, sequence, stamp):
-        marks.append(("eas:Calendar:_dtstamp", merged))
+    if stands_at[1]:
+        marks.append(("eas:Calendar:_dtstamp", stands_at[1]))
     for key, value in marks:
         if _prop_value(existing, key) != value:
             _set_prop_by_key(existing, key, value)
             changed = True
     if changed:
         update_item(session, existing)  # bumps change_number so the mark syncs
+    return changed
+
+
+def _leaves_as_it_is(held: Item, request_item: Item) -> bool:
+    """Whether a REQUEST changes nothing on the copy ``held`` because it is too old: older than the
+    version the copy stands at ([MS-OXOCAL] 3.1.5.2), or no newer than its cancellation, which only
+    a NEWER version takes back (3.1.5.3: the same version as the cancellation is a duplicate of the
+    request that was cancelled).
+
+    A single day may have been cancelled with its series, whose SEQUENCE is another count: a
+    REQUEST that was sent before that cancellation is none after it, whatever its SEQUENCE.
+    """
+    sequence, stamp = _sequence_of(request_item), _stamp_of(request_item)
+    held_sequence, held_stamp = _sequence_of(held), _stamp_of(held)
+    if _is_outdated(sequence, stamp, held_sequence, held_stamp):
+        return True
+    if not _is_cancelled(held):
+        return False
+    if not _is_newer(sequence, stamp, held_sequence, held_stamp):
+        return True
+    return orphan_instance(held) is not None and bool(stamp and held_stamp and stamp < held_stamp)
 
 
 def _time_changed(existing: Item, request_item: Item) -> bool:
@@ -1055,8 +1289,7 @@ def _cancel_occurrences(
     session: Session,
     mailbox: Mailbox,
     cancel_item: Item,
-    instance_ids: list[str],
-    summary: str = "",
+    titles: Mapping[str, str],
 ) -> Item | None:
     """Record an inbound CANCEL of ONE or a few occurrences as Deleted exceptions on the series.
 
@@ -1067,55 +1300,54 @@ def _cancel_occurrences(
     Mac's ``t:DeletedOccurrences`` both lose them. The attendee's copy only: a meeting this
     mailbox organizes (no received bit) never changes on an inbound message, a copy already
     cancelled has nothing left to remove, and a UID or occurrence we do not hold is a no-op.
-    A copy that does not repeat (an invitation to ONE occurrence of someone else's series, placed
-    by its override) is cancelled whole when it IS the named occurrence, and takes the cancelled
-    title like any cancelled meeting (:func:`_retitle_cancelled`; ``summary`` is the CANCEL's
-    SUMMARY).
+    A day the owner was invited to by itself, without the series, is an item of its own
+    (:func:`orphan_instance`): the one that IS the named occurrence is cancelled whole, wherever
+    the organizer had moved it, and the other days are not touched. ``titles`` are the occurrences
+    the CANCEL names, by their InstanceIds, with the SUMMARY it gives each.
     """
     uid = _cal_prop(cancel_item, "UID")
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
     if not uid or calendar is None:
         return None
-    existing = _appointment_by_uid(session, calendar, uid)
-    if existing is None:
-        return None
-    status = _meeting_status(existing)
-    if not status & _RECEIVED_BIT or status & _CANCELLED_BIT:
+    existing = meeting_by_uid(session, calendar, uid)
+    if existing is None or not repeats(existing) or _is_cancelled(existing):
+        meetings = meetings_by_uid(session, calendar, uid)
+        last = None
+        zone = _cal_prop(cancel_item, "_name_zone") or _cal_prop(cancel_item, "Timezone")
+        all_day = _cal_prop(cancel_item, "AllDayEvent") == "1"
+        for instance_id, title in titles.items():
+            day = _received_copy(meetings, DayName(instance_id, zone, all_day))
+            if day is not None and not repeats(day):
+                last = day if _cancel_copy(session, day, cancel_item, title) else last
+        return last
+    if not _meeting_status(existing) & _RECEIVED_BIT:
         return None
     sequence, stamp = _sequence_of(cancel_item), _stamp_of(cancel_item)
-    if not _prop_value(existing, RECURRENCE_KEY):
-        if _cal_prop(existing, "StartTime") not in instance_ids:
-            return None
-        if _is_outdated(sequence, stamp, _sequence_of(existing), _stamp_of(existing)):
-            return None  # older than the copy's version: filed, not applied
-        _retitle_cancelled(existing, cancel_item, summary, already_cancelled=False)
-        _set_prop_by_key(existing, "eas:Calendar:MeetingStatus", str(status | _CANCELLED_BIT))
-        return update_item(session, existing)
     exceptions = _load_exceptions_json(_prop_value(existing, EXCEPTIONS_KEY))
     gone: dict[str, object] = {"Deleted": True}
     marks = _InstanceMarks.of(existing)
-    fresh = [
-        i
-        for i in instance_ids
-        if exceptions.get(i) != gone and not marks.outdated(i, sequence, stamp)
-    ]
+    newer = [i for i in titles if not marks.outdated(i, sequence, stamp, arrives=True)]
+    # The occurrence now stands at the cancellation's version: an older edit of it that arrives
+    # late, or is answered, must not bring it back, even if its guest had taken it off already.
+    for instance_id in newer:
+        marks.note(instance_id, sequence, stamp)
+    marks.write(existing)
+    fresh = [i for i in newer if exceptions.get(i) != gone]
     if not fresh:
         return None  # a duplicate CANCEL, or an older version of the occurrence: nothing new
     for instance_id in fresh:
         exceptions[instance_id] = dict(gone)
     _set_prop_by_key(existing, EXCEPTIONS_KEY, json.dumps(exceptions))
-    # The occurrence now stands at the cancellation's version: an older edit of it that arrives
-    # late must not bring it back.
-    marks.note(existing, fresh, sequence, stamp)
     return update_item(session, existing)  # bumps change_number so both protocols re-sync it
 
 
-#: Per-occurrence SEQUENCE JSON property: canonical InstanceId -> the SEQUENCE of the latest
-#: message about that one occurrence (a one-occurrence REQUEST, or the CANCEL that removed it).
-#: Bag-only (never on a wire schema), like ``_invited``.
+#: Per-occurrence SEQUENCE JSON property: canonical InstanceId -> the SEQUENCE of the latest VEVENT
+#: about that one occurrence (in a one-occurrence REQUEST, in the CANCEL that removed it, or beside
+#: the series in the invitation to all of it). Bag-only (never on a wire schema), like ``_invited``.
 INSTANCE_SEQUENCE_KEY = "eas:Calendar:_instance_seq"
-#: ...and the DTSTAMP of that message (canonical InstanceId -> compact UTC): the second key of the
-#: order of one occurrence's versions.
+#: ...and the DTSTAMP of that VEVENT (canonical InstanceId -> compact UTC): the second key of the
+#: order of one occurrence's versions. Without a SEQUENCE beside it, that of the series, whose
+#: invitation says that the occurrence is off (an EXDATE).
 INSTANCE_STAMP_KEY = "eas:Calendar:_instance_stamp"
 
 
@@ -1132,10 +1364,14 @@ def _load_marks(raw: str | None) -> dict[str, object]:
 class _InstanceMarks:
     """The version (SEQUENCE, DTSTAMP) each occurrence of a series copy last stood at.
 
-    A one-occurrence REQUEST raises that occurrence's SEQUENCE without touching the series' own
-    value stored on the copy, so the answer to the occurrence needs its own record, and so does
-    the order of two messages about the same occurrence ([MS-OXOCAL] 3.1.5.2): an older one that
-    arrives after a newer one is outdated and changes nothing.
+    An occurrence that was ever changed is a calendar component of its own, with a SEQUENCE and a
+    DTSTAMP of its own (RFC 5546 section 2.1.4), be it mailed by itself or beside the series. So the
+    answer to it needs its own record, and so does the order of two messages about it ([MS-OXOCAL]
+    3.1.5.2): an older one that arrives after a newer one is outdated and changes nothing. That the
+    occurrence is off can be said by the series alone (an EXDATE), at the time the series says.
+
+    Stored on a calendar copy, and on an invitation to a series for the occurrences it speaks of
+    (:func:`spoken_of`).
     """
 
     sequences: dict[str, object]
@@ -1148,51 +1384,189 @@ class _InstanceMarks:
             _load_marks(_prop_value(item, INSTANCE_STAMP_KEY)),
         )
 
-    def outdated(self, instance_id: str, sequence: int, stamp: str) -> bool:
+    def outdated(
+        self, instance_id: str, sequence: int | None, stamp: str, *, arrives: bool = False
+    ) -> bool:
         """Whether a message at (``sequence``, ``stamp``) about this occurrence is older than the
-        newest one seen. An occurrence nothing is known of is never outdated."""
-        known = self.sequences.get(instance_id)
-        if not isinstance(known, int) or isinstance(known, bool):
-            return False
-        held = self.stamps.get(instance_id)
-        return _is_outdated(sequence, stamp, known, held if isinstance(held, str) else "")
+        newest one seen. An occurrence nothing is known of is never outdated.
 
-    def note(self, item: Item, instances: Iterable[str], sequence: int, stamp: str = "") -> bool:
-        """Record (``sequence``, ``stamp``) as the version of each of ``instances`` the organizer
-        last sent. Only ever raised (a late duplicate carrying an older value changes nothing);
-        True when anything moved."""
-        changed = False
-        for instance_id in instances:
-            known = self.sequences.get(instance_id)
-            if not isinstance(known, int) or isinstance(known, bool) or known < sequence:
-                self.sequences[instance_id] = sequence
-                self.stamps[instance_id] = stamp
-                changed = True
+        Older is what has a lower SEQUENCE and no later DTSTAMP, or an earlier DTSTAMP and no higher
+        SEQUENCE. The two may disagree: an organizer's program may begin to count an occurrence anew
+        when the series changes, and another may write the DTSTAMP of the occurrence's last change
+        on the message that cancels it. Then what came last counts: the message if it ``arrives``
+        now, and what has been said since if it is one from the mailbox that is answered."""
+        known, held_stamp = self.known(instance_id)
+        later = (stamp > held_stamp) - (stamp < held_stamp) if stamp and held_stamp else 0
+        higher = (
+            (sequence > known) - (sequence < known)
+            if sequence is not None and known is not None
+            else 0
+        )
+        if later * higher < 0:
+            return not arrives
+        return later + higher < 0
+
+    def known(self, instance_id: str) -> tuple[int | None, str]:
+        """The SEQUENCE and the DTSTAMP this occurrence stands at (None, ``""``: not known)."""
+        sequence, stamp = self.sequences.get(instance_id), self.stamps.get(instance_id)
+        return (
+            sequence if isinstance(sequence, int) and not isinstance(sequence, bool) else None,
+            stamp if isinstance(stamp, str) else "",
+        )
+
+    def rows(self) -> list[ItemProperty]:
+        """The marks as the rows of a new item."""
+        by_key = ((INSTANCE_SEQUENCE_KEY, self.sequences), (INSTANCE_STAMP_KEY, self.stamps))
+        return [_uni(key, json.dumps(marks)) for key, marks in by_key if marks]
+
+    def write(self, item: Item) -> None:
+        """Store the marks on ``item``."""
+        for key, marks in (
+            (INSTANCE_SEQUENCE_KEY, self.sequences),
+            (INSTANCE_STAMP_KEY, self.stamps),
+        ):
+            if marks or _prop_value(item, key) is not None:
+                _set_prop_by_key(item, key, json.dumps(marks))
+
+    def note(self, instance_id: str, sequence: int | None, stamp: str) -> bool:
+        """Record (``sequence``, ``stamp``) as the version of ``instance_id`` the organizer last
+        sent, that of a message that arrives now, unless it is older than the one known; whether
+        that changed the marks."""
+        if self.outdated(instance_id, sequence, stamp, arrives=True):
+            return False
+        before = self.known(instance_id)
+        self.set(instance_id, sequence, stamp or before[1])
+        return self.known(instance_id) != before
+
+    def set(self, instance_id: str, sequence: int | None, stamp: str) -> None:
+        """Record a version whatever was known."""
+        self.sequences.pop(instance_id, None)
+        if sequence is not None:
+            self.sequences[instance_id] = sequence
+        self.stamps[instance_id] = stamp
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesKept:
+    """What the calendar copy of a series held before it is rebuilt from an invitation, and what it
+    takes back when that names the SAME series (:func:`same_series`: the pattern, semantically, and
+    the start; a rewritten pattern or a moved start has other occurrences, and the invitation says
+    all there is to say of those)."""
+
+    recurrence: str | None
+    start: str | None
+    exceptions: str | None
+    marks: _InstanceMarks
+
+    @classmethod
+    def of(cls, copy: Item) -> SeriesKept:
+        return cls(
+            _prop_value(copy, RECURRENCE_KEY),
+            _cal_prop(copy, "StartTime"),
+            _prop_value(copy, EXCEPTIONS_KEY),
+            _InstanceMarks.of(copy),
+        )
+
+    def put_back(self, copy: Item, *, arrives: bool) -> None:
+        """Give ``copy``, which now holds what the invitation says, its earlier exceptions back: the
+        invitation's own win (:func:`restated_exceptions`), but for an occurrence of which a newer
+        version has been seen. ``arrives``: the invitation is new, not an earlier one that is
+        answered now.
+
+        The versions are kept too, or an older message about an occurrence that is off by now would
+        bring it back. An invitation that leaves an occurrence at its time makes no new version of
+        it: it says again what the occurrence's own said, which may still wait for an answer.
+        """
+        if not same_series(
+            self.recurrence,
+            _prop_value(copy, RECURRENCE_KEY),
+            self.start,
+            _cal_prop(copy, "StartTime"),
+            starting=first_day_of(copy),
+        ):
+            return
+        said = _load_exceptions_json(_prop_value(copy, EXCEPTIONS_KEY))
+        held, spoken = _load_exceptions_json(self.exceptions), _InstanceMarks.of(copy)
+        marks = _InstanceMarks(dict(self.marks.sequences), dict(self.marks.stamps))
+        current: dict[str, object] = {}
+        for day, entry in said.items():
+            version = spoken.known(day)
+            if self.marks.outdated(day, *version, arrives=arrives):
                 continue
-            held = self.stamps.get(instance_id)
-            held_stamp = held if isinstance(held, str) else ""
-            if known == sequence and stamp > held_stamp:
-                self.stamps[instance_id] = stamp
-                changed = True
-        if changed:
-            _set_prop_by_key(item, INSTANCE_SEQUENCE_KEY, json.dumps(self.sequences))
-            _set_prop_by_key(item, INSTANCE_STAMP_KEY, json.dumps(self.stamps))
-        return changed
+            current[day] = entry
+            if version != (None, "") and not _at_the_same_time(day, held.get(day), entry):
+                marks.set(day, *version)
+        merged = restated_exceptions(self.exceptions, json.dumps(current))
+        if merged or said:
+            _set_prop_by_key(copy, EXCEPTIONS_KEY, json.dumps(merged))
+        marks.write(copy)
+
+
+def _at_the_same_time(instance: str, held: object, said: object) -> bool:
+    """Whether two exception entries (None: the occurrence is as the pattern says) have the
+    occurrence ``instance`` take place at the same time. One that is off does not."""
+
+    def when(entry: object) -> tuple[object, object] | None:
+        values = cast("dict[str, object]", entry) if isinstance(entry, dict) else {}
+        if values.get("Deleted"):
+            return None
+        return values.get("StartTime") or instance, values.get("EndTime")
+
+    first, second = when(held), when(said)
+    if first is None or second is None or first[0] != second[0]:
+        return False
+    return first[1] == second[1] or None in (first[1], second[1])
+
+
+def _versions_said(request: dict[str, str]) -> _InstanceMarks:
+    """The version an invitation has of each occurrence it speaks of besides the series: that of the
+    occurrence's own VEVENT, and the DTSTAMP of the series for one that is off (an EXDATE)."""
+    marks = _InstanceMarks({}, {})
+    own, of_series = _load_marks(request.get("versions")), dtstamp_of(request)
+    for day in _load_exceptions_json(request.get("exceptions")):
+        version = own.get(day)
+        if isinstance(version, list) and len(version) == 2:
+            sequence, stamp = version
+            marks.set(day, sequence if isinstance(sequence, int) else None, str(stamp or ""))
+        else:
+            marks.set(day, None, of_series)
+    return marks
+
+
+def _said_of_days(request_item: Item) -> _InstanceMarks:
+    """:func:`_versions_said` of a stored message; one that was stored before they were kept, or is
+    about one day alone, has the version of the message for each."""
+    marks = _InstanceMarks.of(request_item)
+    if not marks.stamps:
+        one_day = not repeats(request_item)
+        for day in _load_exceptions_json(_prop_value(request_item, EXCEPTIONS_KEY)):
+            marks.set(day, _sequence_of(request_item) if one_day else None, _stamp_of(request_item))
+    return marks
+
+
+def spoken_of(request_item: Item) -> list[ItemProperty]:
+    """The marks a calendar copy has when it is made from the invitation to a series."""
+    if not repeats(request_item):
+        return []
+    if not request_item.message_class.startswith(_MEETING_REQUEST_CLASS):
+        return []  # (a copy that answers for itself keeps its own)
+    return _said_of_days(request_item).rows()
 
 
 def calendar_copy_of(message: Item) -> Item | None:
     """The mailbox's calendar appointment ``message`` (a meeting request, response or cancellation)
-    is about: the appointment sharing its UID, or None -- no UID, nothing placed, or the meeting
-    was declined away."""
-    uid = _cal_prop(message, "UID")
+    is about (:func:`copy_about`), or None -- no UID, nothing placed, or the meeting was declined
+    away."""
     session = object_session(message)
-    if not uid or session is None:
+    if not _cal_prop(message, "UID") or session is None:
         return None
     calendar = folder_by_role(session, message.mailbox_id, SpecialFolder.CALENDAR)
-    return _appointment_by_uid(session, calendar, uid) if calendar is not None else None
+    return copy_about(session, calendar, message) if calendar is not None else None
 
 
-def meeting_message_is_out_of_date(message: Item, copy: Item | None = None) -> bool:
+def meeting_message_is_out_of_date(
+    message: Item, copy: Item | None = None, *, arrives: bool = False
+) -> bool:
     """Whether a meeting message (a request, a cancellation or a response) is out of date: the
     calendar copy it is about already stands at a later version of the meeting.
 
@@ -1202,11 +1576,17 @@ def meeting_message_is_out_of_date(message: Item, copy: Item | None = None) -> b
     message the copy refused is out of date, and so is one a newer version replaced. A message
     about ONE occurrence of a series copy is judged by that occurrence's own version
     (:class:`_InstanceMarks`). A request is also out of date when the copy is cancelled and the
-    request is not a NEWER version ([MS-OXOCAL] 3.1.5.3: only a newer one brings it back). No copy
-    (declined, never placed) is never out of date, and nor is a request or cancellation about
-    the organizer's own meeting (a message from the organizer never rewrites it). ``copy`` is the
-    appointment when the caller already holds it.
+    request is not a NEWER version ([MS-OXOCAL] 3.1.5.3: only a newer one brings it back), which
+    for one occurrence of a cancelled series is one that was sent later (:func:`copy_about`). So it
+    is with an occurrence the series no longer has, now that all of it is at another hour.
+    No copy (declined, never placed) is never out of date, and nor is a request or cancellation
+    about the organizer's own meeting (a message from the organizer never rewrites it). ``copy``
+    is the appointment when the caller already holds it. A message about several single days is out
+    of date when nothing it says still stands (:func:`standing_days_of`). ``arrives``: it is just
+    being delivered (:meth:`_InstanceMarks.outdated`).
     """
+    if copy is None and len(single_days_of(message)) > 1:
+        return not standing_days_of(message)
     held = copy if copy is not None else calendar_copy_of(message)
     if held is None:
         return False
@@ -1217,16 +1597,46 @@ def meeting_message_is_out_of_date(message: Item, copy: Item | None = None) -> b
         return False
     sequence, stamp = _sequence_of(message), _stamp_of(message)
     instance = _cal_prop(message, "RecurrenceId")
-    if instance and _prop_value(held, RECURRENCE_KEY):
-        return _InstanceMarks.of(held).outdated(instance, sequence, stamp)
-    held_sequence, held_stamp = _sequence_of(held), _stamp_of(held)
-    if _is_outdated(sequence, stamp, held_sequence, held_stamp):
-        return True
-    return (
-        is_request
-        and bool(status & _CANCELLED_BIT)
-        and not _is_newer(sequence, stamp, held_sequence, held_stamp)
-    )
+    if instance and repeats(held):
+        gone = _is_cancelled(held) or not _has_day(held, instance)
+        if is_request and gone and _said_later(held, message):
+            return True
+        return _InstanceMarks.of(held).outdated(instance, sequence, stamp, arrives=arrives)
+    if is_request:
+        return _leaves_as_it_is(held, message)
+    return _is_outdated(sequence, stamp, _sequence_of(held), _stamp_of(held))
+
+
+def _has_day(copy: Item, instance: str) -> bool:
+    """Whether the copy of a series has the occurrence ``instance``: by its rule, or since a message
+    about that day alone."""
+    from .occurrences import names_occurrence, series_of  # lazy: occurrences imports this module
+
+    series, start = series_of(copy), parse_instant(instance)
+    return series is None or start is None or names_occurrence(series, start)
+
+
+def standing_days_of(request: Item) -> list[Item]:
+    """The days a REQUEST for single days names (:func:`single_days_of`) without those of which its
+    word is out of date: the organizer may have changed one of several since. For any other message,
+    that message."""
+    session = object_session(request)
+    days = single_days_of(request)
+    if len(days) < 2 or session is None:
+        return days
+    calendar = folder_by_role(session, request.mailbox_id, SpecialFolder.CALENDAR)
+    if calendar is None:  # pragma: no cover - default folders always exist
+        return days
+    copies = [(day, copy_about(session, calendar, day)) for day in days]
+    return [
+        day for day, copy in copies if copy is None or not meeting_message_is_out_of_date(day, copy)
+    ]
+
+
+def _copies_about(session: Session, calendar: Folder, request: Item) -> list[Item]:
+    """:func:`copy_about` of every day a request names, those that are held."""
+    copies = (copy_about(session, calendar, day) for day in single_days_of(request))
+    return [copy for copy in copies if copy is not None]
 
 
 def retire_superseded_requests(session: Session, mailbox: Mailbox, newest: Item) -> int:
@@ -1241,7 +1651,8 @@ def retire_superseded_requests(session: Session, mailbox: Mailbox, newest: Item)
     about the same meeting (the same UID), judged against the calendar copy ``newest`` was just
     placed on: an older SEQUENCE of the series, an older version of the same occurrence. A series
     request is not out of date because an occurrence of it was edited (the copy's own SEQUENCE
-    stands), and an occurrence request is not because another occurrence was. Each goes the way
+    stands), and an occurrence request is not because another occurrence was: where the two days
+    are items of their own, only a request about the same item is judged. Each goes the way
     an answered request does (:func:`pyexchangeserver.meetings.retire_meeting_request`: read, then
     a soft move, so EWS and EAS both see it leave the Inbox).
 
@@ -1250,8 +1661,11 @@ def retire_superseded_requests(session: Session, mailbox: Mailbox, newest: Item)
     """
     uid = _cal_prop(newest, "UID")
     inbox = folder_by_role(session, mailbox.id, SpecialFolder.INBOX)
-    copy = calendar_copy_of(newest)
-    if not uid or inbox is None or copy is None or meeting_message_is_out_of_date(newest, copy):
+    calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
+    if not uid or inbox is None or calendar is None:
+        return 0
+    placed = _copies_about(session, calendar, newest)
+    if not placed or meeting_message_is_out_of_date(newest, arrives=True):
         return 0
     session.flush()
     earlier = session.scalars(
@@ -1269,7 +1683,12 @@ def retire_superseded_requests(session: Session, mailbox: Mailbox, newest: Item)
     # Imported lazily: meetings.py imports this module.
     from .meetings import retire_meeting_request
 
-    gone = [old for old in earlier if meeting_message_is_out_of_date(old, copy)]
+    gone = [
+        old
+        for old in earlier
+        if any(copy in placed for copy in _copies_about(session, calendar, old))
+        and meeting_message_is_out_of_date(old)
+    ]
     for old in gone:
         retire_meeting_request(session, mailbox, old, new_id=True)
     return len(gone)
@@ -1293,9 +1712,10 @@ def retire_cancelled_requests(
     The scope is the cancellation's. A cancellation of the WHOLE meeting (no ``instance_ids``)
     retires the series' requests and every request for one of its occurrences; one of named
     occurrences retires only the requests for THOSE occurrences -- the series' own invitation still
-    stands (with the occurrence gone from it). A request NEWER than the cancellation (a re-sent
-    invitation that crossed it, the meeting taken up again) stays. Each goes the way an answered
-    request does (:func:`pyexchangeserver.meetings.retire_meeting_request`: read, then a soft move
+    stands (with the occurrence gone from it), and so does one to several days of which another is
+    on. A request NEWER than the cancellation (a re-sent invitation that crossed it, the meeting
+    taken up again) stays. Each goes the way an answered request does
+    (:func:`pyexchangeserver.meetings.retire_meeting_request`: read, then a soft move
     with a new ItemId, so EWS and EAS both see it leave the Inbox).
 
     Nothing is retired when the cancellation is itself out of date (an older version than the
@@ -1305,17 +1725,35 @@ def retire_cancelled_requests(
     """
     uid = _cal_prop(cancel, "UID")
     inbox = folder_by_role(session, mailbox.id, SpecialFolder.INBOX)
-    if not uid or inbox is None or mailbox.is_resource:
+    calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
+    if not uid or inbox is None or calendar is None or mailbox.is_resource:
         return 0
-    copy = calendar_copy_of(cancel)
+    copy = copy_about(session, calendar, cancel)
     if copy is not None:
         status = _meeting_status(copy)
         if status & _MEETING_BIT and not status & _RECEIVED_BIT:
             return 0
-        if meeting_message_is_out_of_date(cancel, copy):
+        if meeting_message_is_out_of_date(cancel, copy, arrives=True):
             return 0
     named = {instance for instance in instance_ids if instance}
     sequence, stamp = _sequence_of(cancel), _stamp_of(cancel)
+    single_day = copy if copy is not None and orphan_instance(copy) is not None else None
+    copies_about = partial(_copies_about, session, calendar)
+
+    def cancels(old: Item) -> bool:
+        day = _cal_prop(old, "RecurrenceId")
+        if day and not named:
+            # (A day cancelled with its series, which is counted apart. Not every program says when
+            # it cancelled: a higher SEQUENCE is enough.)
+            return _said_later(cancel, old) or sequence > _sequence_of(old)
+        if (
+            named
+            and day not in named
+            and (single_day is None or single_day not in copies_about(old))
+        ):
+            return False  # (it is about another day, not about the same by another name)
+        return not _is_newer(_sequence_of(old), _stamp_of(old), sequence, stamp)
+
     session.flush()
     earlier = session.scalars(
         select(Item)
@@ -1332,12 +1770,7 @@ def retire_cancelled_requests(
     # Imported lazily: meetings.py imports this module.
     from .meetings import retire_meeting_request
 
-    gone = [
-        old
-        for old in earlier
-        if (not named or (_cal_prop(old, "RecurrenceId") or "") in named)
-        and not _is_newer(_sequence_of(old), _stamp_of(old), sequence, stamp)
-    ]
+    gone = [old for old in earlier if all(cancels(day) for day in standing_days_of(old))]
     for old in gone:
         retire_meeting_request(session, mailbox, old, new_id=True)
     return len(gone)
@@ -1356,48 +1789,208 @@ def _place_tentative_appointment(
     request is delivered, before they respond ([MS-OXOCAL]); MS-ASCMD S09/S18
     Sync the Calendar folder for the invite and time out without it. The
     appointment carries the invite's UID so a subsequent MeetingResponse
-    correlates. Idempotent by UID: a re-sent invite refreshes the same item
-    rather than duplicating it.
+    correlates. Idempotent: a re-sent invite refreshes the same item
+    rather than duplicating it (:func:`meeting_by_uid` says which one it is about).
 
-    The copy is titled and described by what the invite says (SUMMARY, DESCRIPTION:
-    :func:`calendar_copy_text`), lists its guests (:func:`guest_recipients`) and opens with the
-    invite's reminder and privacy class. It is never placed over a meeting this mailbox ORGANIZES
+    It is never placed over a meeting this mailbox ORGANIZES
     ([MS-OXOCAL] 3.1.4.7.4.2: the organizer's Meeting object is not updated from a Meeting Update),
     and an update older than the copy is filed in the Inbox but not applied (3.1.5.2).
 
-    ``override_only`` (the invite carried a RECURRENCE-ID — a per-occurrence
-    override, B3.3) changes the refresh so a single moved/edited occurrence never
-    collapses the stored series ([MS-ASCAL] per-occurrence exception model):
+    ``override_only`` (the invite carried a RECURRENCE-ID -- it is about ONE day of a series, B3.3):
 
-    * **existing series + override_only** → NO strip; the inbound exception entries
-      are merged into the stored ``EXCEPTIONS_KEY`` (inbound winning per canonical
-      InstanceId), leaving scalars/recurrence/response state untouched. A merge that
-      changes nothing skips the ``change_number`` bump so a duplicate redelivery
-      causes no device re-download. An occurrence's older version that arrives after a newer
-      one is left out of the merge.
-    * **existing series + full master** → strip/rebuild as before, but the stored
-      exceptions are KEPT (merged, inbound wins) when the inbound request names the
-      SAME series (the B3.0 predicate — semantic Recurrence compare + unchanged
-      StartTime); a rewritten pattern or moved start drops them in favour of
-      inbound-only.
-    * **no existing + override_only** → create an orphan single instance (the
-      override supplies UID/StartTime/EndTime, no recurrence); a later full REQUEST
-      refresh-merges it into the real series by UID.
+    * **the series is held** -> the day becomes an exception of it
+      (:func:`_merge_occurrence_edits`); a single moved/edited occurrence never
+      collapses the stored series ([MS-ASCAL] per-occurrence exception model).
+    * **it is not**, or was cancelled before this was sent (:func:`copy_about`) -> the owner is
+      invited to that day alone. The day is an item of its own (:func:`orphan_instance`), placed
+      and later updated like any meeting (:func:`_place_copy`), beside those of other days.
+
+    Without it the invite is the whole meeting: placed or refreshed (:func:`_place_copy`), and when
+    it is a series, the single days of it held until now become exceptions of it
+    (:func:`absorb_single_days`).
     """
     uid = _cal_prop(request_item, "UID")
-    start = _cal_prop(request_item, "StartTime")
-    end = _cal_prop(request_item, "EndTime")
     # MS-ASCAL requires StartTime/EndTime for an appointment, and the UID is what
     # a later MeetingResponse matches on; skip placement if any is missing.
-    if not uid or not start or not end:
+    invited = [day for day in single_days_of(request_item) if _has_times(day)]
+    if not uid or not invited:
         return
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
     if calendar is None:  # pragma: no cover - default folders always exist
         return
-    existing = _appointment_by_uid(session, calendar, uid)
+    existing = (
+        copy_about(session, calendar, request_item)
+        if override_only
+        else meeting_by_uid(session, calendar, uid)
+    )
+    if existing is not None and not _meeting_status(existing) & _RECEIVED_BIT:
+        # The meeting is this mailbox's own (a looped or reflected copy of the invitation reached
+        # its organizer): the organizer's Meeting object is never updated from a message about it,
+        # or it would stop being theirs and its attendees would stop hearing from it. The mail
+        # still files in the Inbox.
+        logger.info("iMIP: a REQUEST for a meeting this mailbox organizes was filed, not applied")
+        return
+    if not override_only:
+        copy = _place_copy(session, mailbox, calendar, existing, request_item)
+        if copy is not None:
+            absorb_single_days(session, copy, request_item, arrives=True)
+        return
+    if existing is not None and repeats(existing):
+        _merge_occurrence_edits(session, existing, request_item)
+        return
+    held = meetings_by_uid(session, calendar, uid)
+    for day in invited:
+        copy = _received_copy(held, DayName.of(day))
+        if copy is not None and repeats(copy):
+            copy = None  # (cancelled before this was sent, as above)
+        _place_copy(session, mailbox, calendar, copy, day)
+
+
+def _has_times(request_item: Item) -> bool:
+    return bool(_cal_prop(request_item, "StartTime") and _cal_prop(request_item, "EndTime"))
+
+
+def single_days_of(request_item: Item) -> list[Item]:
+    """The days a REQUEST for single days of a series names, each as a message about that day; for
+    any other message, that message.
+
+    Nearly always there is one, and it is the message itself. What is stored of a message with
+    several (:func:`~pyexchangeserver.content.imip._select_result`) is the first; the times, the
+    title and the place of the others are its exception entries. Those made here belong to no
+    session.
+    """
+    if not (
+        request_item.message_class.startswith(_MEETING_REQUEST_CLASS)
+        and _cal_prop(request_item, "RecurrenceId")
+    ):
+        return [request_item]
+    entries = _load_exceptions_json(_prop_value(request_item, EXCEPTIONS_KEY))
+    if len(entries) < 2:
+        return [request_item]
+    said = {p.prop_key: p.value_text for p in request_item.properties if p.value_text is not None}
+    versions = _said_of_days(request_item)
+    # (Every day is named in the zone of the series, and so are the times of one that is no
+    # all-day event.)
+    zone = _cal_prop(request_item, "_name_zone") or _cal_prop(request_item, "Timezone")
+    days: list[Item] = []
+    for instance, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        its = {
+            f"eas:Calendar:{tag}": entry.get(tag) for tag in ("StartTime", "EndTime", "Location")
+        }
+        sequence, stamp = versions.known(instance)
+        its |= {
+            "eas:Calendar:RecurrenceId": instance,
+            "eas:Calendar:Sequence": str(sequence or 0),
+            "eas:Calendar:_dtstamp": stamp or None,
+            EXCEPTIONS_KEY: json.dumps({instance: entry}),
+            INSTANCE_SEQUENCE_KEY: None,
+            INSTANCE_STAMP_KEY: None,
+        }
+        if entry.get("AllDayEvent"):  # (it is not as the first)
+            all_day = entry.get("AllDayEvent") == "1"
+            its |= {
+                "eas:Calendar:AllDayEvent": entry.get("AllDayEvent"),
+                "eas:Calendar:Timezone": None if all_day else zone,
+                "eas:Calendar:_name_zone": zone if all_day else None,
+            }
+        its[_SUMMARY_KEY] = entry.get("Subject") or said.get(_SUMMARY_KEY)
+        rows = {key: value for key, value in {**said, **its}.items() if isinstance(value, str)}
+        days.append(
+            Item(
+                message_class=request_item.message_class,
+                subject=request_item.subject,
+                native_body_type=request_item.native_body_type,
+                body=request_item.body,
+                body_preview=request_item.body_preview,
+                properties=[_uni(key, value) for key, value in rows.items()],
+            )
+        )
+    return days
+
+
+def _merge_occurrence_edits(session: Session, existing: Item, request_item: Item) -> None:
+    """A REQUEST for ONE occurrence of the series ``existing`` holds: the edit of that occurrence.
+
+    NO strip (that collapses a recurring booking to a single instance -- the S-tier hole): the
+    inbound exception entries are merged into the stored ``EXCEPTIONS_KEY`` (inbound winning per
+    canonical InstanceId), leaving scalars/recurrence/response state untouched. A merge that
+    changes nothing skips the ``change_number`` bump so a duplicate redelivery
+    causes no device re-download.
+    """
+    stored_exceptions = _prop_value(existing, EXCEPTIONS_KEY)
+    inbound = _load_exceptions_json(_prop_value(request_item, EXCEPTIONS_KEY))
+    # An occurrence the organizer has since sent a NEWER version of (two updates to it
+    # that crossed in the mail) keeps the newer one: the older is filed, not applied. So is one
+    # about an occurrence that is gone since the whole series moved.
+    late = {
+        _cal_prop(day, "RecurrenceId")
+        for day in single_days_of(request_item)
+        if meeting_message_is_out_of_date(day, existing, arrives=True)
+    }
+    fresh = {k: v for k, v in inbound.items() if k not in late}
+    if not fresh:
+        return
+    marks, said = _InstanceMarks.of(existing), _said_of_days(request_item)
+    merged_json = json.dumps(_merge_exceptions(stored_exceptions, json.dumps(fresh)))
+    exceptions_changed = merged_json != json.dumps(_load_exceptions_json(stored_exceptions))
+    if exceptions_changed:
+        _set_prop_by_key(existing, EXCEPTIONS_KEY, merged_json)
+    # The version this message gave its occurrence(s): the answer to one of them carries its
+    # SEQUENCE (RFC 5546 §3.2.3), and the series' own may be older.
+    versions_changed = [k for k in fresh if marks.note(k, *said.known(k))]
+    if not (exceptions_changed or versions_changed):
+        return  # a duplicate override redelivery: nothing changed, no re-sync
+    marks.write(existing)
+    update_item(session, existing)  # bumps change_number
+
+
+def put_the_day_on(series: Item, request_item: Item) -> None:
+    """The reader of ``request_item`` accepts its invitation to ONE day of the series they hold:
+    that day is on their calendar then, as the invitation says it.
+
+    Nearly always it is, since the invitation came. But they may have declined or deleted the day: a
+    ``Deleted`` exception, on which no answer is recorded. A message about the whole series may have
+    come later and made its days anew, without a word about this one. And an invitation that a rule
+    or the spam filter kept out of the Inbox has changed nothing yet. (One that is out of date is
+    never accepted: :func:`pyexchangeserver.meetinganswers.answer_precheck`.)
+    """
+    day = DayName.of(request_item)
+    if day is None:
+        return
+    exceptions = _load_exceptions_json(_prop_value(series, EXCEPTIONS_KEY))
+    held = exceptions.get(day.instance)
+    kept = cast("dict[str, object]", held) if isinstance(held, dict) else {}
+    marks, version = _InstanceMarks.of(series), _said_of_days(request_item).known(day.instance)
+    if marks.known(day.instance) == version and not kept.get("Deleted"):
+        return
+    said = _load_exceptions_json(_prop_value(request_item, EXCEPTIONS_KEY)).get(day.instance)
+    told = cast("dict[str, object]", said) if isinstance(said, dict) else {}
+    exceptions[day.instance] = told if kept.get("Deleted") else {**kept, **told}
+    _set_prop_by_key(series, EXCEPTIONS_KEY, json.dumps(exceptions))
+    marks.set(day.instance, *version)
+    marks.write(series)
+
+
+def _place_copy(
+    session: Session, mailbox: Mailbox, calendar: Folder, existing: Item | None, request_item: Item
+) -> Item | None:
+    """Make the attendee's copy of the meeting ``request_item`` invites to, or rebuild ``existing``
+    from it: the copy, None when the message is older than it and changes nothing.
+
+    The copy is titled and described by what the invite says (SUMMARY, DESCRIPTION:
+    :func:`calendar_copy_text`), lists its guests (:func:`guest_recipients`) and opens with the
+    invite's reminder and privacy class.
+
+    A rebuild strips what the last version said; the stored exceptions of a series are KEPT
+    (merged, inbound wins) when the request names the SAME series (the B3.0 predicate -- semantic
+    Recurrence compare + unchanged StartTime); a rewritten pattern or moved start drops them in
+    favour of inbound-only.
+    """
     text = calendar_copy_text(request_item)
     if existing is None:
-        create_item(
+        return create_item(
             session,
             folder=calendar,
             message_class="IPM.Appointment",
@@ -1412,67 +2005,18 @@ def _place_tentative_appointment(
             recipients=guest_recipients(request_item, mailbox),
             properties=_tentative_appointment_properties(request_item),
         )
-        return
 
-    status = _meeting_status(existing)
-    if status & _MEETING_BIT and not status & _RECEIVED_BIT:
-        # The meeting is this mailbox's own (a looped or reflected copy of the invitation reached
-        # its organizer): the organizer's Meeting object is never updated from a message about it,
-        # or it would stop being theirs and its attendees would stop hearing from it. The mail
-        # still files in the Inbox.
-        logger.info("iMIP: a REQUEST for a meeting this mailbox organizes was filed, not applied")
-        return
-
-    # Snapshot the exception/series fields BEFORE any strip — unreadable after it.
-    stored_exceptions = _prop_value(existing, EXCEPTIONS_KEY)
-    inbound_exceptions = _prop_value(request_item, EXCEPTIONS_KEY)
-    inbound_sequence, inbound_stamp = _sequence_of(request_item), _stamp_of(request_item)
-
-    if override_only:
-        # A per-occurrence override REQUEST: never strip the series (that collapses a
-        # recurring booking to a single instance — the S-tier hole). Merge only the
-        # exception entries into the existing item, inbound winning per InstanceId.
-        # An occurrence the organizer has since sent a NEWER version of (two updates to it
-        # that crossed in the mail) keeps the newer one: the older is filed, not applied.
-        inbound = _load_exceptions_json(inbound_exceptions)
-        marks = _InstanceMarks.of(existing)
-        fresh = {
-            k: v
-            for k, v in inbound.items()
-            if not marks.outdated(k, inbound_sequence, inbound_stamp)
-        }
-        if not fresh:
-            return
-        merged_json = json.dumps(_merge_exceptions(stored_exceptions, json.dumps(fresh)))
-        exceptions_changed = merged_json != json.dumps(_load_exceptions_json(stored_exceptions))
-        if exceptions_changed:
-            _set_prop_by_key(existing, EXCEPTIONS_KEY, merged_json)
-        # The version this message gave its occurrence(s): the answer to one of them carries its
-        # SEQUENCE (RFC 5546 §3.2.3), and the series' own may be older.
-        sequences_changed = marks.note(existing, fresh, inbound_sequence, inbound_stamp)
-        if not (exceptions_changed or sequences_changed):
-            return  # a duplicate override redelivery: nothing changed, no re-sync
-        update_item(session, existing)  # bumps change_number
-        return
-
-    # A full master re-send. RFC 5546 §2.1.4: SEQUENCE orders the organizer's versions of a
+    # RFC 5546 §2.1.4: SEQUENCE orders the organizer's versions of a
     # meeting (then DTSTAMP, [MS-OXOCAL] 3.1.5.2), so one OLDER than the copy already on the
     # calendar (a late duplicate, a request that crossed a cancellation) is outdated and must not
     # rewrite it or void the attendee's answer; the Inbox still holds the message.
-    stored_sequence, stored_stamp = _sequence_of(existing), _stamp_of(existing)
-    if _is_outdated(inbound_sequence, inbound_stamp, stored_sequence, stored_stamp):
-        return
-    if _meeting_status(existing) & _CANCELLED_BIT and not _is_newer(
-        inbound_sequence, inbound_stamp, stored_sequence, stored_stamp
-    ):
-        # (A cancelled copy needs a NEWER version to come back: the same version as the
-        # cancellation is a duplicate of the request that was cancelled.)
-        return
+    if _leaves_as_it_is(existing, request_item):
+        return None
 
     # Keep the strip/rebuild, but preserve the stored exceptions when the inbound request names
-    # the SAME series (B3.0 predicate).
-    stored_recurrence = _prop_value(existing, RECURRENCE_KEY)
-    stored_start = _cal_prop(existing, "StartTime")
+    # the SAME series (B3.0 predicate). Snapshot them BEFORE any strip — unreadable after it.
+    kept_series = SeriesKept.of(existing)
+    inbound_exceptions = _prop_value(request_item, EXCEPTIONS_KEY)
     props = _tentative_appointment_properties(request_item)
     # The attendee's own answer (ResponseType, BusyStatus) is theirs, not the organizer's: a
     # re-send, or an update that leaves the time and the pattern alone, keeps it. Only a meeting
@@ -1505,11 +2049,13 @@ def _place_tentative_appointment(
     props = [p for p in props if p.prop_key not in owned or p.prop_key not in held]
     guests = guest_recipients(request_item, mailbox)
     if (
-        inbound_sequence == stored_sequence
+        _sequence_of(request_item) == _sequence_of(existing)
         and not moved
-        and _is_resend(existing, request_item, props, stored_exceptions, inbound_exceptions, guests)
+        and _is_resend(
+            existing, request_item, props, kept_series.exceptions, inbound_exceptions, guests
+        )
     ):
-        return  # nothing the copy does not already hold: store nothing, re-sync nothing
+        return existing  # nothing the copy does not already hold: store nothing, re-sync nothing
     existing.properties[:] = [
         p
         for p in existing.properties
@@ -1520,16 +2066,7 @@ def _place_tentative_appointment(
     existing.properties.extend(props)
     if guests:  # the update's own guest list replaces the one the copy listed
         existing.recipients[:] = guests
-    if same_series(
-        stored_recurrence,
-        _prop_value(existing, RECURRENCE_KEY),
-        stored_start,
-        start,
-        starting=first_day_of(existing),
-    ):
-        merged = restated_exceptions(stored_exceptions, inbound_exceptions)
-        if merged:
-            _set_prop_by_key(existing, EXCEPTIONS_KEY, json.dumps(merged))
+    kept_series.put_back(existing, arrives=True)
     update_item(  # bumps change_number
         session,
         existing,
@@ -1541,6 +2078,139 @@ def _place_tentative_appointment(
         body=text.body,
         body_preview=text.body_preview,
     )
+    return existing
+
+
+def absorb_single_days(
+    session: Session, series: Item, invitation: Item, *, arrives: bool = False
+) -> None:
+    """Make exceptions of ``series``, a calendar copy just made from its ``invitation``, out of the
+    single days of it that the calendar holds as items of their own (:func:`orphan_instance`), and
+    delete those items.
+
+    [MS-OXOCAL] 3.1.4.7.2.2: when the invitation to the series arrives, the client "searches the
+    folder for orphan instances of the meeting", "converts any orphan instances that are found into
+    exceptions and deletes the orphan instances", with their busy status. Somebody invited to one
+    day first, and then to all of them, has that day once, with the answer they gave to it
+    (:func:`_exception_of_single_day`). The files and the categories they gave it go to the series:
+    an exception has no place for them, and a mail of somebody else's must not delete them.
+    ``arrives``: the invitation is just being delivered (:meth:`_InstanceMarks.outdated`).
+    """
+    uid = _cal_prop(series, "UID")
+    if not uid or not _prop_value(series, RECURRENCE_KEY):
+        return
+    days = [
+        (day, instance)
+        for day in meetings_by_uid(session, series.folder, uid)
+        if _meeting_status(day) & _RECEIVED_BIT and (instance := orphan_instance(day)) is not None
+    ]
+    if not days:
+        return
+    exceptions = _load_exceptions_json(_prop_value(series, EXCEPTIONS_KEY))
+    before = json.dumps(exceptions)
+    said = _load_exceptions_json(_prop_value(invitation, EXCEPTIONS_KEY))
+    versions, marks = _said_of_days(invitation), _InstanceMarks.of(series)
+    for day, instance in days:
+        # What the invitation to the series says of the day counts if it is no older than what the
+        # day's own said last.
+        own = _InstanceMarks({instance: _sequence_of(day)}, {instance: _stamp_of(day)})
+        restated = said.get(instance)
+        version = versions.known(instance)
+        if restated is not None and own.outdated(instance, *version, arrives=arrives):
+            restated = None
+        entry = _exception_of_single_day(series, day, instance, restated)
+        if entry is None:
+            exceptions.pop(instance, None)
+        else:
+            exceptions[instance] = entry
+        times = {"StartTime": _cal_prop(day, "StartTime"), "EndTime": _cal_prop(day, "EndTime")}
+        if restated is None or _at_the_same_time(instance, times, restated):
+            marks.set(instance, *own.known(instance))  # (see SeriesKept.put_back)
+        _hand_over_files_and_categories(session, day, series)
+        delete_item(session, day)
+    if json.dumps(exceptions) != before:
+        _set_prop_by_key(series, EXCEPTIONS_KEY, json.dumps(exceptions))
+    marks.write(series)
+    update_item(session, series)
+
+
+def _hand_over_files_and_categories(session: Session, day: Item, series: Item) -> None:
+    """Give ``series`` the files and, where it has none, the categories of a single ``day`` of it
+    that is about to be deleted."""
+    after = max((file.attach_number for file in series.attachments), default=-1) + 1
+    files = sorted(day.attachments, key=lambda file: file.attach_number)
+    for number, file in enumerate(files, after):
+        file.attach_number = number
+        file.item = series
+    session.flush()  # (the rows are the series' before the day goes)
+    names = _prop_value(day, CATEGORIES_KEY)
+    if names and not _prop_value(series, CATEGORIES_KEY):
+        _set_prop_by_key(series, CATEGORIES_KEY, names)
+
+
+def _exception_of_single_day(
+    series: Item, day: Item, instance: str, restated: object
+) -> dict[str, object] | None:
+    """The exception of ``series`` that the single ``day`` becomes, None for a day that is just
+    what the pattern says. ``restated`` is what the invitation to the series says of that day, None
+    when it says nothing, or nothing newer.
+
+    The invitation to the day says what it is, unless the one to the series says so too. That it
+    says nothing of the day proves nothing: some organizers' programs write every changed day into
+    the series' message (RFC 5546 §3.2.2), others mail each by itself
+    ([MS-OXOCAL] 3.1.4.7.3.5). What the owner said of the day stays with it unless it has moved
+    since: their answer, a busy status they chose, another alert than that of the series. A day
+    that is private stays so in any case.
+    """
+    # Imported lazily: occurrences.py imports this module.
+    from .occurrences import names_occurrence, series_of
+
+    first, last = (parse_instant(_cal_prop(series, tag)) for tag in ("StartTime", "EndTime"))
+    at = parse_instant(instance)
+    try:
+        ends = _compact_of(at + (last - first)) if at and first and last else None
+    except OverflowError:  # past the calendar's last instant
+        ends = None
+    pattern = {"StartTime": instance, "EndTime": ends}
+    times = {"StartTime": _cal_prop(day, "StartTime"), "EndTime": _cal_prop(day, "EndTime")}
+    later = _said_later(series, day)
+    stated: dict[str, object] = {}
+    if isinstance(restated, dict):
+        stated |= cast("dict[str, object]", restated)
+    elif _meeting_status(day) & _CANCELLED_BIT:
+        # Off again for the owner -- or on after all, when they were invited to all days since.
+        return None if later else {"Deleted": True}
+    else:
+        expanded = series_of(series)
+        if later and expanded and at and not names_occurrence(expanded, at):
+            return None  # the series has no such day any more
+        own = _load_exceptions_json(_prop_value(day, EXCEPTIONS_KEY)).get(instance)
+        said = cast("dict[str, object]", own) if isinstance(own, dict) else {}
+        # Only what differs from the series: a day that repeats the title or the place follows
+        # them no more when the organizer changes them for all days.
+        same = {"Subject": series.subject, "Location": _cal_prop(series, "Location")}
+        stated |= {k: v for k, v in said.items() if k not in times and same.get(k) != v}
+        if times != pattern:
+            stated |= times
+        all_day = _cal_prop(day, "AllDayEvent") or "0"
+        if all_day != (_cal_prop(series, "AllDayEvent") or "0"):
+            stated["AllDayEvent"] = all_day
+    if stated.get("Deleted"):
+        return stated
+    if times == {**pattern, **{tag: stated[tag] for tag in times if tag in stated}}:
+        if (_cal_prop(day, "ResponseType") or "5") != "5":
+            kept = _ANSWER_TAGS
+        else:  # (Tentative, or Free where the organizer intends that, is nobody's choice)
+            unanswered = "0" if _cal_prop(day, "IntendedBusyStatus") == "0" else "1"
+            kept = ("BusyStatus",) if _cal_prop(day, "BusyStatus") != unanswered else ()
+        stated |= {tag: value for tag in kept if (value := _cal_prop(day, tag)) is not None}
+        alert = _cal_prop(day, "Reminder")
+        if alert is not None and alert != _cal_prop(series, "Reminder"):
+            stated["Reminder"] = alert
+    privacy = _cal_prop(day, "Sensitivity") or "0"
+    if privacy != "0" and privacy != _cal_prop(series, "Sensitivity"):
+        stated["Sensitivity"] = privacy
+    return stated or None
 
 
 def _is_resend(
@@ -1554,17 +2224,15 @@ def _is_resend(
     """Whether the invitation adds nothing to the calendar copy already held.
 
     Every Calendar value the rebuild would write (the DtStamp aside -- it is "now" each time -- and
-    the organizer's DTSTAMP, which says when it was sent, not what) is already on the copy, the
-    title, the notes and the guest list are the same, and the series exceptions would merge to
-    what is stored. Values on the copy that the invite does not write -- the user's own alert --
-    do not matter: they are not touched either way.
+    the organizer's DTSTAMP and the versions of single days, which say when it was sent, not what)
+    is already on the copy, the title, the notes and the guest list are the same, and the series
+    exceptions would merge to what is stored. Values on the copy that the invite does not write --
+    the user's own alert -- do not matter: they are not touched either way.
     """
     held = {p.prop_key: p.value_text for p in existing.properties}
-    if any(
-        held.get(p.prop_key) != p.value_text
-        for p in props
-        if p.prop_key not in ("eas:Calendar:DtStamp", "eas:Calendar:_dtstamp")
-    ):
+    when = {"eas:Calendar:DtStamp", "eas:Calendar:_dtstamp"}
+    when |= {INSTANCE_SEQUENCE_KEY, INSTANCE_STAMP_KEY}
+    if any(held.get(p.prop_key) != p.value_text for p in props if p.prop_key not in when):
         return False
     text = calendar_copy_text(request_item)
     if (
@@ -1597,15 +2265,17 @@ def _address_domain(address: str) -> str:
 
 def _held_copy(session: Session, mailbox: Mailbox, event: dict[str, str]) -> Item | None:
     """The mailbox's copy of the meeting this message is about that an invitation placed, or None
-    (no UID, no copy, or the mailbox's own meeting)."""
+    (no UID, no copy, or the mailbox's own meeting).
+
+    Asked for who organizes the meeting, which is one answer for a series and all its days: where
+    only other days of it are held (:func:`orphan_instance`), one of those answers."""
     uid = event.get("uid", "")
-    if not uid:
-        return None
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
-    held = meeting_by_uid(session, calendar, uid) if calendar is not None else None
-    if held is None or not _meeting_status(held) & _RECEIVED_BIT:
+    if not uid or calendar is None:
         return None
-    return held
+    about = meeting_by_uid(session, calendar, uid, day=DayName.in_event(event))
+    copies = [about] if about is not None else meetings_by_uid(session, calendar, uid)
+    return next((held for held in copies if _meeting_status(held) & _RECEIVED_BIT), None)
 
 
 def _from_organizer(
@@ -2434,19 +3104,19 @@ def store_delivery(
         # ONE occurrence (RECURRENCE-ID -- an organizer deleting a single instance, which
         # this server now sends) must NOT cancel the whole series: it is recorded as a
         # deleted exception on the series, which stays.
-        occurrences: list[str] = []
+        occurrences: dict[str, str] = {}
         if cancel.get("recurrenceid"):
-            named = cancel.get("recurrenceids") or cancel["recurrenceid"]
-            occurrences = named.split(",")
-            gone = _cancel_occurrences(
-                session, mailbox, item, occurrences, summary=cancel.get("summary", "")
-            )
+            for named, entry in _load_exceptions_json(cancel.get("exceptions")).items():
+                title = entry.get("Subject") if isinstance(entry, dict) else None
+                occurrences[named] = str(title or "")
+            gone = _cancel_occurrences(session, mailbox, item, occurrences)
             if gone is not None and wake is not None:
                 wake.append((mailbox.id, gone.folder.fid))
         else:
             _mark_appointment_cancelled(session, mailbox, item, summary=cancel.get("summary", ""))
-        if hooks:
+        if hooks and (occurrences or not cancel.get("recurrenceid")):
             # ...and the invitations it cancels leave the Inbox, as an update's predecessor does.
+            # (One that names an occurrence by what is no time cancels nothing.)
             retire_cancelled_requests(session, mailbox, item, occurrences)
     elif answer is not None and into_inbox and hooks:
         # An attendee's answer reaches the ORGANIZER's calendar: the meeting shows who accepted

@@ -34,6 +34,7 @@ from ... import appointments
 from ...appointments import finish_new_appointment, meeting_before_change, tell_attendees_of_change
 from ...content import allday, timefmt
 from ...content.recurrence import WEEKLY, Recurrence, in_the_weeks_of, nth_week
+from ...delivery import orphan_instance
 from ...meetings import (
     LOCATION_KEY,
     RECURRENCE_KEY,
@@ -282,6 +283,11 @@ def _find_ns(parent: Element, ns: str, tag: str) -> Element | None:
     return next((c for c in parent.children if c.ns == ns and c.tag == tag), None)
 
 
+#: The element that says which day an orphan instance is: of a Sync response alone ([MS-ASAIRS]
+#: 2.2.2.25). What a Search or an ItemOperations Fetch answers has no place for it.
+SYNC_ONLY = (AIRSYNCBASE, "InstanceId")
+
+
 def _canon_instance_id(text: str) -> str:
     """Canonicalize an ``airsyncbase:InstanceId`` to compact UTC (yyyyMMddTHHmmssZ).
 
@@ -300,6 +306,15 @@ def _canon_instance_id(text: str) -> str:
         except ValueError:
             continue
     return text
+
+
+def occurrence_named(item: Item, instance_id: str | None) -> str | None:
+    """The occurrence of the series ``item`` that a Change or a Delete names, None for a command
+    about the item itself: one that names none, or that names a single day of somebody's series by
+    the InstanceId that day is served with (:func:`~pyexchangeserver.delivery.orphan_instance`)."""
+    if not instance_id or orphan_instance(item) == _canon_instance_id(instance_id):
+        return None
+    return instance_id
 
 
 def _instance_id_to_dotted(key: str) -> str:
@@ -457,6 +472,12 @@ class CalendarClass:
             exceptions = self._serialize_exceptions(item)
             if exceptions is not None:
                 app.add(exceptions)
+        elif (day := orphan_instance(item)) is not None:
+            # One day of somebody's series, held without the series: its UID is the series', and
+            # [MS-ASAIRS] 2.2.2.25 has the server say which day it is, "a child element of the
+            # airsync:ApplicationData element in a Sync command response for an orphan instance".
+            # It is what a phone tells two such days apart by ([MS-ASEMAIL] 3.1.4.7).
+            app.add(Element(*SYNC_ONLY, text=_instance_id_to_dotted(day)))
         attendees = self._serialize_attendees(item)
         if attendees is not None:
             app.add(attendees)
@@ -628,6 +649,7 @@ class CalendarClass:
         if not instance_id:
             instance_el = app_data.find("InstanceId")  # find() is namespace-agnostic
             instance_id = instance_el.text if instance_el is not None else None
+        instance_id = occurrence_named(item, instance_id)
         if instance_id:
             self._update_occurrence(
                 session, item, instance_id, app_data, protocol_version=protocol_version

@@ -30,8 +30,8 @@ from typing import NamedTuple
 
 from sqlalchemy.orm import Session
 
-from .content.recurrence import parse_instant
-from .delivery import meeting_message_is_out_of_date
+from .content.recurrence import canonical_instance_id, parse_instant
+from .delivery import meeting_message_is_out_of_date, orphan_instance, standing_days_of
 from .meetings import (
     MEETING_REQUEST_CLASS,
     RECURRENCE_KEY,
@@ -183,11 +183,20 @@ def answer_invitation(
     Then the REPLY (only when it is mailed or filed: ``reply.send`` or ``reply.save_to``), the
     COUNTER, the request leaves the Inbox, a decline removes the calendar copy (an accept or maybe
     makes or refreshes it), and an answer given on the calendar copy retires the requests waiting
-    in the Inbox for that meeting. Whether the target is the calendar copy and its UID are read
-    once, before any write (a decline removes the copy).
+    in the Inbox for that meeting -- for that very day, where the copy is one single day of a
+    series (:func:`~pyexchangeserver.delivery.orphan_instance`): the invitations to other days
+    wait for answers of their own. Whether the target is the calendar copy, its UID and its day
+    are read once, before any write (a decline removes the copy). ``instance`` may name the day
+    such a copy is: that is the copy itself.
+
+    An invitation that names several single days is answered for each that still stands
+    (:func:`~pyexchangeserver.delivery.standing_days_of`): every one has a REPLY and a calendar copy
+    of its own.
     """
     response_type, partstat, makes_copy = response
     counter = reply.counter if reply.send else None
+    if instance is not None and orphan_instance(target) == canonical_instance_id(instance):
+        instance = None
     if instance is not None:
         if target.message_class.startswith(MEETING_REQUEST_CLASS):
             return AnswerOutcome(Refusal.OCCURRENCE_ON_REQUEST)
@@ -221,30 +230,35 @@ def answer_invitation(
     if makes_copy and calendar is None:  # pragma: no cover - default folders always exist
         return AnswerOutcome(Refusal.NO_CALENDAR)
     from_calendar = not target.message_class.startswith(MEETING_REQUEST_CLASS)
-    uid = calendar_prop(target, "UID")
+    uid, day = calendar_prop(target, "UID"), orphan_instance(target)
+    invited = standing_days_of(target)
     if reply.send or reply.save_to is not None:
-        enqueue_reply(
-            session,
-            mailbox,
-            target,
-            partstat,
-            device_id=reply.device_id,
-            comment=reply.comment,
-            send=reply.send,
-            save_to=reply.save_to,
-            prepared=reply.prepared,
-        )
+        for one in invited:
+            enqueue_reply(
+                session,
+                mailbox,
+                target,
+                partstat,
+                device_id=reply.device_id,
+                comment=reply.comment,
+                send=reply.send,
+                save_to=reply.save_to,
+                prepared=reply.prepared if len(invited) == 1 else None,
+                day=one if one is not target else None,
+            )
     if counter is not None:
         enqueue_counter(
             session, mailbox, target, *counter, device_id=reply.device_id, partstat=partstat
         )
     retire_meeting_request(session, mailbox, target)
     copy: Item | None = None
-    if makes_copy:
-        assert calendar is not None  # (refused above without one)
-        copy = materialise_appointment(session, calendar, target, response_type)
-    else:
-        decline_appointment(session, calendar, target)
+    for one in invited:
+        if not makes_copy:
+            decline_appointment(session, calendar, one)
+        elif calendar_prop(one, "StartTime") and calendar_prop(one, "EndTime"):
+            assert calendar is not None  # (refused above without one)
+            made = materialise_appointment(session, calendar, one, response_type)
+            copy = copy or made
     if from_calendar:
-        retire_invitations_for(session, mailbox, uid)
+        retire_invitations_for(session, mailbox, uid, day)
     return AnswerOutcome(copy=copy)

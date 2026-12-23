@@ -24,10 +24,30 @@ each of them, and so do we. `meeting_by_uid` in `delivery.py` looks for the seri
 for the item of that very day. A message about the whole series has no copy while only single
 days are held.
 
+A day is found by its exact original start, and failing that by its date. The date is all that
+Exchange goes by, and an organizer who moves the whole series, or makes it all-day, names each
+day anew. An organizer who writes in UTC doesn't say where the date changes, so there we look
+for a day less than twelve hours away. Two meetings of one series on the same date can be mixed
+up this way. We know no calendar program that makes such a series.
+
 When the invitation to the series arrives, those days become exceptions of it and keep their
-answers. A day the series' message doesn't mention stays as the guest knew it, even when the
-message is newer. Some organizers' programs list every changed day in that message, others send
-each day separately, so silence says nothing. A day it does mention follows the later message.
+answers. An exception can't hold files or categories, so the series gets them. A day the series'
+message doesn't mention stays as the guest knew it, even when the message is newer. Some
+organizers' programs list every changed day in that message, others send each day separately, so
+silence says nothing. A day it does mention follows the later message.
+
+Every changed day has a `SEQUENCE` and a `DTSTAMP` of its own, also when it's listed beside the
+series in one message. The copy of a series remembers them for each day. An older message can't
+bring back a day the organizer took out, while a guest can still accept a day they declined
+themselves. Programs differ in what they write there, so a message counts as old only when it's
+older by one of the two and not newer by the other. Where they disagree, the message that
+arrived last counts. A message about the series that leaves a day at its time doesn't replace
+that day's own invitation, which may still wait for an answer.
+
+A series that was cancelled for a guest stays on their calendar until they remove it. An
+invitation to one of its days that was sent afterwards gets an event of its own beside it. If
+that invitation overtakes the cancellation, the day goes with the series, and its invitation
+waits in the Inbox.
 
 The iPhone is told which day an item is through `airsyncbase:InstanceId`. A command that names
 the day this way means the item itself.

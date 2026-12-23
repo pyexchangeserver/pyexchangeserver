@@ -155,6 +155,62 @@ def test_a_series_of_all_day_events_keys_its_exceptions_by_date() -> None:
     assert one["dtstart"] == "20261026T000000Z"
 
 
+FLAG = "X-MICROSOFT-CDO-ALLDAYEVENT:TRUE"
+
+
+@pytest.mark.parametrize(
+    ("lines", "named"),
+    [
+        # One day of a timed series is made an all-day event: the day is still named by the time
+        # the series has.
+        pytest.param(
+            ("RECURRENCE-ID:20261025T090000Z", "DTSTART;VALUE=DATE:20261025",
+             "DTEND;VALUE=DATE:20261026"),
+            "20261025T090000Z", id="a date, the name in UTC",
+        ),
+        pytest.param(
+            ("RECURRENCE-ID;TZID=Europe/London:20261018T090000",
+             "DTSTART;TZID=Europe/London:20261018T000000",
+             "DTEND;TZID=Europe/London:20261019T000000"),
+            "20261018T080000Z", id="midnights and the name in a zone",
+        ),
+        pytest.param(
+            ("RECURRENCE-ID;TZID=Asia/Singapore:20261025T090000", "DTSTART;VALUE=DATE:20261025",
+             "DTEND;VALUE=DATE:20261026"),
+            "20261025T010000Z", id="an hour past midnight in UTC, nine in Singapore",
+        ),
+        pytest.param(
+            ("RECURRENCE-ID:20261025T230000Z", "DTSTART;VALUE=DATE:20261025",
+             "DTEND;VALUE=DATE:20261026"),
+            "20261025T230000Z", id="...and seven in the evening in New York",
+        ),
+        # A day of a series of all-day events that is spelled in date-times.
+        pytest.param(
+            ("RECURRENCE-ID;TZID=Europe/London:20261018T000000",
+             "DTSTART;TZID=Europe/London:20261020T000000",
+             "DTEND;TZID=Europe/London:20261021T000000"),
+            "20261018T000000Z", id="a series of midnights",
+        ),
+        pytest.param(
+            ("RECURRENCE-ID:20261018T230000Z", "DTSTART:20261026T000000Z",
+             "DTEND:20261027T000000Z"),
+            "20261019T000000Z", id="...in UTC, moved over the change of the clocks",
+        ),
+        pytest.param(
+            ("RECURRENCE-ID:20261017T230000Z", "DTSTART;TZID=Europe/London:20261018T000000",
+             "DTEND;TZID=Europe/London:20261019T000000"),
+            "20261018T000000Z", id="...the name in UTC, the times in a zone",
+        ),
+    ],
+)  # fmt: skip
+def test_the_name_of_an_all_day_day_is_the_series(lines: tuple[str, ...], named: str) -> None:
+    """[MS-OXCICAL] 2.1.3.1.1.20.20: a RECURRENCE-ID is a date when the recurring PARENT is
+    all-day; the flag is of the one day."""
+    data = parse_vcalendar(_vevent(FLAG, *lines))
+    assert (data["allday"], data["recurrenceid"]) == ("1", named)
+    assert data["dtstart"].endswith("T000000Z")
+
+
 def test_a_flagged_series_is_keyed_by_date_too() -> None:
     data = parse_vcalendar(
         _vevent(

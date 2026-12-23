@@ -1415,6 +1415,10 @@ def _slug(text: str) -> str:
 #: The 49 scenarios that store a calendar item were recorded again on fc2b107: a calendar item is
 #: stored read since the read-flag fix (Exchange stores them so), and that is the only difference
 #: from their 2fee556 dumps (is_read on the IPM.Appointment rows).
+#: "series: update restates the edited occurrences" was recorded again when a message about a whole
+#: series began to be stored with the version of each day it names: ``_instance_seq`` and
+#: ``_instance_stamp`` on the organizer's Sent copy, on the guest's mail and in the guest's calendar
+#: are the only difference.
 GOLDEN29: dict[tuple[str, str], str] = {
     ("eas_meeting_29", "add a meeting"): "61d2b4c66b459acee0c62c8f",
     ("eas_meeting_29", "add a meeting with html notes"): "6d757450b347581bd4fc5b3a",
@@ -1464,7 +1468,7 @@ GOLDEN29: dict[tuple[str, str], str] = {
     (
         "ews_meeting_29",
         "series: update restates the edited occurrences",
-    ): "0c7de8a848a317658d3abce3",
+    ): "71d5fc17d5563632e3b834a4",
     ("ews_meeting_29", "two meetings in one request"): "ffa596f774b429bfbdb020a8",
     ("ews_meeting_29", "two updates in a row"): "ed5c0809bd18ff5e5048aeff",
     ("ews_meeting_29", "update that adds and removes attendees"): "0371fdd4c1c6e47103fb7027",

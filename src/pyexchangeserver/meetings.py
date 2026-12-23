@@ -66,7 +66,6 @@ from .content.recurrence import (
     last_start_bound,
     parse_instant,
     recurrences_equal,
-    same_series,
     starting_date,
     to_rrule,
 )
@@ -79,14 +78,20 @@ from .content.wintz import (
     tzid_for,
 )
 from .delivery import (
+    DayName,
     PreparedDelivery,
+    SeriesKept,
+    absorb_single_days,
     calendar_copy_subject,
     calendar_copy_text,
-    first_day_of,
+    copy_about,
     guest_recipients,
     meeting_by_uid,
+    orphan_instance,
     prepare_delivery,
-    restated_exceptions,
+    put_the_day_on,
+    repeats,
+    spoken_of,
     store_delivery,
 )
 from .store import (
@@ -251,6 +256,7 @@ _CARRIED = (
     # The organizer's own TZID spelling, and which occurrence a one-occurrence REQUEST is about:
     # the REPLY to either names the occurrence in the organizer's form (enqueue_reply).
     "_tzid",
+    "_name_zone",
     "RecurrenceId",
     # What the invite carried for the attendee's copy: its reminder and privacy class, and when
     # the organizer sent it (the second key of the iTIP order, after SEQUENCE).
@@ -1514,6 +1520,12 @@ class _Form:
     vtimezone: list[str] | None = None
     #: The zone ``rules`` came from: its own rules of each year do the arithmetic.
     zone: CalendarZone | None = None
+    #: Whether an all-day event is one day of a series that is not: its name is a time then.
+    named_by_hour: bool = False
+
+    def spell_name(self, compact: str) -> str:
+        """The original start of the one day this is about, as its RECURRENCE-ID says it."""
+        return replace(self, all_day=self.all_day and not self.named_by_hour).spell(compact)
 
     def spell(self, compact: str) -> str:
         """One compact UTC instant in this form."""
@@ -1534,8 +1546,16 @@ def _form_of(item: Item) -> _Form:
     instance by the RECURRENCE-ID the REQUEST used), whatever the same zone is called elsewhere.
     """
     if calendar_prop(item, "AllDayEvent") == "1":
-        return _Form(all_day=True)
-    tz_blob = calendar_prop(item, "Timezone")
+        day = calendar_prop(item, "RecurrenceId")
+        if day is None or day.endswith("T000000Z"):
+            return _Form(all_day=True)
+        zone = _form_in_zone(item, calendar_prop(item, "_name_zone"))
+        return replace(zone, all_day=True, named_by_hour=True)
+    return _form_in_zone(item, calendar_prop(item, "Timezone"))
+
+
+def _form_in_zone(item: Item, tz_blob: str | None) -> _Form:
+    """The wall time of ``tz_blob``, under the TZID ``item``'s organizer wrote; UTC without one."""
     if not tz_blob:
         return _Form()
     try:
@@ -2381,14 +2401,16 @@ def export_vcalendar(item: Item, organizer: Party) -> str:
     """The iCalendar text of an appointment as it stands: what ``t:MimeContent`` of a calendar item
     carries ([MS-OXWSCORE] R23091), built with the writer the invitations use.
 
-    One VEVENT, in UTC (an all-day event as dates, a recurring one with its RRULE). A meeting that
-    lists attendees is a REQUEST, anything else a PUBLISH ([RFC 5546] 1.4). It queues and mails
-    nothing, and does not touch the item.
+    One VEVENT, in UTC (an all-day event as dates, a recurring one with its RRULE, a single day of
+    somebody's series with its RECURRENCE-ID). A meeting that lists attendees is a REQUEST, anything
+    else a PUBLISH ([RFC 5546] 1.4). It queues and mails nothing, and does not touch the item.
     """
     rec_json = _prop(item, RECURRENCE_KEY)
     rrule = to_rrule(Recurrence.from_json(rec_json)) if rec_json else None
     dtstart, dtend = item_times(item)
+    day = orphan_instance(item)
     if calendar_prop(item, "AllDayEvent") == "1":
+        day = day.removesuffix("T000000Z") if day else None
         dtstart, dtend, *_ = _respelled(
             lambda compact: compact[:8], True, dtstart, dtend, None, [], []
         )
@@ -2405,6 +2427,7 @@ def export_vcalendar(item: Item, organizer: Party) -> str:
         location=location_text(item),
         description=description_text(item),
         rrule=rrule,
+        recurrence_id=day,
         busy_status=int(calendar_prop(item, "BusyStatus") or "2"),
         method="REQUEST" if attendees else "PUBLISH",
         all_day=calendar_prop(item, "AllDayEvent") == "1",
@@ -2795,6 +2818,7 @@ def appointment_properties(request: Item, response_type: int) -> list[ItemProper
     exceptions = _prop(request, EXCEPTIONS_KEY)
     if exceptions is not None:
         props.append(_uni(EXCEPTIONS_KEY, exceptions))
+    props.extend(spoken_of(request))
     # The importance the invitation states travels with the other facts of the meeting.
     importance = _prop(request, _IMPORTANCE_NAME_KEY)
     if importance in _IMPORTANCE_BY_NAME_ROWS:
@@ -2820,15 +2844,18 @@ def appointment_properties(request: Item, response_type: int) -> list[ItemProper
     return props
 
 
-def existing_appointment(session: Session, calendar: Folder, uid: str | None) -> Item | None:
+def existing_appointment(
+    session: Session, calendar: Folder, uid: str | None, day: DayName | None = None
+) -> Item | None:
     """The calendar's copy of the meeting with this UID (a prior response's copy), or None.
 
     The attendee's copy of someone else's meeting -- else the mailbox's own meeting, which an
     answer must recognise to leave alone. Never a user-authored appointment that shares the UID
     (:func:`pyexchangeserver.delivery.meeting_by_uid`): answering, declining or refreshing the
-    copy of an invitation must not touch it.
+    copy of an invitation must not touch it. ``day`` is the day the message names, if it is
+    about one day of a series: the copy is then the series, or the item of that very day.
     """
-    return meeting_by_uid(session, calendar, uid)
+    return meeting_by_uid(session, calendar, uid, day=day)
 
 
 def organizers_meeting(session: Session, calendar: Folder, uid: str | None) -> Item | None:
@@ -2858,9 +2885,7 @@ def refresh_appointment(
     predicate); a rewritten pattern or moved start drops them for request-only.
     """
     # Snapshot the exception/series fields BEFORE the strip makes them unreadable.
-    stored_exceptions = _prop(existing, EXCEPTIONS_KEY)
-    stored_recurrence = _prop(existing, RECURRENCE_KEY)
-    stored_start = calendar_prop(existing, "StartTime")
+    kept_series = SeriesKept.of(existing)
     new_props = appointment_properties(request, response_type)
     # Snapshot the title, the body columns and the guest list too (existing may *be* request --
     # see docstring), so a re-sent invite's new description / Join link / guests are carried onto
@@ -2891,17 +2916,10 @@ def refresh_appointment(
     existing.subject = text.subject
     if guests:  # the invite's guest list replaces the one the copy listed
         existing.recipients[:] = guests
-    if stored_exceptions is not None and same_series(
-        stored_recurrence,
-        _prop(existing, RECURRENCE_KEY),
-        stored_start,
-        calendar_prop(existing, "StartTime"),
-        starting=first_day_of(existing),
-    ):
-        # existing | request, request winning per canonical InstanceId -- but their own answer to
-        # an occurrence the request's restated override does not move stays.
-        merged = restated_exceptions(stored_exceptions, _prop(existing, EXCEPTIONS_KEY))
-        _set_prop_by_key(existing, EXCEPTIONS_KEY, json.dumps(merged))
+    # existing | request, request winning per canonical InstanceId -- but their own answer to an
+    # occurrence the request's restated override does not move stays, and so does what the
+    # organizer has said of one occurrence since that request.
+    kept_series.put_back(existing, arrives=False)
     update_item(  # bumps change_number so the client re-syncs it
         session,
         existing,
@@ -3045,11 +3063,12 @@ def materialise_appointment(
 ) -> Item:
     """Create (or refresh) the attendee's calendar appointment for an invite.
 
-    Same UID already on the calendar (a re-response, or an updated invite):
+    Same meeting already on the calendar (a re-response, or an updated invite):
     refresh ALL fields from the new request, not just ResponseType, so a
-    rescheduled meeting's new time/location is applied.
+    rescheduled meeting's new time/location is applied. A series takes in the single days of it
+    the calendar held until now (:func:`~pyexchangeserver.delivery.absorb_single_days`).
     """
-    existing = existing_appointment(session, calendar, calendar_prop(request, "UID"))
+    existing = copy_about(session, calendar, request)
     if existing is not None:
         if existing is not request and is_organizer_meeting(existing):
             # The meeting is this mailbox's own (the invitation is a copy of it that looped
@@ -3060,12 +3079,14 @@ def materialise_appointment(
             # An answer to a REQUEST for ONE occurrence belongs to that occurrence: rebuilding the
             # copy from it would replace the whole series by that single instance.
             instance_id = calendar_prop(request, "RecurrenceId") or ""
+            put_the_day_on(existing, request)
             record_occurrence_response(session, existing, instance_id, response_type)
             return existing
         refresh_appointment(session, existing, request, response_type)
+        absorb_single_days(session, existing, request)
         return existing
     text = calendar_copy_text(request)
-    return create_item(
+    created = create_item(
         session,
         folder=calendar,
         message_class="IPM.Appointment",
@@ -3080,13 +3101,15 @@ def materialise_appointment(
         recipients=guest_recipients(request, calendar.mailbox),
         properties=appointment_properties(request, response_type),
     )
+    absorb_single_days(session, created, request)
+    return created
 
 
 def decline_appointment(session: Session, calendar: Folder | None, request: Item) -> None:
     """Remove any calendar appointment a prior accept of this invite created."""
     if calendar is None:
         return
-    existing = existing_appointment(session, calendar, calendar_prop(request, "UID"))
+    existing = copy_about(session, calendar, request)
     if existing is None:
         return
     if existing is not request and is_organizer_meeting(existing):
@@ -3495,6 +3518,7 @@ def enqueue_reply(
     save_to: Folder | None = None,
     always: bool = False,
     prepared: PreparedReply | None = None,
+    day: Item | None = None,
 ) -> Item | None:
     """Queue the iMIP REPLY carrying the responder's PARTSTAT to the organizer.
 
@@ -3508,7 +3532,8 @@ def enqueue_reply(
     ``occurrence`` names the occurrence an answer from the series' Calendar copy is for. Without
     it, ``request`` may itself be a REQUEST for one occurrence (see :func:`_answered_occurrence`);
     otherwise this answers the whole meeting. ``request`` is the invitation, or the attendee's
-    calendar copy of it.
+    calendar copy of it; ``day`` is the one of the several days it names that this REPLY is about
+    (:func:`~pyexchangeserver.delivery.single_days_of`), and what the REPLY says is said by that.
 
     The REPLY's SUMMARY is the meeting's title as the INVITE gave it, not the Subject of the mail
     that carried it (Google's "Invitation: X @ Tue ..." would come back as "Accepted: Invitation:
@@ -3543,7 +3568,7 @@ def enqueue_reply(
     message of an answer that is also filed beside (``save_to``: the item is returned) is composed
     here when none stands.
     """
-    facts = reply_facts(mailbox, request, partstat, occurrence=occurrence)
+    facts = reply_facts(mailbox, day or request, partstat, occurrence=occurrence)
     if facts is None:
         return None
     if send and not always and not reply_wanted(mailbox, request):
@@ -3608,12 +3633,10 @@ def _in_form(
     zone has no wall clock for) leaves all three in UTC, as :func:`enqueue_invite` does."""
     form = _form_of(request)
     try:
-        start, end, instance, _removed, _overrides = _respelled(
-            form.spell, form.all_day, dtstart, dtend, recurrence_id, (), ()
-        )
+        start, end, *_rest = _respelled(form.spell, form.all_day, dtstart, dtend, None, (), ())
+        return start, end, form.spell_name(recurrence_id), form
     except ValueError:
         return dtstart, dtend, recurrence_id, _Form()
-    return start, end, instance or recurrence_id, form
 
 
 def enqueue_counter(
@@ -3940,7 +3963,9 @@ def calendar_item_ics(
 
     ``instance_id`` (compact or dotted UTC) names ONE occurrence of a recurring item: its VEVENT
     carries the RECURRENCE-ID, the occurrence's own edits, and no RRULE. Without it a recurring
-    item goes out whole, with the edits and removals of its occurrences restated.
+    item goes out whole, with the edits and removals of its occurrences restated. A single day of a
+    series that this mailbox is invited to carries its RECURRENCE-ID too: without it the message
+    would be about the whole series.
     """
     from .occurrences import series_of  # lazy: occurrences imports this module
 
@@ -3981,11 +4006,15 @@ def calendar_item_ics(
         rrule = None
     elif rrule:
         overrides, removed = _series_edits(item, busy_status)
+    else:
+        recurrence_id = orphan_instance(item)
     form = _form_of(item)  # a series, an occurrence, an all-day event or a one-off in a zone
     try:
-        dtstart, dtend, recurrence_id, removed, overrides = _respelled(
-            form.spell, form.all_day, dtstart, dtend, recurrence_id, removed, overrides
+        named = form.spell_name(recurrence_id) if recurrence_id else None
+        dtstart, dtend, _none, removed, overrides = _respelled(
+            form.spell, form.all_day, dtstart, dtend, None, removed, overrides
         )
+        recurrence_id = named
     except ValueError:  # a time the zone has no wall clock for: send the instants as UTC
         form = _Form()
     if form.all_day:
@@ -4087,12 +4116,12 @@ def auto_accept_resource(
     calendar = folder_by_role(session, mailbox.id, SpecialFolder.CALENDAR)
     if calendar is None:  # pragma: no cover - default folders always exist
         return
-    held = existing_appointment(session, calendar, uid)
+    held = copy_about(session, calendar, request)
     if held is not None and is_organizer_meeting(held):
         return  # a meeting this mailbox organizes is never booked over by an invitation to it
     if override_only:
         existing = held
-        if existing is not None:
+        if existing is not None and repeats(existing):
             # Fold the moved/edited occurrence into the room's existing booking
             # without touching its recurrence/scalars, then re-confirm ACCEPTED.
             merged = _merge_exceptions(

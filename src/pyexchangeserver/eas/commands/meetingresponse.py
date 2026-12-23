@@ -65,7 +65,7 @@ from ...meetings import (
 from ...smtp.submission import HUGE_SEND_BYTES, large_message_slot
 from ...store import Item, Mailbox, SpecialFolder, User
 from ...store.service import folder_by_role
-from ..dataclasses.calendar import server_sends_meeting_mail
+from ..dataclasses.calendar import occurrence_named, server_sends_meeting_mail
 from ..dataclasses.datatypes import parse_int
 from ..protocol import version_at_least
 from ..query import EasQuery
@@ -308,10 +308,12 @@ def _resolve(session: Session, user: User, req: Element) -> Element | _Resolved:
     ):
         return _result(request_id, "2")
     if instance_el is not None and instance_el.text:
-        if INSTANCE_ID_RE.fullmatch(instance_el.text) is None:
-            # Not a UTC dateTime with the punctuation: Status 104 (R3195).
+        named = occurrence_named(request_item, instance_el.text)
+        if named is not None and INSTANCE_ID_RE.fullmatch(named) is None:
+            # Not a UTC dateTime with the punctuation: Status 104 (R3195). (A single day named as
+            # such is the item itself, however its name is written: a phone writes it without.)
             return _result(request_id, "104")
-        return _Resolved(request_id, mailbox, request_item, response, instance_el.text)
+        return _Resolved(request_id, mailbox, request_item, response, named)
     return _Resolved(request_id, mailbox, request_item, response, None)
 
 

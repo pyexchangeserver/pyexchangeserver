@@ -70,7 +70,7 @@ from ..content.recurrence import (
     stated,
 )
 from ..content.textconv import html_to_text, text_to_html
-from ..delivery import meeting_message_is_out_of_date
+from ..delivery import calendar_copy_of, meeting_message_is_out_of_date, orphan_instance
 from ..eas.dataclasses.calendar import RECURRENCE_KEY, deleted_instances
 from ..eas.dataclasses.contacts import normalize_picture_base64
 from ..eas.dataclasses.email import FLAG_KEY, MEETING_MESSAGE_TYPE_KEY
@@ -85,7 +85,6 @@ from ..meetings import (
     RESPONSE_TENTATIVE,
     attendee_proposals,
     calendar_prop,
-    existing_appointment,
     is_organizer_meeting,
     item_importance,
     location_text,
@@ -1048,7 +1047,7 @@ def _requested_response(request: Item) -> int | None:
     """:func:`_copy_response` for a stored meeting request message (None: its copy is gone -- a
     declined meeting is removed from the calendar -- so it says nothing)."""
     values = _property_values(request)
-    copy = _associated_calendar_item(request, values.get(fieldmaps.CALENDAR_UID))
+    copy = calendar_copy_of(request)
     return _copy_response(copy, values) if copy is not None else None
 
 
@@ -1338,6 +1337,15 @@ def _enhanced_location_fragments(
     return [element] if element is not None else []
 
 
+def _orphan_start(item: Item, stored: dict[str, str | None]) -> datetime | None:
+    """Where the series put the one day of it that ``item`` is, as the instant EWS speaks (the
+    local midnight of an all-day event's date); None for any other item."""
+    day = orphan_instance(item)
+    if day is not None and stored.get(fieldmaps.CALENDAR_ALL_DAY) == "1":
+        day = allday.to_instant(day, _stored_zone(stored))
+    return parse_instant(day)
+
+
 def _calendar_fields(
     item: Item,
     generation: int = 2013,
@@ -1366,12 +1374,13 @@ def _calendar_fields(
     if own_location is not None:
         values[fieldmaps.CALENDAR_EFF_LOCATION_KEY] = own_location
     parts: list[str] = []
+    # The day of its series an occurrence is; so is an item that is one day of somebody's series,
+    # held without the series: another day of it has the same UID.
+    day = occurrence.original_instant if occurrence is not None else _orphan_start(item, stored)
     for field in fieldmaps.CALENDAR_FIELDS:
         parts.extend(_mapped_fields(values, (field,)))
-        if occurrence is not None and field.field == "UID":
-            parts.append(
-                f"<t:RecurrenceId>{_iso_utc(occurrence.original_instant)}</t:RecurrenceId>"
-            )
+        if day is not None and field.field == "UID":
+            parts.append(f"<t:RecurrenceId>{_iso_utc(day)}</t:RecurrenceId>")
         elif occurrence is not None and field.field == "End":
             parts.append(
                 f"<t:OriginalStart>{_iso_utc(occurrence.original_instant)}</t:OriginalStart>"
@@ -1518,25 +1527,6 @@ def _range_date(compact: str | None, zone: CalendarZone | None) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-def _associated_calendar_item(item: Item, uid: str | None) -> Item | None:
-    """The mailbox's Calendar appointment sharing the request's UID, or None.
-
-    A prior Accept/TentativelyAccept (either protocol) materialised the copy.
-    The lookup runs through the item's own session — every serialized item is
-    session-attached — so :func:`serialize_item` keeps its session-free
-    signature.
-    """
-    if not uid:
-        return None
-    session = object_session(item)
-    if session is None:  # pragma: no cover - serialized items are session-attached
-        return None
-    calendar = folder_by_role(session, item.mailbox_id, SpecialFolder.CALENDAR)
-    if calendar is None:  # pragma: no cover - default folders always exist
-        return None
-    return existing_appointment(session, calendar, uid)
-
-
 @dataclass(slots=True)
 class _Meeting:
     """What one stored meeting message says about its meeting, read once per serialization."""
@@ -1567,7 +1557,7 @@ def _meeting(c: _Ctx) -> _Meeting:
         return cached
     values = _property_values(c.item)
     uid = values.get(fieldmaps.CALENDAR_UID)
-    copy = _associated_calendar_item(c.item, uid)
+    copy = calendar_copy_of(c.item)  # (the appointment a meeting message is about)
     # What says whether the meeting is all-day, and where: the message's own rows -- the copy in
     # the ORGANIZER's Sent Items taking the zone of the organizer's own meeting when the
     # invitation (VALUE=DATE) named none, so that both read the same instants -- or, for a message
