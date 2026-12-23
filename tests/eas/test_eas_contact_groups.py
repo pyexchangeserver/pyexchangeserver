@@ -208,7 +208,7 @@ async def test_deleting_a_group_still_reaches_the_device_as_a_delete(eas: Fixtur
     assert _commands(collection) == [("Delete", str(group))]
 
 
-async def test_a_photo_over_48kb_is_left_out_of_the_contact(eas: Fixture) -> None:
+async def test_a_photo_over_48kb_is_not_given_to_the_phone(eas: Fixture) -> None:
     factory, _ = eas
     big = base64.b64encode(b"\xff\xd8" + b"\x00" * (100 * 1024)).decode("ascii")
     assert len(big) > PICTURE_MAX_BASE64
@@ -223,7 +223,10 @@ async def test_a_photo_over_48kb_is_left_out_of_the_contact(eas: Fixture) -> Non
     collection = await eas_client.sync(fid, key, body_type=1)
     data = _child(collection, "Commands", "Add", "ApplicationData")
     assert _text(data, "FileAs") == "Big Photo"  # the contact is served
-    assert data.find("Picture") is None  # without the photo it may not hold
+    # Without the photo it may not hold, and told so: a Picture that is left out means "unchanged"
+    # ([MS-ASCMD] 2.2.3.24) to a phone that has an older one.
+    picture = data.find("Picture")
+    assert picture is not None and not picture.text
 
 
 async def test_a_photo_within_48kb_is_still_served(eas: Fixture) -> None:

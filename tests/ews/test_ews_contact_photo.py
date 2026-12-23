@@ -643,7 +643,8 @@ async def test_delete_attachment_photo_clears_bag(ews: Fixture) -> None:
     assert root.get("RootItemId") == item_id
     assert root.get("RootItemChangeKey")
 
-    assert _picture_bag(factory) is None
+    # An empty value, as when a phone clears its photo: that is how the phones are told of it.
+    assert _picture_bag(factory) == ""
     with session_scope(factory) as session:
         item = session.scalar(select(Item).where(Item.message_class == "IPM.Contact"))
         assert item is not None
@@ -654,6 +655,9 @@ async def test_delete_attachment_photo_clears_bag(ews: Fixture) -> None:
     after_item = _single_item(after)
     assert after_item.find(_t("Attachments")) is None
     assert after_item.find(_t("HasPicture")) is None
+    # Nor is there anything left to delete.
+    (again,) = await ews_client.delete_attachment(attachment_id)
+    assert again.get("ResponseClass") == "Error"
 
 
 async def test_normal_file_attachment_create_delete_unchanged(ews: Fixture) -> None:

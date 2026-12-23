@@ -195,7 +195,7 @@ def _store_contact_photo(ctx: EwsContext, parent: Item, element: Element) -> str
     on the NORMALIZED form so a client's line-wrapped payload is not penalized for line
     breaks that carry no photo bytes. It is deliberately NOT EAS's 48 KB ([MS-ASCNTC]
     R384): macOS Contacts sets photos far larger, and refusing them left the Mac with an
-    error on every photo edit. The EAS serializer omits such a photo from what it sends
+    error on every photo edit. The EAS serializer sends an empty Picture for such a photo
     (:meth:`~pyexchangeserver.eas.dataclasses.contacts.ContactsClass.serialize`) and the
     EAS write guard still bounds what a device may send. An oversized OR non-base64
     payload is rejected and the bag left untouched; both surfaces share

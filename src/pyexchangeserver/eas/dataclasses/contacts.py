@@ -20,8 +20,9 @@ the ceiling and well-formedness check on every SUBSEQUENT edit of an existing
 contact — the common case, not the exception. A Change that OMITS
 ``<Picture>`` is unaffected (``keep_on_omit`` below ghosts it — ``update()``
 validates only when the element is actually present); an explicitly empty
-``<Picture/>`` remains the pre-existing "clear the photo" signal and needs no
-validation (empty is always in-bounds and trivially valid base64). Line-wrapped
+``<Picture/>`` is the "clear the photo" signal and needs no
+validation (empty is always in-bounds and trivially valid base64) -- unless the
+photo is one the device was never given (next). Line-wrapped
 base64 (xs:base64Binary's lexical space permits whitespace between quartets;
 MIME's 76-column wrapping is a common, fully conformant instance) is
 normalized — whitespace stripped — before either check, and the NORMALIZED
@@ -33,8 +34,10 @@ shared definition of both rules; the EWS contact-photo bridge's write side
 imports and applies the normalization and well-formedness rules too, so the three surfaces —
 which share the same bag — agree on what a well-formed photo is. They differ on size: a device
 may not SEND over PICTURE_MAX_BASE64, EWS accepts up to EWS_PHOTO_MAX_BASE64 (macOS Contacts
-sets photos far over 48 KB), and :meth:`ContactsClass.serialize` leaves a Picture over
-PICTURE_MAX_BASE64 out of what EAS serves. The read side
+sets photos far over 48 KB), and :meth:`ContactsClass.serialize` withholds a photo over
+PICTURE_MAX_BASE64: the device is told the contact has none. An iPhone sends the whole card with
+every edit, so it will say so too, and :meth:`ContactsClass.update` does not take that for "clear
+the photo". The read side
 (:func:`pyexchangeserver.ews.serializers._decode_contact_photo`) normalizes
 the same way before decoding (so a wrapped-but-valid legacy row still reads
 as a photo) and still degrades a genuinely undecodable bag to "no photo"
@@ -67,6 +70,7 @@ PT_UNICODE = 0x1F
 
 # The picture rules (the two limits and the base64 checks) are shared with EWS and the web UI:
 # they live in :mod:`pyexchangeserver.contactfields` and stay importable here.
+PICTURE_KEY = f"eas:{NS}:Picture"
 PICTURE_MAX_BASE64 = contactfields.PICTURE_MAX_BASE64
 EWS_PHOTO_MAX_BASE64 = contactfields.EWS_PHOTO_MAX_BASE64
 normalize_picture_base64 = contactfields.normalize_picture_base64
@@ -156,6 +160,11 @@ _FLAT = FlatDataClass(
 )
 
 
+def _withheld(picture: str | None) -> bool:
+    """Whether a stored photo is one a device is not given (:meth:`ContactsClass.serialize`)."""
+    return len(picture or "") > PICTURE_MAX_BASE64
+
+
 def _parse_container(app_data: Element, container_tag: str, child_tag: str) -> list[str] | None:
     """The container's child values, or None when the container is absent."""
     node = app_data.find(container_tag)
@@ -182,10 +191,13 @@ class ContactsClass:
         app = _FLAT.serialize(item, prefs)
         # [MS-ASCNTC] 2.2.2.58: the Picture MUST NOT exceed 48 KB of base64 content. A photo
         # a Mac set over EWS can be far larger; a client handed one it may not store rejects
-        # or drops the contact, so the rest of the contact is served and the photo is not.
+        # or drops the contact, so the rest of the contact is served and the photo is not. It is
+        # served EMPTY, not left out: a Picture that is not there means "unchanged" ([MS-ASCMD]
+        # 2.2.3.24), and a device that holds an older, smaller one would keep it and write it back
+        # over the new one with its next edit.
         picture = app.find("Picture")
-        if picture is not None and len(picture.text or "") > PICTURE_MAX_BASE64:
-            app.children.remove(picture)
+        if picture is not None and _withheld(picture.text):
+            picture.text = ""
         self._emit_container(app, item, "Categories", "Category", CATEGORIES_KEY)
         self._emit_container(app, item, "Children", "Child", CHILDREN_KEY)
         return app
@@ -257,10 +269,12 @@ class ContactsClass:
         A Change that OMITS ``<Picture>`` is unaffected here — ``Picture`` is
         in ``keep_on_omit``, so :func:`_FLAT.update` ghosts (keeps) the
         existing bag untouched, same as before this guard existed. An
-        explicitly empty ``<Picture/>`` is the pre-existing "clear the photo"
-        signal (stored as ``""``, which every reader already treats as no
+        explicitly empty ``<Picture/>`` is the "clear the photo"
+        signal (stored as ``""``, which every reader treats as no
         photo) and is left alone — empty is always in-bounds and trivially
-        valid base64, so validating it would be a no-op at best.
+        valid base64, so validating it would be a no-op at best. The
+        exception is a photo the device was never given (:func:`_withheld`):
+        the device only repeats what it was told, so the photo stays.
 
         A Change that CARRIES non-empty Picture text is validated exactly
         like :meth:`create`'s guard, and BEFORE any mutation — normalize,
@@ -286,6 +300,8 @@ class ContactsClass:
                 raise UnsupportedChangeError("Picture over 48 KB or not well-formed base64")
             picture.text = normalized
         before = {p.prop_key: p.value_text for p in item.properties}
+        if picture is not None and not picture.text and _withheld(before.get(PICTURE_KEY)):
+            app_data.children.remove(picture)
         _FLAT.update(session, item, app_data, supported)  # scalars + Body + ghosting
         if app_data.find("FileAs") is None:
             # A rename that states no FileAs (the iPhone's) moves the FileAs and DisplayName an

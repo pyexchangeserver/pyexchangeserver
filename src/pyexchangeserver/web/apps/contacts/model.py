@@ -1063,8 +1063,10 @@ def stored_changes(data: ContactInput, before: Mapping[str, str | None]) -> dict
         changes[key] = stored_date(day) if day else None
     if data.photo_action == "replace":
         changes[PICTURE] = normalize_picture_base64(data.photo)
-    elif data.photo_action == "remove":
-        changes[PICTURE] = None
+    elif data.photo_action == "remove" and PICTURE in before:
+        # Kept as an empty value, as when a phone clears it: every reader takes that for no photo,
+        # and it is how the next Sync tells the phones (a Picture that is not there is "unchanged").
+        changes[PICTURE] = ""
     merged = {k: v for k, v in before.items() if k not in MANAGED_KEYS}
     merged.update({k: v for k, v in changes.items() if v is not None})
     if data.file_as == FILE_AS_AUTO:

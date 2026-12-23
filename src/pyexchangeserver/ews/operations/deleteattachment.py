@@ -41,7 +41,7 @@ sentinel AttachmentId (:data:`..attachments.PHOTO_ATTACH_NUMBER`) names no
 Attachment row, only a Contact's ``eas:Contacts:Picture`` property-bag row
 (the same one the read bridge/EAS Sync read). A well-formed sentinel id whose
 resolved Contact carries a populated bag is handled BEFORE the normal
-``attachment_for_id`` resolution: the row is deleted and the parent touched.
+``attachment_for_id`` resolution: the row is kept, empty, and the parent touched.
 Any other id (bad, foreign, or a sentinel with no populated bag) falls
 through unchanged to the existing path — MS-OXWSATT S01_TC13's bad-id error
 shape stays untouched.
@@ -99,7 +99,8 @@ def _error_root_item_id(ctx: EwsContext, value: str) -> str:
 
 
 def _delete_contact_photo(ctx: EwsContext, value: str) -> str | None:
-    """Clear the resolved Contact's Picture bag for a well-formed sentinel id;
+    """Clear the resolved Contact's Picture bag for a well-formed sentinel id (an empty value, as
+    when a phone clears its photo, so that the next Sync tells every phone there is none);
     return its Success m:DeleteAttachmentResponseMessage, or None to fall
     through to the ordinary ``attachment_for_id`` resolution (bad/foreign ids,
     non-sentinel ids, and a sentinel whose contact has no populated bag all
@@ -114,9 +115,9 @@ def _delete_contact_photo(ctx: EwsContext, value: str) -> str | None:
     if item is None:
         return None
     row = next((p for p in item.properties if p.prop_key == CONTACT_PICTURE_KEY), None)
-    if row is None:
+    if row is None or not row.value_text:
         return None
-    item.properties.remove(row)
+    row.value_text = ""
     touch_item(ctx.session, item)
     inner = (
         f'<m:RootItemId RootItemId="{encode_item_id(ctx.mailbox.id, item.mid)}" '
