@@ -31,7 +31,7 @@ from .content import allday, timefmt
 from .content import recurrence as rec_engine
 from .content.calzone import CalendarZone
 from .content.recurrence import ExpandedOccurrence, Recurrence, parse_instant, supports
-from .delivery import calendar_copy_of
+from .delivery import calendar_copy_of, first_day_of
 from .meetings import EXCEPTIONS_KEY, RECURRENCE_KEY, anchor_zone, calendar_prop, item_times
 from .store import Item
 
@@ -188,11 +188,12 @@ def carry_exceptions(
     """
     if new_rule is None and drop_without_pattern:
         return None
+    starting = rec_engine.starting_date(span_start, tz_blob, all_day=all_day)
     if not rec_engine.same_series(
-        stored_rule, new_rule, stored_start, new_start, ignore_range=True
+        stored_rule, new_rule, stored_start, new_start, ignore_range=True, starting=starting
     ):
         return None
-    if new_rule is None or rec_engine.recurrences_equal(stored_rule, new_rule):
+    if new_rule is None or rec_engine.recurrences_equal(stored_rule, new_rule, starting=starting):
         return KEEP
     return surviving_exceptions(exceptions_raw, new_rule, span_start, tz_blob, all_day=all_day)
 
@@ -427,6 +428,13 @@ def _read_series(
         calendar_prop(item, "Timezone") or None,
         calendar_prop(item, "AllDayEvent") == "1",
     )
+
+
+def stated_pattern(item: Item, raw: str) -> Recurrence:
+    """The pattern ``raw`` (JSON) of a series or of the invitation to it, as a device is told it:
+    with what it leaves to its start (:func:`~pyexchangeserver.content.recurrence.stated`)."""
+    recurrence, first = Recurrence.from_json(raw), first_day_of(item)
+    return rec_engine.stated(recurrence, first) if first is not None else recurrence
 
 
 def series_of(item: Item) -> Series | None:

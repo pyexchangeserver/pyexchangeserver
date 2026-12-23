@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from sqlalchemy.orm import Session
 
 from ... import taskstate
-from ...content.recurrence import WEEKLY, Recurrence
+from ...content.recurrence import WEEKLY, Recurrence, nth_week
 from ...store import Folder, Item, ItemProperty
 from ...taskstate import COMPLETE_KEY as COMPLETE_KEY
 from ...taskstate import DATE_COMPLETED_KEY as DATE_COMPLETED_KEY
@@ -213,7 +213,8 @@ def serialize_recurrence(rec: Recurrence, extras: TaskRecurrenceExtras, start: s
     _leaf("Type", rec.type)
     _leaf("Start", start)
     for tag, attr in _PATTERN_FIELDS:
-        _leaf(tag, getattr(rec, attr))
+        value = getattr(rec, attr)
+        _leaf(tag, nth_week(rec) if tag == "WeekOfMonth" and value is None else value)
     for tag, attr in _EXTRA_FIELDS:
         value = getattr(extras, attr)
         if attr == "calendar_type" and value is None and rec.type in _CALENDAR_TYPE_RECURRENCES:

@@ -46,6 +46,7 @@ from ....content import timefmt
 from ....content.calzone import CalendarZone
 from ....content.recurrence import (
     Recurrence,
+    in_the_weeks_of,
     parse_instant,
 )
 from ....meetings import (
@@ -488,7 +489,7 @@ def _update_whole(
         rule = recurrence_of(
             data.repeat, start_day, week_start=week_start, zone=zone, all_day=data.all_day
         )
-        new_rule_json = rule.to_json() if rule is not None else None
+        new_rule_json = in_the_weeks_of(rule, stored_rule).to_json() if rule is not None else None
     if new_rule_json != stored_rule:
         changes[RECURRENCE_KEY] = new_rule_json
     exceptions_raw = _stored(item, EXCEPTIONS_KEY)

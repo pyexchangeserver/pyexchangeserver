@@ -25,7 +25,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 from xml.sax.saxutils import escape as _sax_escape
 from xml.sax.saxutils import quoteattr as _sax_quoteattr
@@ -67,6 +67,7 @@ from ..content.recurrence import (
     YEARLY_NTH,
     Recurrence,
     parse_instant,
+    stated,
 )
 from ..content.textconv import html_to_text, text_to_html
 from ..delivery import meeting_message_is_out_of_date
@@ -1498,7 +1499,8 @@ def _recurrence_element(
     start_date = _range_date(start_time, zone)
     if start_date is None:
         return None
-    return recurrence_to_ews(rec, start_date, zone)
+    # An invitation's rule may leave the day to the start; no pattern of EWS can.
+    return recurrence_to_ews(stated(rec, date.fromisoformat(start_date[:10])), start_date, zone)
 
 
 def _range_date(compact: str | None, zone: CalendarZone | None) -> str | None:

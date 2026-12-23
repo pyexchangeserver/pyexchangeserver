@@ -33,6 +33,7 @@ from ....content.recurrence import (
     YEARLY,
     YEARLY_NTH,
     Recurrence,
+    nth_week,
     parse_instant,
 )
 from ...core.dates import MONTHS
@@ -222,7 +223,7 @@ def repeat_of(
             return _keep()
         unit = "year"
     elif rec_type in (MONTHLY_NTH, YEARLY_NTH):
-        week = rule.week_of_month or (5 if mask == LAST_DAY_OF_MONTH else 1)
+        week = nth_week(rule)
         if (
             mask != 1 << weekday_of(start)
             or week != week_index(start)
@@ -324,7 +325,7 @@ def describe_repeat(
             f" on day {rule.day_of_month}" if rule.day_of_month else ""
         )
     elif rec_type == MONTHLY_NTH:
-        week = _WEEK_WORDS.get(rule.week_of_month or 1, "first")
+        week = _WEEK_WORDS.get(nth_week(rule) or 1, "first")
         text = _every(interval, "month") + f" on the {week} {_days_in_words(mask)}"
     elif rec_type == YEARLY:
         text = _every(interval, "year")
@@ -333,7 +334,7 @@ def describe_repeat(
         elif rule.month_of_year and rule.day_of_month:
             text += f" on {MONTHS[rule.month_of_year - 1]} {rule.day_of_month}"
     elif rec_type == YEARLY_NTH:
-        week = _WEEK_WORDS.get(rule.week_of_month or 1, "first")
+        week = _WEEK_WORDS.get(nth_week(rule) or 1, "first")
         text = _every(interval, "year") + f" on the {week} {_days_in_words(mask)}"
         if rule.month_of_year and not _valid_month(rule.month_of_year):
             text = "Repeats"

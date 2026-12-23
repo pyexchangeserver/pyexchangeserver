@@ -36,7 +36,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from dataclasses import fields as dataclass_fields
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
@@ -67,6 +67,7 @@ from .content.recurrence import (
     parse_instant,
     recurrences_equal,
     same_series,
+    starting_date,
     to_rrule,
 )
 from .content.textconv import html_plain_text, tidy_plain
@@ -81,6 +82,7 @@ from .delivery import (
     PreparedDelivery,
     calendar_copy_subject,
     calendar_copy_text,
+    first_day_of,
     guest_recipients,
     meeting_by_uid,
     prepare_delivery,
@@ -714,6 +716,8 @@ class MeetingSnapshot:
     location: str
     description: str
     recurrence: str | None
+    #: The day a RECURRING meeting starts on by its own clock: what its pattern is read with.
+    first_day: date | None
     #: The decoded rules of the item's zone for a RECURRING meeting (it fixes the local
     #: wall time of every occurrence), else None; the raw blob when it does not decode.
     zone: TimeZoneRules | str | None
@@ -830,14 +834,17 @@ def meeting_snapshot(item: Item) -> MeetingSnapshot:
             zone = decode_timezone_blob(blob)
         except ValueError:
             zone = blob
+    all_day = calendar_prop(item, "AllDayEvent") == "1"
+    start = calendar_prop(item, "StartTime") or ""
     return MeetingSnapshot(
-        start=calendar_prop(item, "StartTime") or "",
+        start=start,
         end=calendar_prop(item, "EndTime") or "",
-        all_day=calendar_prop(item, "AllDayEvent") == "1",
+        all_day=all_day,
         subject=(item.subject or "").strip(),
         location=location_text(item),
         description=description_text(item),
         recurrence=recurrence,
+        first_day=starting_date(start, blob, all_day=all_day) if recurrence else None,
         zone=zone,
         attendees=_attendee_parties(item),
         online=item_online(item),
@@ -853,7 +860,7 @@ def meeting_fields_changed(before: MeetingSnapshot, after: MeetingSnapshot) -> b
         or before.subject != after.subject
         or before.location != after.location
         or before.description != after.description
-        or not recurrences_equal(before.recurrence, after.recurrence)
+        or not recurrences_equal(before.recurrence, after.recurrence, starting=after.first_day)
         or before.zone != after.zone
         or before.online != after.online
     )
@@ -869,7 +876,7 @@ def meeting_moved(before: MeetingSnapshot, after: MeetingSnapshot) -> bool:
     """
     if before.start != after.start or before.end != after.end or before.all_day != after.all_day:
         return True
-    if not recurrences_equal(before.recurrence, after.recurrence):
+    if not recurrences_equal(before.recurrence, after.recurrence, starting=after.first_day):
         return True
     # An all-day event has no zone shift; a one-off's instants are UTC (see MeetingSnapshot).
     return bool(after.recurrence) and not after.all_day and before.zone != after.zone
@@ -2889,6 +2896,7 @@ def refresh_appointment(
         _prop(existing, RECURRENCE_KEY),
         stored_start,
         calendar_prop(existing, "StartTime"),
+        starting=first_day_of(existing),
     ):
         # existing | request, request winning per canonical InstanceId -- but their own answer to
         # an occurrence the request's restated override does not move stays.

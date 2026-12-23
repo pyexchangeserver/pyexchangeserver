@@ -82,57 +82,187 @@ class Recurrence:
 # per-occurrence exceptions ([MS-ASCAL] 2.2.2.20) still name valid occurrences.
 
 
-def _normalize(rec: Recurrence) -> Recurrence:
-    """Fold serialize-side defaults back in so an echoed pattern compares equal.
+def nth_week(rec: Recurrence) -> int | None:
+    """The WeekOfMonth of a pattern that names "the nth such day of the month" (Type 3 or 6), where
+    [MS-ASCAL] 2.2.2.37.1 requires one; None for any other pattern. A stored pattern may lack it:
+    "the last day of the month" is kept without (the Mac's and an invitation's), and any other
+    is read as the first."""
+    if rec.type not in (MONTHLY_NTH, YEARLY_NTH):
+        return None
+    return rec.week_of_month or (5 if rec.day_of_week == LAST_DAY_OF_MONTH else 1)
 
-    [MS-ASCAL] 2.2.2.37: a WEEKLY pattern MUST carry FirstDayOfWeek; a client may omit
-    it on Add and our serializer defaults it to Sunday (0), so a device that echoes
-    ``FirstDayOfWeek=0`` back on a retitle must read as unchanged, not a pattern
-    rewrite. The dataclass defaults (``interval=1``) already absorb other absent-key
-    noise, so no further normalization is needed. ``calendar_type`` / ``is_leap_month`` are
-    folded away too: the server counts every pattern in one calendar, so a device echoing them
-    (or sending the default it was served) never reads as a rewritten pattern.
+
+def stated(rec: Recurrence, first: date) -> Recurrence:
+    """``rec`` with everything said that it leaves to the day its series starts on (``first``, on
+    the clock of its zone).
+
+    An iCalendar rule need not say it: "every week" is ``FREQ=WEEKLY`` in an invitation from Apple's
+    calendars (RFC 5545 section 3.3.10: what the rule does not contain is derived from DTSTART).
+    [MS-ASCAL] 2.2.2.37.1 requires the day, and so do the patterns of EWS.
     """
-    rec = replace(rec, calendar_type=None, is_leap_month=None)
-    if rec.type == WEEKLY and rec.first_day_of_week is None:
-        return replace(rec, first_day_of_week=0)
+    nth = rec.type in (MONTHLY_NTH, YEARLY_NTH)
+    said: dict[str, int | None] = {}
+    if (rec.type == WEEKLY or nth) and not (rec.day_of_week or 0) & 127:
+        said["day_of_week"] = 1 << _win_dow(first)
+    if rec.type in (MONTHLY, YEARLY) and not rec.day_of_month:
+        said["day_of_month"] = first.day
+    if rec.type in (YEARLY, YEARLY_NTH) and rec.month_of_year not in range(1, 13):
+        said["month_of_year"] = first.month
+    if nth:
+        said["week_of_month"] = nth_week(rec)
+    return replace(rec, **said) if said else rec
+
+
+def _weekly_days(rec: Recurrence) -> int:
+    """The DayOfWeek mask of a pattern that repeats by the week, else 0: a weekly one, or a daily
+    one with days, which "is a weekly occurrence" ([MS-ASCAL] 2.2.2.37.1)."""
+    return (rec.day_of_week or 0) & 127 if rec.type in (DAILY, WEEKLY) else 0
+
+
+def _first_day_counted(rec: Recurrence, starting: date | None) -> int | None:
+    """The pattern's day that comes first in its week, or None where the first day of the week
+    decides no date.
+
+    FirstDayOfWeek says which of a pattern's days share a week. That matters only to a pattern
+    that leaves weeks out, and there only by the day it puts first: "every second Saturday and
+    Sunday" is one weekend in weeks that begin on Monday and two in weeks that begin on Sunday
+    (which is what a pattern that does not say means), "every second Tuesday and Thursday" are the
+    same days in both. The weeks are counted from the one the series starts in, so the weekday it
+    starts on (``starting``) counts with the pattern's days where it is none of them: "every
+    second Monday" from a Sunday on begins the next day in one reading, a week later in the other.
+    """
+    days = _weekly_days(rec)
+    if not days or (rec.interval or 1) <= 1:
+        return None
+    if starting is not None:
+        days |= 1 << _win_dow(starting)
+    first = rec.first_day_of_week if rec.first_day_of_week in range(7) else 0
+    return next(day for day in ((first + n) % 7 for n in range(7)) if days >> day & 1)
+
+
+def starting_date(start: str | None, tz_blob: str | None, *, all_day: bool) -> date | None:
+    """The day a stored series start falls on by the clock of its zone, None for one that cannot be
+    placed: what the comparisons below take as ``starting``."""
+    at = parse_instant(start)
+    if at is None:
+        return None
+    try:
+        return _local_parts(at, _rules_for(tz_blob, all_day))[0]
+    except (OverflowError, ValueError):  # at the edge of the calendar
+        return None
+
+
+def _normalize(rec: Recurrence, starting: date | None) -> Recurrence:
+    """The pattern as :func:`_dates` reads it, so that two ways to say it compare equal.
+
+    One series is written by several clients, and each says the same dates its own way: a device
+    echoes the defaults it was served, an invitation leaves out what its start says
+    (:func:`stated`), webmail and the Mac have a first day of the week of their own, the last day of
+    the month has two spellings, and "the first day of the month" (an iPhone's) is day 1. A
+    difference that moves no occurrence is not a rewritten pattern, whose stored exceptions would be
+    dropped. ``calendar_type`` and ``is_leap_month`` go too: the server counts every pattern in one
+    calendar.
+    """
+    rec = stated(rec, starting) if starting is not None else rec
+    week = nth_week(rec)
+    if rec.day_of_week == LAST_DAY_OF_MONTH and week in range(1, 5):  # the n-th of all seven days
+        by_date = MONTHLY if rec.type == MONTHLY_NTH else YEARLY
+        rec = replace(rec, type=by_date, day_of_week=None, week_of_month=None, day_of_month=week)
+    return replace(
+        rec,
+        type=WEEKLY if _weekly_days(rec) else rec.type,
+        week_of_month=nth_week(rec) or rec.week_of_month,
+        first_day_of_week=_first_day_counted(rec, starting),
+        calendar_type=None,
+        is_leap_month=None,
+    )
+
+
+def _names(rec: Recurrence, starting: date | None) -> Recurrence:
+    """What decides which occurrences a series has, wherever it ends (:func:`same_pattern`).
+
+    "The 31st" is the last day of the month: a shorter month has it on its last day
+    (:func:`_clamp_day`), and in Exchange the two are one pattern ([MS-OXCICAL] 2.1.3.2.2.3:
+    ``BYMONTHDAY=-1`` is day 31). Webmail says it that way when it gives such a series an end. To
+    a guest's own calendar program they are not the same (RFC 5545 leaves out a month that has no
+    31st), so :func:`recurrences_equal`, which decides whether guests are told, keeps them apart.
+    """
+    rec = replace(_normalize(rec, starting), occurrences=None, until=None)
+    if rec.type == MONTHLY:
+        longest, relative = 31, MONTHLY_NTH
+    elif rec.type == YEARLY and rec.month_of_year in range(1, 13):
+        longest, relative = calendar.monthrange(2000, rec.month_of_year or 1)[1], YEARLY_NTH
+    else:
+        return rec
+    if (rec.day_of_month or 0) < longest:
+        return rec
+    last_day = {"day_of_month": None, "day_of_week": LAST_DAY_OF_MONTH, "week_of_month": 5}
+    return replace(rec, type=relative, **last_day)
+
+
+def in_the_weeks_of(rec: Recurrence, stored: str | None) -> Recurrence:
+    """``rec`` counted in the weeks of the pattern it replaces (``stored``, its JSON) when both
+    repeat by the week.
+
+    The day a week begins on belongs to the series: it was given by the device that made it, and
+    another choice can move its dates. A client may leave the element out: then the series keeps
+    its own. Webmail, whose form has no such field, states its owner's setting. That one holds for
+    a pattern that is really changed, whose days are the ones the owner sees in webmail's weeks,
+    and not where only the end is another: no day the series has may move then.
+    """
+    try:
+        before = Recurrence.from_json(stored) if stored else None
+    except (ValueError, TypeError):
+        before = None
+    if before is None or not _weekly_days(before) or not _weekly_days(rec):
+        return rec
+    kept = replace(rec, first_day_of_week=before.first_day_of_week)
+    if rec.first_day_of_week is None or same_pattern(stored, kept.to_json()):
+        return kept
     return rec
 
 
-def recurrences_equal(a: str | None, b: str | None) -> bool:
+def recurrences_equal(a: str | None, b: str | None, *, starting: date | None = None) -> bool:
     """Semantic equality of two stored recurrence patterns (RECURRENCE_KEY JSON).
 
     Half (1) of :func:`same_series`. Compares parsed, normalized :class:`Recurrence`
     models — never the raw JSON strings or dicts: :meth:`Recurrence.to_json` drops
-    None fields and :func:`from_rrule` never sets ``first_day_of_week`` (no WKST
-    handling), so a string/dict compare spuriously reports "changed" for identical
+    None fields and every client leaves out or fills in others (:func:`_normalize`), so a
+    string/dict compare spuriously reports "changed" for identical
     patterns. Exactly one side present ⇒ not equal; both absent ⇒ equal. A corrupt row
     never raises — it falls back to a raw-string compare.
+
+    ``starting`` is the day the series starts on (:func:`starting_date`): it supplies what one of
+    the two leaves out, and says which weeks a series counts that starts on none of its own days.
+    None (not known) compares what the patterns say.
     """
     if a is None or b is None:
         return a == b
     try:
-        return _normalize(Recurrence.from_json(a)) == _normalize(Recurrence.from_json(b))
+        return _normalize(Recurrence.from_json(a), starting) == _normalize(
+            Recurrence.from_json(b), starting
+        )
     except (ValueError, TypeError):
         return a == b
 
 
-def same_pattern(a: str | None, b: str | None) -> bool:
+def same_pattern(a: str | None, b: str | None, *, starting: date | None = None) -> bool:
     """:func:`recurrences_equal` ignoring the series' range (``Occurrences`` / ``Until``).
 
     Ending a series earlier, or letting it run longer, does not rename a single occurrence it
     keeps: "this and all future events" cuts the old series off with a new end and leaves the
     edits made before the cut where they were. Everything else about the pattern (Type,
-    Interval, the day masks, ...) does rename them. Exactly one side present ⇒ not equal.
+    Interval, the day masks, ...) does rename them, unless it gives the same days all the same
+    (:func:`_names`). Exactly one side present ⇒ not equal.
     """
     if a is None or b is None:
         return a == b
     try:
-        ranged = replace(_normalize(Recurrence.from_json(a)), occurrences=None, until=None)
-        other = replace(_normalize(Recurrence.from_json(b)), occurrences=None, until=None)
+        return _names(Recurrence.from_json(a), starting) == _names(
+            Recurrence.from_json(b), starting
+        )
     except (ValueError, TypeError):
         return a == b
-    return ranged == other
 
 
 def same_series(
@@ -142,6 +272,7 @@ def same_series(
     inbound_start: str | None,
     *,
     ignore_range: bool = False,
+    starting: date | None = None,
 ) -> bool:
     """The B3 same-series predicate ([MS-ASCAL] per-occurrence exception model).
 
@@ -158,13 +289,14 @@ def same_series(
     events" cut survives it. The caller then has to drop the exceptions the new end leaves
     outside the series (:func:`pyexchangeserver.occurrences.surviving_exceptions`). The EAS Change
     and the EWS UpdateItem paths read it so; the default is the original, stricter rule the iMIP
-    merges keep (an organizer's REQUEST restates the whole series).
+    merges keep (an organizer's REQUEST restates the whole series). ``starting`` is the day the
+    series starts on (:func:`starting_date`).
 
     Defined ONCE and referenced by the EAS Change path, the EWS recurrence writes, and
     the iMIP delivery/accept merges — never restate it differently.
     """
     same = same_pattern if ignore_range else recurrences_equal
-    if not same(stored_recurrence, inbound_recurrence):
+    if not same(stored_recurrence, inbound_recurrence, starting=starting):
         return False
     return inbound_start is None or inbound_start == stored_start
 
@@ -453,6 +585,7 @@ def _dates(rec: Recurrence, start: date, stop: date, from_day: date | None) -> I
     the caller must not rely on anything before it. Ends after :data:`MAX_PATTERN_STEPS`
     periods and on the calendar's edge, so a pattern that matches nothing cannot spin.
     """
+    rec = stated(rec, start)
     every = max(rec.interval or 1, 1)
     budget = MAX_PATTERN_STEPS
     # [MS-ASCAL] 2.2.2.37.1: a daily pattern WITH a DayOfWeek mask "is a weekly occurrence,
@@ -470,7 +603,7 @@ def _dates(rec: Recurrence, start: date, stop: date, from_day: date | None) -> I
                 yield day
                 step += 1
         elif rec_type == WEEKLY:
-            mask = (rec.day_of_week or 0) & 127 or 1 << _win_dow(start)
+            mask = (rec.day_of_week or 0) & 127
             first = rec.first_day_of_week if rec.first_day_of_week in range(7) else 0
             # Day numbers, not dates: the week the series starts in can begin before the
             # calendar's first day (a series from 0001-01-01), which no date can name.
@@ -493,11 +626,9 @@ def _dates(rec: Recurrence, start: date, stop: date, from_day: date | None) -> I
             yearly = rec_type in (YEARLY, YEARLY_NTH)
             nth = rec_type in (MONTHLY_NTH, YEARLY_NTH)
             per_step = 12 if yearly else 1
-            month_in_year = (
-                rec.month_of_year if rec.month_of_year in range(1, 13) else start.month
-            ) or start.month
-            mask = (rec.day_of_week or 0) & 127 or 1 << _win_dow(start)
-            week = rec.week_of_month or (5 if (rec.day_of_week or 0) == LAST_DAY_OF_MONTH else 1)
+            month_in_year = rec.month_of_year or start.month
+            mask = (rec.day_of_week or 0) & 127
+            week = rec.week_of_month or 1
             base = start.year * 12 + start.month - 1
             step = 0
             if from_day:

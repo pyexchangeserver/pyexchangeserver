@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from ... import appointments
 from ...appointments import finish_new_appointment, meeting_before_change, tell_attendees_of_change
 from ...content import allday, timefmt
-from ...content.recurrence import WEEKLY, Recurrence
+from ...content.recurrence import WEEKLY, Recurrence, in_the_weeks_of, nth_week
 from ...meetings import (
     LOCATION_KEY,
     RECURRENCE_KEY,
@@ -45,7 +45,7 @@ from ...meetings import (
     served_attendee_status,
     stored_times,
 )
-from ...occurrences import KEEP, carry_exceptions
+from ...occurrences import KEEP, carry_exceptions, stated_pattern
 from ...store import (
     Folder,
     Item,
@@ -180,6 +180,8 @@ def serialize_recurrence(rec: Recurrence) -> Element:
         # client may omit it on Add, so default to Sunday (0) when serializing back.
         if tag == "FirstDayOfWeek" and value is None and rec.type == WEEKLY:
             value = 0
+        if tag == "WeekOfMonth" and value is None:  # (2.2.2.37.1: required with Type 3 and 6)
+            value = nth_week(rec)
         # [MS-ASCAL] 2.2.2.10: "A command response has a minimum of one CalendarType child element
         # per Recurrence element when the Type element value is 2, 3, 5, or 6": the one the device
         # sent, else the default calendar.
@@ -449,7 +451,7 @@ class CalendarClass:
         self._serve_all_day(item, app)
         rec_json = _prop(item, RECURRENCE_KEY)
         if rec_json:
-            app.add(serialize_recurrence(Recurrence.from_json(rec_json)))
+            app.add(serialize_recurrence(stated_pattern(item, rec_json)))
             # Exceptions are schema-valid only on a recurring master, so emit
             # them inside the recurrence guard ([MS-ASCAL] 2.2.2.20).
             exceptions = self._serialize_exceptions(item)
@@ -697,7 +699,7 @@ class CalendarClass:
         sent_times = app_data.find("StartTime") is not None or app_data.find("EndTime") is not None
         if self._settle_all_day(item, was_all_day=was_all_day, sent_times=sent_times):
             request_echo(session, item)
-        self._store_recurrence(session, item, app_data)
+        self._store_recurrence(session, item, app_data, stored_recurrence)
         if stored_exceptions is not None:
             inbound_start = app_data.find("StartTime")
             self._carry_exceptions(
@@ -1061,9 +1063,12 @@ class CalendarClass:
 
     # --- recurrence --------------------------------------------------------- #
 
-    def _store_recurrence(self, session: Session, item: Item, app_data: Element) -> None:
+    def _store_recurrence(
+        self, session: Session, item: Item, app_data: Element, replaced: str | None = None
+    ) -> None:
         """Persist the pattern a device sent. A ``Recurrence`` with no children at all is the
-        empty-element form of "clear this field" (the event stops repeating), not a daily one."""
+        empty-element form of "clear this field" (the event stops repeating), not a daily one.
+        ``replaced`` is the series' pattern before this Change (its JSON)."""
         rec_el = app_data.find("Recurrence")
         if rec_el is None:
             return
@@ -1076,6 +1081,8 @@ class CalendarClass:
                 # Sync command request, the server MUST respect the value of the Occurrences
                 # element and ignore the value of the Until element."
                 recurrence.until = None
+            if recurrence.first_day_of_week is None:
+                recurrence = in_the_weeks_of(recurrence, replaced)
             _set_prop(item, RECURRENCE_KEY, recurrence.to_json())
         session.flush()
 

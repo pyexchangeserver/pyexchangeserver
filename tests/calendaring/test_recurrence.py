@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+
 from pyexchangeserver.content.recurrence import (
     DAILY,
     MONTHLY,
     MONTHLY_NTH,
     WEEKLY,
     YEARLY,
+    YEARLY_NTH,
     Recurrence,
+    expand,
+    in_the_weeks_of,
     recurrences_equal,
+    same_pattern,
     same_series,
+    stated,
     to_rrule,
 )
 
@@ -65,9 +75,129 @@ def test_recurrences_equal_normalizes_weekly_first_day_of_week() -> None:
     stored = Recurrence(type=WEEKLY, day_of_week=2).to_json()
     echoed = Recurrence(type=WEEKLY, day_of_week=2, first_day_of_week=0).to_json()
     assert recurrences_equal(stored, echoed)
-    # A genuinely different first day (Monday) is a real change.
+    # Another first day (the iPhone's Monday, webmail's Sunday) moves no occurrence of a rule that
+    # leaves out no week, so it is no other pattern.
     monday_first = Recurrence(type=WEEKLY, day_of_week=2, first_day_of_week=1).to_json()
-    assert not recurrences_equal(stored, monday_first)
+    assert recurrences_equal(stored, monday_first)
+
+
+def _dates(rule: Recurrence, start: datetime, days: int = 57) -> list[datetime]:
+    after = start + timedelta(days=days)
+    shown = expand(start, start, rule, None, start - timedelta(days=1), after)
+    return [occurrence.start for occurrence in shown]
+
+
+def test_first_days_of_the_week_are_equal_exactly_when_the_dates_are() -> None:
+    """Every set of days, every pair of first days, from every weekday, every second week: a series
+    may start on a day that is none of its own, and that day's week is its first."""
+    sunday = datetime(2026, 7, 5, 9, tzinfo=UTC)
+    for days in range(1, 128):
+        rules = [
+            Recurrence(type=WEEKLY, interval=2, day_of_week=days, first_day_of_week=first)
+            for first in (None, *range(7))
+        ]
+        for day in range(7):
+            start = sunday + timedelta(days=day)
+            dates = [_dates(rule, start) for rule in rules]
+            for rule, its_dates in zip(rules, dates, strict=True):
+                for other, other_dates in zip(rules, dates, strict=True):
+                    equal = recurrences_equal(
+                        rule.to_json(), other.to_json(), starting=start.date()
+                    )
+                    assert equal == (its_dates == other_dates), (rule, other, day)
+
+
+def test_two_ways_to_say_the_same_pattern_are_equal() -> None:
+    last_day = Recurrence(type=MONTHLY_NTH, day_of_week=127)  # as the Mac and invitations store it
+    on_the_wire = Recurrence(type=MONTHLY_NTH, day_of_week=127, week_of_month=5)
+    second_day = Recurrence(type=MONTHLY_NTH, day_of_week=127, week_of_month=2)
+    assert recurrences_equal(last_day.to_json(), on_the_wire.to_json())
+    assert not recurrences_equal(last_day.to_json(), second_day.to_json())
+    for week in range(1, 5):  # "the first day of the month" is day 1
+        nth = Recurrence(type=MONTHLY_NTH, day_of_week=127, week_of_month=week)
+        for day in range(1, 32):
+            by_date = Recurrence(type=MONTHLY, day_of_month=day)
+            assert recurrences_equal(nth.to_json(), by_date.to_json()) == (day == week)
+    first_monday = Recurrence(type=YEARLY_NTH, day_of_week=2, month_of_year=5)
+    stated = Recurrence(type=YEARLY_NTH, day_of_week=2, month_of_year=5, week_of_month=1)
+    assert recurrences_equal(first_monday.to_json(), stated.to_json())
+    # [MS-ASCAL] 2.2.2.37.1: a daily pattern with days "is a weekly occurrence".
+    weekdays = Recurrence(type=DAILY, day_of_week=62).to_json()
+    assert recurrences_equal(weekdays, Recurrence(type=WEEKLY, day_of_week=62).to_json())
+    assert not recurrences_equal(weekdays, Recurrence(type=DAILY).to_json())
+    # A first day stated for a pattern that has no weeks says nothing.
+    for kind in (DAILY, MONTHLY):
+        plain = Recurrence(type=kind, interval=3, day_of_month=6 if kind == MONTHLY else None)
+        stated = Recurrence(
+            type=kind, interval=3, day_of_month=plain.day_of_month, first_day_of_week=1
+        )
+        assert recurrences_equal(plain.to_json(), stated.to_json())
+
+
+@pytest.mark.parametrize(
+    ("left_out", "said"),
+    [
+        (Recurrence(type=WEEKLY, interval=2), {"day_of_week": 2}),
+        (Recurrence(type=WEEKLY, day_of_week=0), {"day_of_week": 2}),
+        (Recurrence(type=MONTHLY), {"day_of_month": 31}),
+        (Recurrence(type=MONTHLY_NTH, week_of_month=5), {"day_of_week": 2}),
+        (Recurrence(type=YEARLY), {"day_of_month": 31, "month_of_year": 8}),
+        (Recurrence(type=YEARLY, month_of_year=8), {"day_of_month": 31}),
+        (Recurrence(type=YEARLY_NTH, day_of_week=2, week_of_month=5), {"month_of_year": 8}),
+        (Recurrence(type=YEARLY_NTH, day_of_week=127), {"month_of_year": 8, "week_of_month": 5}),
+        (Recurrence(type=DAILY, interval=3), {}),
+        (Recurrence(type=DAILY, day_of_week=62), {}),
+    ],
+)
+def test_a_pattern_that_leaves_its_day_to_the_start(
+    left_out: Recurrence, said: dict[str, int]
+) -> None:
+    """RFC 5545 3.3.10: what a rule does not contain is what its DTSTART says."""
+    start = datetime(2026, 8, 31, 9, tzinfo=UTC)  # a Monday, the last day of the month
+    full = replace(left_out, **said)
+    assert stated(left_out, start.date()) == full
+    assert _dates(left_out, start, 1500) == _dates(full, start, 1500)
+    assert recurrences_equal(left_out.to_json(), full.to_json(), starting=start.date())
+    if said:  # from another day on it is another pattern
+        other = date(2026, 9, 1)
+        assert not recurrences_equal(left_out.to_json(), full.to_json(), starting=other)
+
+
+def test_the_last_day_of_a_month_by_its_number() -> None:
+    """A month's highest number is its last day whatever its length, and names the same days as
+    "the last day" does. Guests are told all the same: their programs may leave out a month that
+    has no 31st."""
+    last = Recurrence(type=MONTHLY_NTH, day_of_week=127, week_of_month=5)
+    start = datetime(2026, 1, 31, 9, tzinfo=UTC)
+    numbered = {day: Recurrence(type=MONTHLY, day_of_month=day) for day in (30, 31)}
+    assert same_pattern(numbered[31].to_json(), last.to_json())
+    assert _dates(numbered[31], start, 1500) == _dates(last, start, 1500)
+    assert not same_pattern(numbered[30].to_json(), last.to_json())
+    assert not recurrences_equal(numbered[31].to_json(), last.to_json())
+    for month, day, is_last in ((2, 28, False), (2, 29, True), (6, 30, True), (7, 30, False)):
+        by_number = Recurrence(type=YEARLY, month_of_year=month, day_of_month=day)
+        of_the_month = replace(last, type=YEARLY_NTH, month_of_year=month)
+        assert same_pattern(by_number.to_json(), of_the_month.to_json()) is is_last
+        assert (_dates(by_number, start, 1500) == _dates(of_the_month, start, 1500)) is is_last
+
+
+def test_a_pattern_is_counted_in_the_weeks_of_the_one_it_replaces() -> None:
+    stored = Recurrence(type=WEEKLY, interval=2, day_of_week=65, first_day_of_week=1).to_json()
+    written = Recurrence(type=WEEKLY, interval=2, day_of_week=65, until="20261231T235959Z")
+    assert in_the_weeks_of(written, stored).first_day_of_week == 1
+    # Webmail states a day, its owner's setting. An end alone does not bring it in, or the second
+    # weekend of two would fall apart; a pattern that is changed is counted as its owner sees it.
+    on_monday = replace(written, first_day_of_week=1)
+    not_said = replace(written, until=None)  # which is read as Sunday
+    assert in_the_weeks_of(on_monday, not_said.to_json()).first_day_of_week is None
+    for before in (replace(not_said, interval=1), replace(not_said, day_of_week=64)):
+        assert in_the_weeks_of(on_monday, before.to_json()) == on_monday
+    # Not where one of the two has no weeks, or there is nothing to replace.
+    monthly = Recurrence(type=MONTHLY, day_of_month=6)
+    assert in_the_weeks_of(monthly, stored) == monthly
+    assert in_the_weeks_of(written, monthly.to_json()) == written
+    assert in_the_weeks_of(written, None) == written
+    assert in_the_weeks_of(written, "{not json") == written
 
 
 def test_recurrences_equal_detects_pattern_change() -> None:

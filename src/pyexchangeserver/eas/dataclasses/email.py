@@ -63,12 +63,12 @@ from ...content.mime import (
     parse_message,
     straighten_headers,
 )
-from ...content.recurrence import WEEKLY, Recurrence, parse_instant
+from ...content.recurrence import WEEKLY, Recurrence, nth_week, parse_instant
 from ...content.textconv import html_to_text, text_to_html
 from ...delivery import PreparedDelivery, deliver, prepare_delivery, store_delivery
 from ...meetinganswers import request_is_out_of_date
 from ...meetings import own_addresses
-from ...occurrences import INSTANCE_MASTER, message_instance_kind
+from ...occurrences import INSTANCE_MASTER, message_instance_kind, stated_pattern
 from ...outgoing import DraftSnapshot
 from ...store import (
     Attachment,
@@ -643,6 +643,8 @@ def _serialize_recurrences(rec: Recurrence) -> Element:
         value = getattr(rec, attr)
         if tag == "FirstDayOfWeek" and value is None and rec.type == WEEKLY:
             value = 0
+        if tag == "WeekOfMonth" and value is None:
+            value = nth_week(rec)
         if tag == "CalendarType" and value is None and rec.type in _CALENDAR_TYPE_PATTERNS:
             value = 0
         if tag == "Until" and rec.occurrences is not None:
@@ -750,7 +752,7 @@ def _serialize_meeting_request(item: Item, protocol_version: str | None = None) 
     series = _property_text(item, RECURRENCE_KEY)
     if kind == INSTANCE_MASTER and series:
         try:
-            mr.add(_serialize_recurrences(Recurrence.from_json(series)))
+            mr.add(_serialize_recurrences(stated_pattern(item, series)))
         except (ValueError, TypeError):
             logger.warning("meeting request %s carries an unreadable recurrence", item.id)
     sensitivity = _meeting_prop(item, "Sensitivity") or ""

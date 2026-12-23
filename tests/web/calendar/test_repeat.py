@@ -136,6 +136,11 @@ def test_the_pattern_in_words() -> None:
         describe_repeat(Recurrence(type=MONTHLY_NTH, day_of_week=1 << 2, week_of_month=2))
         == "Every month on the second Tue"
     )
+    for week in (5, None):  # "the last day" has two spellings; the Mac's names no week
+        assert (
+            describe_repeat(Recurrence(type=MONTHLY_NTH, day_of_week=127, week_of_month=week))
+            == "Every month on the last day"
+        )
     assert describe_repeat(Recurrence(type=MONTHLY, day_of_month=5)) == "Every month on day 5"
     assert (
         describe_repeat(Recurrence(type=YEARLY, day_of_month=18, month_of_year=10))

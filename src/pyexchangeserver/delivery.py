@@ -31,7 +31,7 @@ import re
 from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
@@ -61,7 +61,13 @@ from .content.imip import (
 )
 from .content.mime import ParsedAttachment, ParsedMessage
 from .content.reading import MessageReading, read_for
-from .content.recurrence import from_rrule, parse_instant, recurrences_equal, same_series
+from .content.recurrence import (
+    from_rrule,
+    parse_instant,
+    recurrences_equal,
+    same_series,
+    starting_date,
+)
 from .content.tnef import TnefOutcome, is_tnef, unwrapped_copy
 from .store import (
     Attachment,
@@ -584,6 +590,13 @@ def _cal_prop(item: Item, tag: str) -> str | None:
     return _prop_value(item, f"eas:Calendar:{tag}")
 
 
+def first_day_of(item: Item) -> date | None:
+    """The day a meeting's copy starts on by its own clock: what a repeat rule is read with."""
+    all_day = _cal_prop(item, "AllDayEvent") == "1"
+    start, zone = _cal_prop(item, "StartTime"), _cal_prop(item, "Timezone")
+    return starting_date(start, zone, all_day=all_day)
+
+
 def _sequence_of(item: Item) -> int:
     """The stored iMIP SEQUENCE (0 when absent or garbage) -- see ``meetings._sequence``."""
     text = (_cal_prop(item, "Sequence") or "").strip()
@@ -903,7 +916,9 @@ def _update_needs_an_answer(existing: Item, request: dict[str, str]) -> bool:
         return True
     inbound = from_rrule(request["rrule"]) if request.get("rrule") else None
     return not recurrences_equal(
-        _prop_value(existing, RECURRENCE_KEY), inbound.to_json() if inbound is not None else None
+        _prop_value(existing, RECURRENCE_KEY),
+        inbound.to_json() if inbound is not None else None,
+        starting=first_day_of(existing),
     )
 
 
@@ -1013,7 +1028,7 @@ def _time_changed(existing: Item, request_item: Item) -> bool:
         _prop_value(existing, RECURRENCE_KEY),
         _prop_value(request_item, RECURRENCE_KEY),
     )
-    if not recurrences_equal(stored, inbound):
+    if not recurrences_equal(stored, inbound, starting=first_day_of(existing)):
         return True
     if inbound is None or _cal_prop(request_item, "AllDayEvent") == "1":
         return False
@@ -1505,7 +1520,13 @@ def _place_tentative_appointment(
     existing.properties.extend(props)
     if guests:  # the update's own guest list replaces the one the copy listed
         existing.recipients[:] = guests
-    if same_series(stored_recurrence, _prop_value(existing, RECURRENCE_KEY), stored_start, start):
+    if same_series(
+        stored_recurrence,
+        _prop_value(existing, RECURRENCE_KEY),
+        stored_start,
+        start,
+        starting=first_day_of(existing),
+    ):
         merged = restated_exceptions(stored_exceptions, inbound_exceptions)
         if merged:
             _set_prop_by_key(existing, EXCEPTIONS_KEY, json.dumps(merged))

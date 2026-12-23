@@ -118,7 +118,7 @@ from ...compose import (
 )
 from ...content import allday
 from ...content.calzone import CalendarZone, zone_from_blob
-from ...content.recurrence import Recurrence, parse_instant
+from ...content.recurrence import Recurrence, in_the_weeks_of, parse_instant
 from ...eas.dataclasses.calendar import EXCEPTIONS_KEY, RECURRENCE_KEY
 from ...eas.dataclasses.email import FLAG_KEY
 from ...meetings import (
@@ -1270,6 +1270,12 @@ def _apply_item_change(ctx: EwsContext, change: Element) -> Steps[str]:
     # go. That is the shared same-series predicate (the B3.0 one) with its ``ignore_range`` reading.
     new_recurrence = properties.get(RECURRENCE_KEY)
     stored_recurrence = stored.get(RECURRENCE_KEY)
+    if new_recurrence is not None:
+        # The Mac's requests are of a schema version with no t:FirstDayOfWeek.
+        written = Recurrence.from_json(new_recurrence)
+        if written.first_day_of_week is None:
+            new_recurrence = in_the_weeks_of(written, stored_recurrence).to_json()
+            properties[RECURRENCE_KEY] = new_recurrence
     moved_start = properties.get(fieldmaps.CALENDAR_START_TIME)
     if moved_start is not None and parse_instant(moved_start) == parse_instant(
         stored.get(fieldmaps.CALENDAR_START_TIME)
