@@ -454,7 +454,7 @@ backup. Verify the Litestream 0.5.x binary before installing it.
 ```bash
 git clone https://github.com/pyexchangeserver/pyexchangeserver.git
 cd pyexchangeserver
-git checkout v0.1.6
+git checkout v0.1.7
 deployment/install-server.sh --no-start
 deployment/ops/install.sh --no-credentials-yet --litestream-bin /path/to/litestream
 umask 077
@@ -552,19 +552,19 @@ Fetch your target tag and preview the change. Substitute the release you're inst
 
 ```bash
 git -C /opt/pyexchangeserver fetch --tags
-pyx-deploy --dry-run v0.1.6
+pyx-deploy --dry-run v0.1.7
 ```
 
 Look for the planned Alembic upgrade, `no migration` or a warning. Resolve warnings first.
 If the release changes `deployment/ops/`, [refresh the installed tools](install-systemd.md#6-the-ops-tooling)
 from the new release before deploying. They live outside the checkout.
 
-Run `pyx-deploy v0.1.6` locally or use a separate unit so a dropped SSH session can't
+Run `pyx-deploy v0.1.7` locally or use a separate unit so a dropped SSH session can't
 interrupt it. Inspect the journal and the deploy record afterwards.
 
 ```bash
 systemd-run --unit=pyx-deploy-$(date +%s) --collect --setenv=HOME=/root \
-    /usr/local/sbin/pyx-deploy v0.1.6
+    /usr/local/sbin/pyx-deploy v0.1.7
 journalctl -u 'pyx-deploy-*' -n 60 --no-pager
 cat /var/lib/pyx-deploy/last_deploy.json
 tail -3 /var/lib/pyx-deploy/history.log

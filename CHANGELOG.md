@@ -9,6 +9,13 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.1.7]
+
+One refusal from another mail server can no longer stop everybody's outgoing mail, and the
+buttons in webmail now act on the messages you ticked. This release also fixes repeating events,
+invitations to single days, dates at the ends of the calendar and large contact photos. It
+changes no database tables, so rolling back to 0.1.6 needs only the earlier image or tag.
+
 ### Fixed
 
 - Setting an end date on a repeating event in webmail or on the Mac no longer brings back days
