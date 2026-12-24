@@ -9,6 +9,8 @@
 //     redraw by a save or a toggle keeps the hour it was scrolled to;
 //   * the pane redraws every five minutes so the current-time line moves, unless it is being edited;
 //   * in the editor: the end follows the start (the length stays) and Escape cancels;
+//   * Enter in a field mails nobody: over an invitation's answers (the comment for the organizer) and
+//     in the editor while it asks "Send update to 2 invitees?" only the button itself does;
 //   * drag an event to move it (to another day too), drag its bottom edge to resize it, drag on
 //     empty time to create one. Each is a plain POST (/calendar/event/{id}/move, /resize,
 //     /calendar/event/new) answered in JSON. Without invitees the change is saved at once and an
@@ -223,6 +225,21 @@
       const minutes = startTime ? minutesOf(startTime.value) : null;
       form.dataset.startMinutes = String(minutes);
       form.dataset.startDate = form.elements.namedItem("start_date").value;
+    }
+  });
+
+  // Enter in a field of a form presses the form's first submit button. Over an invitation that is
+  // Accept: "Sorry, I am away that week", Enter, and the organizer was told Yes. In the editor it is
+  // Send once it asks about the invitees: a second address, Enter, and the first had the invitation.
+  document.addEventListener("keydown", (event) => {
+    const field = event.target;
+    if (event.key !== "Enter" || !field || typeof field.matches !== "function" ||
+        !field.matches("input, select")) {
+      return;
+    }
+    const form = field.closest(".cal-answer-form, .event-form");
+    if (form && (form.matches(".cal-answer-form") || form.querySelector(".cal-confirm"))) {
+      event.preventDefault();
     }
   });
 

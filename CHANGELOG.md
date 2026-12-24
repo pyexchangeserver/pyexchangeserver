@@ -44,6 +44,9 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Holding down Enter in the web apps no longer answers the question it opens. Keeping the key down
   on **Delete Folder** a moment too long deleted the folder and its mail without asking. Clicking
   the button in such a question twice no longer ends on a "Not found" page.
+- Pressing Enter in the subject line in webmail no longer sends the mail; it takes you to the
+  message. Enter in the comment on an invitation no longer accepts it, and Enter in the event
+  editor no longer sends the invitations it is asking you about.
 
 ## [0.1.6]
 

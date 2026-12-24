@@ -857,6 +857,8 @@
             event.key.toLowerCase() === "s") {
           event.preventDefault();
           this.saveNow();
+        } else if (event.key === "Enter" && event.target.matches("#compose-subject, #compose-from")) {
+          this.toMessage(event);
         } else {
           this.escape(event);
         }
@@ -867,6 +869,17 @@
       for (const chip of this.outside(panel.querySelectorAll(".chip"))) {
         this.checkChip(chip);
       }
+    }
+
+    // Enter in a field of a form presses the form's submit button, and here that is Send: the mail
+    // was gone with the text it had, or none. It goes on to the message instead (the recipient
+    // fields have an Enter of their own; the one that ends a word in an input method is not ours).
+    toMessage(event) {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      this.editor.focus();
     }
 
     // Escape closes the Send later question, as Cancel does, and leaves the message as it is.

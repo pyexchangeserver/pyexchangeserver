@@ -122,8 +122,10 @@ const parts = {
 };
 const part = (sel) => (parts[sel] ||= makeEl(sel));
 let chips = { to: [], cc: [], bcc: [] };
+const onPanel = {};  // what compose.js listens to on the panel
 const panel = makeEl("#compose", {
   id: "compose",
+  addEventListener(name, fn) { (onPanel[name] ||= []).push(fn); },
   attrs: { "data-compose-id": "0123456789abcdef0123456789abcdef" },
   querySelector: (sel) => (sel === ".chip.is-invalid" ? null : part(sel)),
   querySelectorAll: (sel) => {
@@ -154,7 +156,7 @@ window.Squire = class {
   addEventListener() {}
   getRoot() { return rootEl; }
   moveCursorToStart() {}
-  focus() {}
+  focus() { log.focused = (log.focused || 0) + 1; }
 };
 if (scenario !== "no-purify") {
   window.DOMPurify = { sanitize: (html, config) => { log.purify = { html, config }; return { cleaned: true }; } };
@@ -294,6 +296,21 @@ const json = (status, body) => Promise.resolve({ status, json: async () => body 
       compose.escape({ key: "Escape", preventDefault: () => { prevented = true; }, stopPropagation: () => {} });
       extra.escaped = dialog.hidden && prevented;
     }
+  } else if (scenario === "enter") {
+    // what the browser does with an Enter nobody stops: it presses the form's submit button, Send
+    extra.pressed = {};
+    for (const [name, field, more] of [
+      ["subject", "#compose-subject", {}], ["from", "#compose-from", {}], ["with Ctrl", "#compose-subject", { ctrlKey: true }],
+      ["ends a word", "#compose-subject", { isComposing: true }], ["ends a word (Safari)", "#compose-subject", { keyCode: 229 }],
+      ["in the message", "#compose-editor", {}], ["another key", "#compose-subject", { key: "a" }],
+    ]) {
+      log.focused = 0;
+      let stopped = false;
+      const target = makeEl(field, { matches: (sel) => sel.split(", ").includes(field) });
+      const event = { key: "Enter", target, preventDefault: () => { stopped = true; }, stopPropagation() {}, ...more };
+      for (const fn of onPanel.keydown) fn(event);
+      extra.pressed[name] = [stopped, log.focused];
+    }
   } else if (scenario === "lookalikes") {
     const real = makeEl("chip", { attrs: { "data-name": "Real", "data-address": "real@example.invalid" } });
     const planted = makeEl("chip", { attrs: { "data-name": "", "data-address": "evil@example.invalid" } });
@@ -350,6 +367,21 @@ def test_the_save_choice_closes_and_says_saved_only_when_the_save_worked() -> No
     assert "Draft saved" not in conflict["toasts"] and not conflict["panelRemoved"]
     ok = panel("save-ok")
     assert ok["toasts"] == ["Draft saved"] and ok["panelRemoved"] and ok["closed"]
+
+
+def test_enter_after_the_subject_goes_on_to_the_message_and_does_not_send() -> None:
+    """Send is the form's submit button, which Enter in a text field (and, in some browsers, in a
+    list) presses."""
+    stopped_and_focused, left_alone = [True, 1], [False, 0]
+    assert panel("enter")["pressed"] == {
+        "subject": stopped_and_focused,
+        "from": stopped_and_focused,
+        "with Ctrl": stopped_and_focused,
+        "ends a word": left_alone,
+        "ends a word (Safari)": left_alone,
+        "in the message": left_alone,
+        "another key": left_alone,
+    }
 
 
 def test_dont_save_during_the_first_save_still_discards_the_draft_that_save_makes() -> None:

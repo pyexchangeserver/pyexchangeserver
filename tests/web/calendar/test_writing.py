@@ -692,6 +692,8 @@ async def test_cancel_on_send_update_returns_to_the_editor_with_every_typed_valu
     (cancel,) = tree.xpath("//div[contains(@class,'cal-confirm')]//button[@name='cancel_update']")
     assert cancel.text_content() == "Cancel" and cancel.get("type") == "submit"
     assert tree.xpath("//button[@name='send_update'][@value='1']")
+    # typing goes on in no field: a second address went into the title, and Enter sent it to Bob
+    assert tree.xpath("//*[@autofocus]/@class") == ["cal-confirm"]
 
     requests_before = _meeting_requests_in(web, bob)
     before = stored(web.harness.factory, web.account, mine.mid)
@@ -699,6 +701,7 @@ async def test_cancel_on_send_update_returns_to_the_editor_with_every_typed_valu
     tree = parse(await back.text())
     assert back.status == 200 and back.headers["HX-Retarget"] == "#event-panel"
     assert not tree.xpath("//*[contains(@class,'cal-confirm')]")  # the question is gone
+    assert tree.xpath("//*[@autofocus]/@name") == ["title"]
     assert texts(tree, "cal-panel-title") == ["Edit Event"]
     typed = {
         name: tree.xpath(f"//form[contains(@class,'event-form')]//*[@name='{name}']")[0]

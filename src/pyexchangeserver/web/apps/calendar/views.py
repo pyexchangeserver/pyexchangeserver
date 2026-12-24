@@ -1194,8 +1194,9 @@ def _repeat_block(repeat: RepeatInput, description: str, week_start: int) -> Ele
 
 def _confirm_block(confirm: Confirm) -> Element:
     """The question that stands between Save and the mail: Send mails; Cancel posts the form back
-    (``cancel_update``) and the editor comes again with every typed value, nothing written."""
-    return div(".cal-confirm", role="alert")[
+    (``cancel_update``) and the editor comes again with every typed value, nothing written. It takes
+    the focus, so that what is typed on without a look at it goes into no field."""
+    return div(".cal-confirm", role="alert", tabindex="-1", autofocus=True)[
         p(".cal-confirm-title")[confirm.question],
         p(".secondary")[confirm.explanation],
         div(".dialog-actions")[
@@ -1326,7 +1327,7 @@ def edit_panel(
                     value=data.title,
                     placeholder="Event title",
                     aria_label="Title",
-                    autofocus=True,
+                    autofocus=confirm is None,
                 ),
                 _field_error(errors, "title"),
             ],

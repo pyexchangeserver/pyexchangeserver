@@ -79,6 +79,24 @@ fields.start_date.value = "2026-10-20";
 fire("change", inForm(fields.start_date));
 out.movedEarlier = [fields.end_date.value, fields.end_time.value];
 
+// Enter in a field presses the form's first button: over an invitation's answers that is Accept, in
+// the editor Save, and Send while it asks "Send update to 2 invitees?"
+out.enter = {};
+const has = (one) => (sel) => sel.split(", ").includes(one);
+for (const [name, tag, form, key, asks] of [
+  ["comment", "input", ".cal-answer-form", "Enter"], ["reply or not", "select", ".cal-answer-form", "Enter"],
+  ["the button itself", "button", ".cal-answer-form", "Enter"], ["another key", "input", ".cal-answer-form", "a"],
+  ["the title of an event", "input", ".event-form", "Enter"], ["the title, with the question", "input", ".event-form", "Enter", true],
+  ["the notes, with the question", "textarea", ".event-form", "Enter", true], ["Send", "button", ".event-form", "Enter", true],
+  ["a search", "input", ".mail-search", "Enter"],
+]) {
+  let stopped = false;
+  const owner = { matches: has(form), querySelector: (sel) => (asks && sel === ".cal-confirm" ? {} : null) };
+  const field = { matches: has(tag), closest: (sel) => (has(form)(sel) ? owner : null) };
+  fire("keydown", { key, target: field, defaultPrevented: false, preventDefault() { stopped = true; } });
+  out.enter[name] = stopped;
+}
+
 // a redraw of the pane keeps the scroll; a navigation click starts at the working day
 const grid = { scrollTop: 480 };
 const fresh = { scrollTop: 0, getAttribute: () => "7", querySelector: () => ({ getBoundingClientRect: () => ({ height: 60 }) }) };
@@ -121,5 +139,16 @@ def test_double_click_opens_an_editor_and_the_end_follows_the_start() -> None:
     assert out["endDateAfterStartDate"] == "2026-10-25"
     assert out["overnight"] == ["2026-10-26", "01:00"]
     assert out["movedEarlier"] == ["2026-10-21", "01:00"]
+    assert out["enter"] == {
+        "comment": True,
+        "reply or not": True,
+        "the button itself": False,
+        "another key": False,
+        "the title of an event": False,
+        "the title, with the question": True,
+        "the notes, with the question": False,
+        "Send": False,
+        "a search": False,
+    }
     assert out["keptByRedraw"] == 480
     assert out["afterNavigation"] == 408  # leave space for the 7 AM label
