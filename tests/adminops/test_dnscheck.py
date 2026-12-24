@@ -331,6 +331,12 @@ async def test_dmarc_cases(keys) -> None:
     assert rec(r, "dmarc").verdict == "ok" and "dmarc-rua-external" in codes(r, "dmarc")
     fake.set("example.com._report._dmarc.reports.test", "TXT", answer_txt("v=DMARC1"))
     assert codes(await run(spec, fake), "dmarc") == set()
+    # RFC 7489 section 6.4: any case and blanks around the "=", but DMARC1 as it is
+    for record in ("v=DMARC1; p=REJECT", "V=DMARC1; P=reject", "v = DMARC1 ; p = reject"):
+        fake.set("_dmarc.example.com", "TXT", answer_txt(record))
+        assert rec(await run(spec, fake), "dmarc").verdict == "ok", record
+    fake.set("_dmarc.example.com", "TXT", answer_txt("v=dmarc1; p=reject"))
+    assert codes(await run(spec, fake), "dmarc") == {"dmarc-absent"}
 
 
 async def test_ptr_wrong_and_unconfirmed(keys) -> None:

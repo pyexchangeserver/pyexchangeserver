@@ -50,6 +50,9 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Incoming mail is no longer refused when the sending server adds `AUTH=` to its `MAIL FROM`
   command, as Microsoft's servers sometimes do. This affected servers that offer sign-in on
   port 25, and mail servers that send through an account here.
+- A sender's DMARC policy is now followed when it is written in capitals (`p=REJECT`). Mail
+  forging such a domain goes to Junk. The DNS check under **Admin** goes by the same rules for
+  your own domain's record.
 
 ## [0.1.6]
 

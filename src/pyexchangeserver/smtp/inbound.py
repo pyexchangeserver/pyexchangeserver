@@ -1377,14 +1377,22 @@ def _default_dmarc_resolver(name: str) -> str | None:
     return None
 
 
+#: What makes a TXT record a DMARC policy. The tag is read in either case and with blanks around the
+#: ``=``; only ``DMARC1`` itself is exact (RFC 7489 section 6.4).
+_DMARC_VERSION = re.compile(r"[vV]\s*=\s*DMARC1")
+
+
 def _parse_dmarc_tags(record: str) -> dict[str, str]:
+    """The tags of a DMARC record. The policy words (``p=``, ``sp=``) are read in any case, as the
+    record's grammar has them, and given in small letters: ``p=REJECT`` is a policy too."""
     tags: dict[str, str] = {}
     for part in record.split(";"):
         part = part.strip()
         if not part or "=" not in part:
             continue
         key, _, value = part.partition("=")
-        tags[key.strip().lower()] = value.strip()
+        name = key.strip().lower()
+        tags[name] = value.strip().lower() if name in ("p", "sp") else value.strip()
     return tags
 
 
@@ -1502,7 +1510,7 @@ def _lookup_dmarc_policy_record(
     """
     candidates = _dmarc_policy_candidates(from_domain)
     own_record = resolver(f"_dmarc.{candidates[0]}")
-    if own_record and "v=DMARC1" in own_record:
+    if own_record and _DMARC_VERSION.search(own_record):
         return (own_record, True)
 
     for candidate in candidates[1:]:
@@ -1512,7 +1520,7 @@ def _lookup_dmarc_policy_record(
             record = resolver(f"_dmarc.{candidate}")
         except Exception:  # noqa: BLE001 - an org-domain blip must not escalate past "no record"
             continue
-        if record and "v=DMARC1" in record:
+        if record and _DMARC_VERSION.search(record):
             return (record, False)
     return (None, False)
 

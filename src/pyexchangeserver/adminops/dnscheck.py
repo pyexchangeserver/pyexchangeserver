@@ -1155,7 +1155,8 @@ class DnsChecker:
         return _Eval(False, diags)
 
     async def _eval_dmarc(self, run: _Run, rec: ExpectedRecord, ans: Answer) -> _Eval:
-        recs = [v for v in ans.values if re.match(r"(?i)\s*v=DMARC1\s*;?", v)]
+        # (only "DMARC1" itself is exact: RFC 7489 section 6.4, as incoming mail is judged)
+        recs = [v for v in ans.values if re.match(r"\s*[vV]\s*=\s*DMARC1", v)]
         if not recs:
             return _Eval(
                 False,

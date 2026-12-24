@@ -811,6 +811,45 @@ def test_dmarc_quarantine_routes_to_junk() -> None:
     assert "(p=quarantine)" in method
 
 
+@pytest.mark.parametrize(
+    ("record", "policy"),
+    [
+        ("v=DMARC1; p=REJECT", "reject"),
+        ("v=DMARC1; p=Reject; rua=mailto:Postmaster@sender.example", "reject"),
+        ("v=DMARC1;p=QUARANTINE", "quarantine"),
+        ("v = DMARC1 ; p = reject", "reject"),
+        ("V=DMARC1; P=reject", "reject"),
+    ],
+)
+def test_dmarc_policy_is_read_in_any_case_and_with_blanks(record: str, policy: str) -> None:
+    """RFC 7489 section 6.4 spells the policy words as plain quoted strings, which ABNF matches in
+    any case. ``p=REJECT`` counted as no policy, and mail forging the domain reached the Inbox."""
+    verdict = ("sender.example", "fail", "spoofed.example", "fail", None)
+    result, method, disposition = evaluate_dmarc(*verdict, resolver=lambda _name: record)
+    assert (result, disposition) == ("fail", SpecialFolder.JUNK)
+    assert method.endswith(f"(p={policy})")
+    # a subdomain follows the policy its organizational domain gives for subdomains
+    inherited = record.replace("p=", "p=none; sp=", 1).replace("P=", "p=none; SP=", 1)
+    inherited = inherited.replace("p = ", "p = none; sp = ", 1)
+
+    def parent_only(name: str) -> str | None:
+        return inherited if name == "_dmarc.sender.example" else None
+
+    result, method, disposition = evaluate_dmarc(
+        "mail.sender.example", *verdict[1:], resolver=parent_only
+    )
+    assert (result, disposition) == ("fail", SpecialFolder.JUNK), inherited
+    assert method.endswith(f"(p={policy})")
+
+
+@pytest.mark.parametrize("record", ["v=dmarc1; p=reject", "v=DMARC2; p=reject", "p=reject"])
+def test_a_record_of_another_version_is_no_dmarc_policy(record: str) -> None:
+    result, _method, disposition = evaluate_dmarc(
+        "sender.example", "fail", "spoofed.example", "fail", None, resolver=lambda _name: record
+    )
+    assert (result, disposition) == ("none", SpecialFolder.INBOX)
+
+
 def test_dmarc_org_domain_tree_walk_applies_reject_policy_to_subdomain() -> None:
     """Finding #8 (RFC 7489 §6.6.3): ``foo.bank.com`` publishes no DMARC
     record of its own, but the organizational domain ``bank.com`` publishes
