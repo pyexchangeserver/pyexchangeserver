@@ -93,11 +93,10 @@ def move_dialog(
 
 
 def _subjects_line(subjects: tuple[str, ...]) -> str:
-    """The first few subjects of what a delete would take, for the card to name."""
-    shown = [
-        f"\u201c{(subject.strip() or '(no subject)')[:_SUBJECT_SHOWN]}\u201d"
-        for subject in subjects[:_SUBJECTS_SHOWN]
-    ]
+    """The first few subjects of what a delete would take, for the card to name (each once: the
+    messages of a conversation share theirs)."""
+    named = dict.fromkeys(subject.strip() or "(no subject)" for subject in subjects)
+    shown = [f"\u201c{subject[:_SUBJECT_SHOWN]}\u201d" for subject in list(named)[:_SUBJECTS_SHOWN]]
     more = len(subjects) - len(shown)
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 

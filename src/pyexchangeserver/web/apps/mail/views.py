@@ -150,13 +150,19 @@ _DROP_ROLES = frozenset({"inbox", "junk", "deleted"})
 @dataclass(frozen=True, slots=True)
 class ActionContext:
     """What every action form of a page needs: the CSRF token, the open folder (a ref), whether
-    the list is threaded (an action then covers the conversation's messages in the folder) and
-    the message ids it defaults to (the open message; ``mail.js`` swaps in a multi-selection)."""
+    its messages stand for their conversations (an action then covers the conversation's messages in
+    the folder) and the message ids it defaults to (the open message; ``mail.js`` swaps in a
+    multi-selection, and whether the rows of the list are conversations)."""
 
     csrf_token: str
     ref: str
     threaded: bool
     mids: str = ""
+
+
+def _dialog_query(ctx: ActionContext) -> str:
+    """The address of a dialog about messages, up to their ids (``mids``, which come last)."""
+    return f"folder={ctx.ref}&conversation={int(ctx.threaded)}"
 
 
 def _hidden(name: str, value: str) -> Node:
@@ -457,7 +463,10 @@ class ListView:
     search: SearchSpec | None
     page: MessagePage
     watermark: int
+    #: The "Organize by conversation" switch.
     threaded: bool
+    #: Whether a row of this very list stands for a conversation (``model.is_grouped``).
+    grouped: bool
     zone: ZoneInfo
     clock: str
     now: datetime
@@ -474,11 +483,12 @@ def message_row(view: ListView, message: MessageSummary) -> Element:
             {"aria-current": "true"} if open_ else {},
             class_="list-row mail-row is-unread" if message.unread else "list-row mail-row",
             href=href,
-            hx_get=f"/mail/message/{message.mid}",
+            hx_get=f"/mail/message/{message.mid}" + ("" if view.grouped else "?row=message"),
             hx_target="#pane-detail",
             hx_swap="innerHTML",
             hx_push_url=href,
             data_mid=str(message.mid),
+            data_older=",".join(map(str, message.older)) or None,
             data_unread="1" if message.unread else "0",
             data_flagged="1" if message.flagged else "0",
             data_fid=str(message.folder_fid),
@@ -624,7 +634,7 @@ def _swap_main(url: str) -> dict[str, str | bool]:
 
 
 def action_context(view: ListView, mids: str = "") -> ActionContext:
-    return ActionContext(view.csrf_token, view.scope.ref, view.threaded, mids)
+    return ActionContext(view.csrf_token, view.scope.ref, view.grouped, mids)
 
 
 def _list_menu(view: ListView) -> Element:
@@ -695,7 +705,7 @@ def list_content(view: ListView) -> Node:
             ".list-header.mail-list-header",
             data_select_params=urlencode({"folder": scope.ref, **search_query(view.search)}),
             data_total=str(view.page.total if view.page.total is not None else len(messages)),
-            data_threaded="1" if view.threaded else "0",
+            data_threaded="1" if view.grouped else "0",
         )[
             div(".mail-list-title")[
                 h2(title=title)[title],
@@ -914,7 +924,7 @@ def context_menu(ctx: ActionContext, *, in_trash: bool) -> Element:
             )[icon(icon_name), span[label]]
         ]
 
-    folder = ctx.ref
+    about = _dialog_query(ctx)
     return ul(
         "#mail-context-menu.menu-list.context-menu", role="menu", hidden=True, aria_label="Message"
     )[
@@ -927,7 +937,7 @@ def context_menu(ctx: ActionContext, *, in_trash: bool) -> Element:
         menu_action(ctx, "unread", "mail", "Mark as Unread", show_if="read"),
         menu_action(ctx, "read", "mail-open", "Mark as Read", show_if="unread"),
         menu_separator(),
-        link("Move...", "folder-input", f"/mail/move?folder={folder}&mids=", single=False),
+        link("Move...", "folder-input", f"/mail/move?{about}&mids=", single=False),
         menu_action(ctx, "archive", "archive", "Archive"),
         menu_action(ctx, "junk", "shield-alert", "Move to Junk", show_if="not-junk"),
         menu_action(ctx, "notjunk", "shield-check", "Not Junk", show_if="junk"),
@@ -935,7 +945,7 @@ def context_menu(ctx: ActionContext, *, in_trash: bool) -> Element:
         link(
             "Delete",
             "trash",
-            f"/mail/confirm/delete?folder={folder}&mids=",
+            f"/mail/confirm/delete?{about}&mids=",
             single=False,
             danger=True,
         )
@@ -952,8 +962,8 @@ def reader_toolbar(
     reply = f"/mail/compose?reply={mid}"
     reply_all = f"/mail/compose?replyall={mid}"
     forward = f"/mail/compose?forward={mid}"
-    move = f"/mail/move?folder={ctx.ref}&mids={mid}"
-    confirm_delete = f"/mail/confirm/delete?folder={ctx.ref}&mids={mid}"
+    move = f"/mail/move?{_dialog_query(ctx)}&mids={mid}"
+    confirm_delete = f"/mail/confirm/delete?{_dialog_query(ctx)}&mids={mid}"
     unread = opened.unread
     flagged = opened.flagged
     junk_here = ctx.ref.isdigit() and opened.folder_role == "junk"
@@ -1040,7 +1050,7 @@ def _trash_tool(ctx: ActionContext, *, in_trash: bool) -> Element:
     """Use the checked rows in the selection bar. Always confirm permanent deletion."""
     shortcut = "delete" if ctx.mids else "delete-selected"
     if in_trash:
-        path = f"/mail/confirm/delete?folder={ctx.ref}"
+        path = f"/mail/confirm/delete?{_dialog_query(ctx)}"
         if ctx.mids:
             path += f"&mids={ctx.mids}"
         return a(
@@ -1082,7 +1092,7 @@ def reader_content(
         mark = {
             "data-mark-read": f"/mail/message/{opened_mid}/read",
             "data-mark-delay": delay,
-            "data-mark-conversation": "1" if len(messages) > 1 else "0",
+            "data-mark-conversation": "1" if ctx.threaded and len(messages) > 1 else "0",
         }
     cards: list[Node] = []
     if len(messages) == 1:
@@ -1135,7 +1145,7 @@ def empty_reader() -> Node:
 
 def _selection_bar(ctx: ActionContext, role: str | None) -> Element:
     """A visible count and actions for the checked rows, even on a phone with no reader."""
-    move = f"/mail/move?folder={ctx.ref}"
+    move = f"/mail/move?{_dialog_query(ctx)}"
     return div(".mail-selection", hidden=True)[
         button(
             ".tool-button",

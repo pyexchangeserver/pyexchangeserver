@@ -81,6 +81,51 @@
     }
   }
 
+  // ---- a double click is one click, and so is a second one while the first is not answered ------
+  // Once the first is answered the ticks are gone: the same bin would take the open message too (htmx
+  // keeps a second request until then). And the bar over the ticked rows, the card, the toast or the
+  // open message is gone by then: the second half of a double click would open whatever message has
+  // come under the pointer. (In the right-click menu a second click may be for another row.)
+  //
+  // ``event.detail`` is the number of a click among those the browser counts together. A press with
+  // 1 begins anew; there may be no click after it, when the list is redrawn under the pointer. A
+  // click made by a key or by this script has 0 and is no half of a double click: tick, Delete,
+  // tick, Delete at one place is four steps.
+
+  const ACTS = "form.mail-action, [data-mail-dialog], [data-dismiss], .mail-toast-undo";
+  let clickActed = false; // one of the clicks counted together was on a control of ACTS
+
+  document.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.detail === 1) {
+        clickActed = false;
+      }
+    },
+    true,
+  );
+  window.addEventListener("blur", () => {
+    clickActed = false; // the first click on a window behind another one may only bring it forward
+  });
+  document.addEventListener(
+    "click",
+    (event) => {
+      const control = event.target.closest ? event.target.closest(ACTS) : null;
+      const unanswered =
+        control !== null &&
+        control.matches(".htmx-request") &&
+        !control.closest("#mail-context-menu");
+      if (unanswered || (clickActed && event.detail > 1)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      if (control !== null && event.detail > 0) {
+        clickActed = true;
+      }
+    },
+    true,
+  );
+
   // ---- multi-select (Shift / Cmd or Ctrl); the actions come next ----------------
 
   const selected = new Set();
@@ -97,6 +142,13 @@
     return header ? header.getAttribute("data-select-params") : "";
   }
 
+  // Whether a row of the list on screen stands for its conversation. The results of a search,
+  // Flagged and Drafts list single messages; the header of every list says which it is.
+  function rowsAreConversations() {
+    const header = document.querySelector("[data-select-params]");
+    return !!header && header.getAttribute("data-threaded") === "1";
+  }
+
   function forgetSelectionOfAnotherList() {
     const key = listIdentity();
     if (key !== listKey) {
@@ -108,6 +160,12 @@
 
   function paintSelection() {
     for (const row of document.querySelectorAll(".mail-row")) {
+      // A conversation that got a message after it was ticked: its row stands for that message now
+      // and has no tick, so it leaves the selection too. Nobody has seen the message yet, and it
+      // would be deleted or moved with the rest.
+      for (const older of (row.getAttribute("data-older") || "").split(",")) {
+        selected.delete(older);
+      }
       const on = selected.has(row.getAttribute("data-mid"));
       row.classList.toggle("is-selected", on);
       const pick = row.nextElementSibling;
@@ -171,10 +229,34 @@
 
   // ---- requests: loaded rows survive a list refresh; actions take the selection --------------
 
-  let lastActionMids = "";
+  // The messages of the request an element sent: another action may be under way as well.
+  const actedOn = new WeakMap();
 
   function selectionMids() {
     return Array.from(selected);
+  }
+
+  // The messages an action's request takes, as far as the page knows them: the ids it names and,
+  // when they stand for their conversations, the older messages their rows name.
+  function messagesOf(params) {
+    const mids = String(params.mids || "").split(",");
+    if (params.conversation === "1") {
+      for (const row of document.querySelectorAll(".mail-row")) {
+        if (mids.includes(row.getAttribute("data-mid"))) {
+          mids.push(...(row.getAttribute("data-older") || "").split(","));
+        }
+      }
+    }
+    return mids.filter((mid) => mid !== "");
+  }
+
+  // ``path`` with the query parameter ``name`` set to ``value``.
+  function withParameter(path, name, value) {
+    const pair = name + "=" + encodeURIComponent(value);
+    const there = new RegExp("([?&])" + name + "=[^&]*");
+    return there.test(path)
+      ? path.replace(there, "$1" + pair)
+      : path + (path.includes("?") ? "&" : "?") + pair;
   }
 
   document.addEventListener("htmx:configRequest", (event) => {
@@ -195,21 +277,30 @@
     }
     const inContextMenu = !!elt.closest("#mail-context-menu");
     const actionForm = elt.matches("form.mail-action") ? elt : elt.closest("form.mail-action");
+    const conversation = rowsAreConversations() ? "1" : "0";
     if (actionForm) {
       // The context menu and a dialog name their messages themselves; every other control acts
       // on the multi-selection when there is one, else on what it was rendered for.
+      // (Not ``"mids" in params``: htmx hands out a proxy for which ``in`` is always false.)
       const explicit = inContextMenu || actionForm.hasAttribute("data-explicit-mids");
-      if (!explicit && selected.size > 0 && "mids" in params) {
+      const onSelection = !explicit && selected.size > 0 && params.mids !== undefined;
+      if (onSelection) {
         params.mids = selectionMids().join(",");
       }
-      lastActionMids = String(params.mids || "");
-    } else if (elt.hasAttribute("data-mail-dialog") && !inContextMenu && selected.size > 0) {
-      // A dialog link (Move..., delete for good): the selection replaces the ids in its address.
-      const ids = encodeURIComponent(selectionMids().join(","));
-      const path = String(event.detail.path || "");
-      event.detail.path = /([?&])mids=[^&]*/.test(path)
-        ? path.replace(/([?&])mids=[^&]*/, "$1mids=" + ids)
-        : path + (path.includes("?") ? "&" : "?") + "mids=" + ids;
+      if (onSelection || inContextMenu) {
+        params.conversation = conversation; // what is done to rows is done to what they stand for
+      }
+      actedOn.set(elt, messagesOf(params));
+    } else if (elt.hasAttribute("data-mail-dialog") && (inContextMenu || selected.size > 0)) {
+      // A dialog link (Move..., delete for good): the selection replaces the ids in its address
+      // (the context menu has put its own there).
+      let path = withParameter(String(event.detail.path || ""), "conversation", conversation);
+      if (!inContextMenu) {
+        const mids = selectionMids();
+        path = withParameter(path, "mids", mids.join(","));
+        actedOn.set(elt, mids);
+      }
+      event.detail.path = path;
     }
   });
 
@@ -337,7 +428,7 @@
         break;
       case "Delete":
       case "Backspace":
-        handled = press(selected.size ? "delete-selected" : "delete");
+        handled = event.repeat || press(selected.size ? "delete-selected" : "delete");
         break;
       case "ArrowDown":
         move(1);
@@ -416,6 +507,7 @@
   }
 
   function postAction(action, params) {
+    const acts = messagesOf(params);
     return fetch("/mail/actions/" + action, {
       method: "POST",
       credentials: "same-origin",
@@ -432,7 +524,7 @@
           try {
             const acted = JSON.parse(header)["mail-acted"];
             if (acted && acted.action !== "undo") {
-              handleActed(acted, String(params.mids || ""));
+              handleActed(acted, acts);
             } else if (acted && acted.error) {
               showToast(acted.text || "That did not work.", null);
             }
@@ -460,8 +552,17 @@
     }
   }
 
-  // What the server says an action did: a toast (with Undo for what can be undone), the lists
-  // refresh, an open message that moved or was deleted is closed.
+  // Only these, not every tick: one set while the action was under way would be lost, and Delete,
+  // with nothing ticked, would take the open message.
+  function untick(mids) {
+    for (const mid of mids) {
+      selected.delete(mid);
+    }
+    paintSelection();
+  }
+
+  // What the server says an action did to the messages ``mids``: a toast (with Undo for what can be
+  // undone), the lists refresh, an open message that moved or was deleted is closed.
   function handleActed(detail, mids) {
     for (const dialog of document.querySelectorAll(".dialog-backdrop[data-dismissable]")) {
       dialog.remove();
@@ -471,28 +572,31 @@
       return;
     }
     const open = openMid();
-    const acted = mids.split(",").filter((mid) => mid !== "");
-    selected.clear();
-    paintSelection();
-    syncSelection();
+    untick(mids);
     const gone = ["trash", "junk", "notjunk", "archive", "move"].includes(detail.action);
     if (detail.text) {
       showToast(detail.text, detail.undo || null);
     }
-    if (gone && open !== null && acted.includes(open) && press("close")) {
+    if (gone && open !== null && mids.includes(open) && press("close")) {
       return; // the close link re-renders the whole page, lists included
     }
     refreshPanes();
   }
 
   document.addEventListener("mail-acted", (event) => {
-    handleActed(event.detail || {}, lastActionMids);
+    handleActed(event.detail || {}, actedOn.get(event.target) || []);
   });
 
   document.addEventListener("htmx:responseError", (event) => {
     const elt = event.detail && event.detail.elt;
     if (elt && elt.closest && elt.closest("form.mail-action, [data-mail-dialog]")) {
       showToast("That did not work. Reload the page and try again.", null);
+      if (event.detail.xhr.status === 404) {
+        // None of the messages is there any more: a phone has moved them. Their ticks have no row
+        // to show them, and every action would ask for them again.
+        untick(actedOn.get(elt) || []);
+        refreshPanes();
+      }
     }
   });
 
@@ -550,7 +654,7 @@
     }
   }
 
-  // ---- select all (everything the list shows, up to the server's cap) ---------------------------
+  // ---- select all (every row of the list, loaded or not, up to the server's cap) ---------------
 
   document.addEventListener("click", (event) => {
     const button = event.target.closest ? event.target.closest("[data-mail-select-all]") : null;
@@ -565,7 +669,9 @@
       return;
     }
     const key = listIdentity();
-    fetch("/mail/mids?" + key, {
+    // One id for each row: with a conversation's older messages in the selection too, taking the
+    // tick off its row would leave them there, and they would be deleted or moved with the rest.
+    fetch("/mail/mids?" + key + (rowsAreConversations() ? "&conversation=1" : ""), {
       credentials: "same-origin",
     })
       .then((response) => (response.ok ? response.text() : ""))
@@ -725,7 +831,7 @@
       mids: mids,
       to: folder.getAttribute("data-fid"),
       folder: current ? current.get("folder") || "" : "",
-      conversation: header && header.getAttribute("data-threaded") === "1" ? "1" : "0",
+      conversation: rowsAreConversations() ? "1" : "0",
     });
   });
 

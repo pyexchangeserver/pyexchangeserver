@@ -11,7 +11,8 @@ here and nowhere else.
 ``GET  /mail/pane/sidebar``               the live sidebar pane
 ``GET  /mail/pane/list``                  the live list pane (``?limit=`` rows a refresh keeps)
 ``GET  /mail/pane/more``                  the next page of rows (``?after=<cursor>``)
-``GET  /mail/message/{mid}``              the reader (an htmx fragment)
+``GET  /mail/message/{mid}``              the reader (an htmx fragment); ``row=message``: opened
+                                          from a list of single messages, not of conversations
 ``GET  /mail/message/{mid}/body``         the cleaned body, its own CSP, for the sandboxed frame
 ``GET  /mail/message/{mid}/attachment/{n}``  a download, or ``?inline=1`` an image preview
 ``GET  /mail/part/{token}``               a ``cid:`` image, authorised by its signed token only
@@ -285,6 +286,7 @@ def list_view_of(
         page=data.page,
         watermark=data.watermark,
         threaded=data.prefs.threads,
+        grouped=model.is_grouped(data.scope, search, data.prefs.threads),
         zone=zone,
         clock=clock,
         now=datetime.now(UTC),
@@ -734,7 +736,11 @@ class MailRoutes:
             clock=request_prefs(request).clock,
             close_url=folder_url(scope),
             ctx=ActionContext(
-                session_of(request).csrf_token, str(folder_fid), reader.prefs.threads
+                session_of(request).csrf_token,
+                str(folder_fid),
+                # the buttons act on what the row stands for: opened from a list of single messages
+                # it is that message, though the reader shows its conversation around it
+                reader.prefs.threads and request.query.get("row") != "message",
             ),
         )
         return html_response(node)

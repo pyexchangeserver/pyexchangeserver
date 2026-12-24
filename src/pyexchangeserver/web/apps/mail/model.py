@@ -51,6 +51,7 @@ from sqlalchemy import (
     ColumnElement,
     SQLColumnExpression,
     String,
+    Subquery,
     and_,
     case,
     cast,
@@ -438,6 +439,9 @@ class MessageSummary:
     count: int
     change_number: int
     conversation_id: str | None = None
+    #: In a list of conversations: the messages of this one in the folder before the row's own,
+    #: newest first, at most :data:`OLDER_MIDS` of them.
+    older: tuple[int, ...] = ()
 
     @property
     def from_line(self) -> str:
@@ -473,6 +477,8 @@ class MessagePage:
 
 
 _RECEIVED = func.coalesce(Item.date_received, Item.created_at)
+#: What a grouped list groups by: the conversation, or the message itself when it has none.
+_CONVERSATION = func.coalesce(Item.conversation_id, literal("m:", String) + cast(Item.mid, String))
 
 
 def _like_escape(term: str) -> str:
@@ -577,6 +583,7 @@ class _Row:
     received: datetime
     change_number: int
     count: int = 1
+    older: tuple[int, ...] = ()
 
 
 def _summaries(
@@ -665,6 +672,7 @@ def _summaries(
                 count=count,
                 change_number=row.change_number,
                 conversation_id=row.conversation_id,
+                older=row.older,
             )
         )
     return tuple(summaries)
@@ -756,6 +764,74 @@ def folder_total(session: Session, mailbox_id: int, scope: ListScope) -> int:
     )
 
 
+def is_grouped(scope: ListScope, search: SearchSpec | None, threads: bool) -> bool:
+    """Whether a row of this list stands for a conversation, with the "Organize by conversation"
+    switch at ``threads``: a plain folder's does. Drafts, Flagged and the results of a search list
+    each message by itself whatever the switch says, so what is done to a row there is done to that
+    message alone."""
+    return (
+        threads
+        and search is None
+        and scope.kind == "folder"
+        and scope.role != SpecialFolder.DRAFTS.value
+    )
+
+
+def _ranked(clauses: Sequence[ColumnElement[bool]]) -> Subquery:
+    """The messages ``clauses`` find, each with its place in its conversation there (``rn``: 1 is
+    the newest, the one the conversation's row shows) and how many of the conversation there are
+    unread and in all. Only narrow columns are read: the whole folder passes through this, from the
+    ``ix_item_list`` index."""
+    return (
+        select(
+            Item.id.label("id"),
+            Item.mid.label("mid"),
+            _RECEIVED.label("received"),
+            func.row_number()
+            .over(partition_by=_CONVERSATION, order_by=(_RECEIVED.desc(), Item.mid.desc()))
+            .label("rn"),
+            func.sum(case((Item.is_read.is_(False), 1), else_=0))
+            .over(partition_by=_CONVERSATION)
+            .label("unread_in_folder"),
+            func.count().over(partition_by=_CONVERSATION).label("in_folder"),
+        )
+        .where(*clauses)
+        .subquery()
+    )
+
+
+#: The most older messages a conversation's row names. A row only has to name the message that was
+#: the newest a moment ago (``mail.js`` compares it with what is ticked, and with what is open).
+OLDER_MIDS = 50
+
+
+def _older_mids(
+    session: Session, clauses: Sequence[ColumnElement[bool]], conversation_ids: Iterable[str]
+) -> dict[str, tuple[int, ...]]:
+    """The messages ``clauses`` find of each of these conversations, without its newest: newest
+    first, at most :data:`OLDER_MIDS`. (By date: a message that was moved has a new id, so the ids
+    say nothing about the order.)"""
+    ids = sorted(set(conversation_ids))
+    if not ids:
+        return {}
+    place = func.row_number().over(
+        partition_by=Item.conversation_id, order_by=(_RECEIVED.desc(), Item.mid.desc())
+    )
+    ranked = (
+        select(Item.conversation_id, Item.mid, place.label("place"))
+        .where(*clauses, Item.conversation_id.in_(ids))
+        .subquery()
+    )
+    older: dict[str, list[int]] = {}
+    for row in session.execute(
+        select(ranked.c.conversation_id, ranked.c.mid)
+        .where(ranked.c.place.between(2, OLDER_MIDS + 1))
+        .order_by(ranked.c.place)
+    ):
+        older.setdefault(row.conversation_id, []).append(row.mid)
+    return {conversation: tuple(mids) for conversation, mids in older.items()}
+
+
 def list_messages(
     session: Session,
     mailbox_id: int,
@@ -768,16 +844,15 @@ def list_messages(
 ) -> MessagePage:
     """One newest-first page of the list.
 
-    ``threaded`` groups by conversation (never in Drafts, never for a search or Flagged). A search
-    answers at most :data:`SEARCH_CAP` messages in one page.
+    ``threaded`` groups by conversation where :func:`is_grouped` says so. A search answers at most
+    :data:`SEARCH_CAP` messages in one page.
     """
     limit = max(1, min(limit, MAX_LIST_ROWS))
     if search is not None:
         return _search_page(session, mailbox_id, scope, search)
     clauses = _scope_clauses(mailbox_id, scope, None)
     total = folder_total(session, mailbox_id, scope) if after is None else None
-    group = threaded and scope.kind == "folder" and scope.role != SpecialFolder.DRAFTS.value
-    if not group:
+    if not is_grouped(scope, None, threaded):
         statement = select(*_ROW_COLUMNS).join(Folder, Folder.id == Item.folder_id).where(*clauses)
         keyset = _after(after, _RECEIVED, Item.mid)
         if keyset is not None:
@@ -788,27 +863,7 @@ def list_messages(
         rows = [_plain_row(row) for row in found]
         return MessagePage(_summaries(session, rows[:limit]), _next_cursor(rows, limit), total)
 
-    conversation = func.coalesce(
-        Item.conversation_id, literal("m:", String) + cast(Item.mid, String)
-    )
-    # the grouping reads only narrow columns (the whole folder passes through it, from the
-    # ``ix_item_list`` index); the wide ones are read for the page's rows alone
-    ranked = (
-        select(
-            Item.id.label("id"),
-            Item.mid.label("mid"),
-            _RECEIVED.label("received"),
-            func.row_number()
-            .over(partition_by=conversation, order_by=(_RECEIVED.desc(), Item.mid.desc()))
-            .label("rn"),
-            func.sum(case((Item.is_read.is_(False), 1), else_=0))
-            .over(partition_by=conversation)
-            .label("unread_in_folder"),
-            func.count().over(partition_by=conversation).label("in_folder"),
-        )
-        .where(*clauses)
-        .subquery()
-    )
+    ranked = _ranked(clauses)  # (the wide columns are read for the page's rows alone)
     outer = (
         select(ranked.c.unread_in_folder, ranked.c.in_folder, *_ROW_COLUMNS)
         .select_from(ranked)
@@ -830,8 +885,18 @@ def list_messages(
             session, mailbox_id, [r.conversation_id for r in found if r.conversation_id]
         )
     )
+    older = _older_mids(
+        session,
+        clauses,
+        [r.conversation_id for r in found if r.conversation_id and r.in_folder > 1],
+    )
     rows = [
-        replace(_plain_row(row), unread=bool(row.unread_in_folder), count=int(row.in_folder))
+        replace(
+            _plain_row(row),
+            unread=bool(row.unread_in_folder),
+            count=int(row.in_folder),
+            older=older.get(row.conversation_id or "", ()),
+        )
         for row in found
     ]
     return MessagePage(_summaries(session, rows[:limit], counts), _next_cursor(rows, limit), total)

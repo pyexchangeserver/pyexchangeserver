@@ -18,8 +18,8 @@ small whatever the action moved (a proxy's response-header buffer is 4 KB).
 ``mark-all-read``, ``empty`` and the folder delete work through a big folder in batches, each its
 own short transaction (``actions.BATCH_SIZE``), with a pause in between so other writers get in.
 
-``GET /mail/move`` (the "Move to..." dialog: ``mids``, ``folder``), ``GET /mail/confirm/delete``
-(``mids``, ``folder``), ``GET /mail/confirm/empty`` (``role=deleted|junk``), ``GET
+``GET /mail/move`` (the "Move to..." dialog: ``mids``, ``folder``, ``conversation``), ``GET
+/mail/confirm/delete`` (the same), ``GET /mail/confirm/empty`` (``role=deleted|junk``), ``GET
 /mail/folders/new`` and ``GET /mail/folders/{fid}/rename|move|delete`` are the dialogs; the
 matching ``POST /mail/folders/new`` (``name``, ``parent``) and ``POST
 /mail/folders/{fid}/rename|move|delete`` do the work.
@@ -319,26 +319,33 @@ class MailActions:
         return Outcome(ActionResult(count=sum(changed or 0 for changed in steps)))
 
     async def get_mids(self, request: web.Request) -> web.Response:
-        """``select all``: the ids of everything the list shows (``folder``, ``q``, ``field``,
-        ``scope``), newest first, at most 500, as comma separated text."""
+        """``select all``: the ids of the rows of a list (``folder``, ``q``, ``field``, ``scope``;
+        ``conversation=1``: the list shows one row per conversation), newest first, at most 500, as
+        comma separated text."""
         info = session_of(request)
         assert info.mailbox_id is not None
         from .routes import parse_search  # noqa: PLC0415
 
-        search = parse_search(request)
         found = await self.dbwork.read(
-            self._list_mids, info.mailbox_id, self._ref(request), search, key=info.id_hash
+            self._list_mids,
+            info.mailbox_id,
+            self._ref(request),
+            parse_search(request),
+            request.query.get("conversation") == "1",
+            key=info.id_hash,
         )
         if found is None:
             raise web.HTTPNotFound
         return web.Response(text=",".join(str(m) for m in found), content_type="text/plain")
 
     @staticmethod
-    def _list_mids(session: Session, mailbox_id: int, ref: str, search: SearchSpec | None):  # noqa: ANN205
+    def _list_mids(
+        session: Session, mailbox_id: int, ref: str, search: SearchSpec | None, grouped: bool
+    ) -> list[int] | None:
         scope = model.folder_scope(session, mailbox_id, ref)
         if scope is None:
             return None
-        return actions.list_mids(session, mailbox_id, scope, search)
+        return actions.list_mids(session, mailbox_id, scope, search, grouped=grouped)
 
     # -- the dialogs ----------------------------------------------------------------------------
 
@@ -350,62 +357,79 @@ class MailActions:
         ref = request.query.get("folder", "")
         return ref if ref == "flagged" or parse_id(ref) is not None else ""
 
+    async def _of_conversations(self, request: web.Request) -> bool:
+        """Whether the ids in a dialog's address stand for their conversations. The page says so
+        (``conversation=1`` or ``0``), as its list shows them. One that an older version made, still
+        open in a tab, does not: then the user's switch decides, as it did there."""
+        said = request.query.get("conversation")
+        if said is not None:
+            return said == "1"
+        info = session_of(request)
+        return await self.dbwork.read(self._threaded, info.user_id, key=info.id_hash)
+
+    @staticmethod
+    def _threaded(session: Session, user_id: int) -> bool:
+        return model.mail_prefs(session, user_id).threads
+
     async def get_move(self, request: web.Request) -> web.Response:
         info = session_of(request)
         assert info.mailbox_id is not None
         ref = self._ref(request)
         mids = ",".join(str(m) for m in parse_mids(request.query.get("mids")))
-        threads = await self.dbwork.read(self._threaded, info.user_id, key=info.id_hash)
-        ctx = ActionContext(info.csrf_token, ref, threads, mids)
+        ctx = ActionContext(info.csrf_token, ref, await self._of_conversations(request), mids)
         sidebar = await self.dbwork.read(model.sidebar, info.mailbox_id, 0, key=info.id_hash)
         current = parse_id(ref)
         return await self.pages.overlay_response(
             request, move_dialog(sidebar, ctx, mids, exclude_fid=current), ref or None
         )
 
-    @staticmethod
-    def _threaded(session: Session, user_id: int) -> bool:
-        return model.mail_prefs(session, user_id).threads
-
     async def get_confirm_delete(self, request: web.Request) -> web.Response:
         """The "delete for good?" card. A link from anywhere can open it, so it is built from what
         the mailbox holds, not from the address: only messages in the named folder
         and in Trash are put on it, and it says how many and which, so a page that borrows a
-        signed-in user's click cannot make the card say less than what a click would delete."""
+        signed-in user's click cannot make the card say less than what a click would delete. The
+        rest of a conversation (``conversation=1``) is on it too, and its button takes the messages
+        on the card and no other."""
         info = session_of(request)
         assert info.mailbox_id is not None
         ref = self._ref(request)
         asked = parse_mids(request.query.get("mids"))
         found = await self.dbwork.read(
-            self._deletable, info.mailbox_id, ref, asked, key=info.id_hash
+            self._deletable,
+            info.mailbox_id,
+            ref,
+            asked,
+            await self._of_conversations(request),
+            key=info.id_hash,
         )
         if not found[0]:
             raise web.HTTPNotFound
         mids, subjects = found
-        threads = await self.dbwork.read(self._threaded, info.user_id, key=info.id_hash)
         joined = ",".join(str(m) for m in mids)
-        ctx = ActionContext(info.csrf_token, ref, threads, joined)
+        ctx = ActionContext(info.csrf_token, ref, False, joined)
         return await self.pages.overlay_response(
             request, confirm_delete(ctx, joined, subjects), ref or None
         )
 
     @staticmethod
     def _deletable(
-        session: Session, mailbox_id: int, ref: str, mids: tuple[int, ...]
+        session: Session, mailbox_id: int, ref: str, mids: tuple[int, ...], conversation: bool
     ) -> tuple[tuple[int, ...], tuple[str, ...]]:
-        """Which of ``mids`` a delete for good may take: the messages of this mailbox that are in
-        Trash (or a folder under it) and, when ``ref`` is a folder, in that folder; and their
-        subjects, as the card shows them."""
+        """Which of ``mids`` (with ``conversation``, and of the rest of their conversations in the
+        folder) a delete for good may take: the messages of this mailbox that are in Trash (or a
+        folder under it) and, when ``ref`` is a folder, in that folder; and their subjects, as the
+        card shows them: first those of ``mids``."""
         trash = folder_by_role(session, mailbox_id, SpecialFolder.DELETED)
         only = parse_id(ref)
         kept = []
-        for item in actions.target_items(session, mailbox_id, mids):
+        for item in actions.target_items(session, mailbox_id, mids, conversation=conversation):
             folder = session.get(Folder, item.folder_id)
             if trash is None or folder is None or not folder_within(session, folder, trash):
                 continue
             if only is not None and folder.fid != only:
                 continue
             kept.append(item)
+        kept.sort(key=lambda item: item.mid not in mids)
         return tuple(i.mid for i in kept), tuple(i.subject or "" for i in kept)
 
     async def get_confirm_empty(self, request: web.Request) -> web.Response:

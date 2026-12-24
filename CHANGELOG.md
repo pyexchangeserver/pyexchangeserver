@@ -32,6 +32,15 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   ordinary mail.
 - Editing a contact on the iPhone keeps a large photo set on the Mac. A photo removed in
   webmail or on the Mac now disappears from the iPhone too.
+- In webmail, the buttons over ticked messages (Archive, Trash, Flag, Junk, Mark as Read) now
+  work. Before, they did nothing, or took the message you had open. A double click, or a key
+  held down, counts once.
+- **Select All** in webmail no longer takes a conversation you unticked. Its older messages
+  stayed selected and were moved or deleted with the rest. A ticked conversation that gets a new
+  message is now taken out of the selection, so you don't delete a message you haven't seen.
+- Moving, deleting or flagging one search result, draft or flagged message in webmail no longer
+  takes its whole conversation along, and opening it marks only that message as read. The question
+  before you delete something from Trash now counts every message that will go.
 
 ## [0.1.6]
 

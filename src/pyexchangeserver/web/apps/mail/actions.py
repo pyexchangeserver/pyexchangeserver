@@ -136,8 +136,10 @@ def target_items(
     session: Session, mailbox_id: int, mids: Sequence[int], *, conversation: bool = False
 ) -> list[Item]:
     """The messages of this mailbox among ``mids`` (a foreign or deleted one is left out), in the
-    order asked. With ``conversation`` each message's conversation-mates IN ITS OWN FOLDER join
-    them (the rule for an action on a threaded row). Capped at :data:`MAX_TARGETS`."""
+    order asked. With ``conversation`` each is followed by its conversation-mates IN ITS OWN FOLDER
+    (the rule for an action on a threaded row). Capped at :data:`MAX_TARGETS`: the first
+    conversation that does not fit, and those after it, are left whole, so that no row stays behind
+    without its newest messages (one that is longer than that by itself is cut)."""
     wanted = list(dict.fromkeys(mids))[:MAX_TARGETS]
     if not wanted:
         return []
@@ -153,24 +155,27 @@ def target_items(
         )
     }
     items = [found[mid] for mid in wanted if mid in found]
-    if conversation:
-        seen = {item.id for item in items}
-        for item in list(items):
-            if item.conversation_id is None:
-                continue
-            for mate in session.scalars(
-                select(Item).where(
-                    Item.mailbox_id == mailbox_id,
-                    Item.folder_id == item.folder_id,
-                    Item.conversation_id == item.conversation_id,
-                    Item.is_associated.is_(False),
-                    itemactions.mail_class_clause(),
-                )
-            ):
-                if mate.id not in seen and len(items) < MAX_TARGETS:
-                    seen.add(mate.id)
-                    items.append(mate)
-    return items
+    if not conversation:
+        return items
+    taken: dict[int, Item] = {}
+    for item in items:
+        if item.id in taken:
+            continue  # it came along with an earlier one
+        row = {item.id: item}
+        if item.conversation_id is not None:
+            mates = select(Item).where(
+                Item.mailbox_id == mailbox_id,
+                Item.folder_id == item.folder_id,
+                Item.conversation_id == item.conversation_id,
+                Item.is_associated.is_(False),
+                itemactions.mail_class_clause(),
+            )
+            for mate in session.scalars(mates):
+                row.setdefault(mate.id, mate)
+        if taken and len(taken) + len(row) > MAX_TARGETS:
+            break
+        taken |= row
+    return list(taken.values())[:MAX_TARGETS]
 
 
 def _folder_fid(session: Session, item: Item) -> int:
@@ -546,23 +551,32 @@ def delete_mail_folder(
     return FolderResult(fid=fid)
 
 
-def list_mids(session: Session, mailbox_id: int, scope, search) -> list[int]:  # noqa: ANN001
-    """Every message the list shows for ``scope`` (and ``search``), newest first, at most
-    :data:`MAX_TARGETS`: what "select all" acts on without the page having loaded them."""
-    from .model import _RECEIVED, _scope_clauses  # noqa: PLC0415
+def list_mids(
+    session: Session,
+    mailbox_id: int,
+    scope,  # noqa: ANN001
+    search,  # noqa: ANN001
+    *,
+    grouped: bool = False,
+) -> list[int]:
+    """The ids of the rows the list shows for ``scope`` (and ``search``), newest first, at most
+    :data:`MAX_TARGETS`: what "select all" ticks without the page having loaded them. The row of a
+    ``grouped`` list is a conversation and has the id of its newest message (``list_messages``). Its
+    older messages are not listed: in the selection they would stay when the user takes the tick
+    off the row, and go with the rest."""
+    from .model import _RECEIVED, _ranked, _scope_clauses, is_grouped  # noqa: PLC0415
 
     clauses = _scope_clauses(
         mailbox_id, scope, search if search is not None and search.valid else None
     )
-    return list(
-        session.scalars(
-            select(Item.mid)
-            .join(Folder, Folder.id == Item.folder_id)
-            .where(*clauses)
-            .order_by(_RECEIVED.desc(), Item.mid.desc())
-            .limit(MAX_TARGETS)
-        )
-    )
+    if is_grouped(scope, search, grouped):
+        ranked = _ranked(clauses)
+        rows = select(ranked.c.mid).where(ranked.c.rn == 1)
+        rows = rows.order_by(ranked.c.received.desc(), ranked.c.mid.desc())
+    else:
+        rows = select(Item.mid).join(Folder, Folder.id == Item.folder_id).where(*clauses)
+        rows = rows.order_by(_RECEIVED.desc(), Item.mid.desc())
+    return list(session.scalars(rows.limit(MAX_TARGETS)))
 
 
 def folder_message_count(session: Session, mailbox_id: int, fid: int) -> int:

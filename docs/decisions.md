@@ -8,6 +8,7 @@ or a test.
 | If you're looking into… | Read first |
 |---|---|
 | One odd message that affects a whole folder | [PD-24](#pd-24-deliver-the-rest-of-a-folder) |
+| Which messages a button in webmail takes | [PD-26](#pd-26-act-on-what-a-mail-row-stands-for) |
 | Invitations to single days of a series | [PD-25](#pd-25-give-each-invited-day-its-own-event) |
 | How web apps fit together | [PD-23](#pd-23-one-place-for-account-and-app-settings) and [PD-11](#pd-11-keep-the-inbox-ready-after-a-quiet-weekend) |
 | Device passwords, automatic replies or Junk | [PD-22](#pd-22-device-passwords-and-automatic-replies), [PD-8](#pd-8-trust-forwarded-mail-per-recipient) and [PD-6](#pd-6-protect-sign-in-downloads-and-room-bookings) |
@@ -15,6 +16,23 @@ or a test.
 | Names, alerts or repeating tasks | [PD-14 through PD-12](#pd-14-keep-a-custom-contact-filing-name) |
 | Time zones or outgoing mail | [PD-10](#pd-10-describe-every-offset-change-in-a-year) and [PD-9](#pd-9-retry-recipient-limits-on-the-same-connection) |
 | Installation, DNS or the first public release | [PD-5 through PD-1](#pd-5-keep-code-and-mail-in-separate-places) |
+
+## PD-26 Act on what a mail row stands for
+
+With **Organize by conversation** on, a row in a webmail folder stands for a conversation. It
+shows the newest message and a count, and moving, deleting or flagging it takes the
+conversation's messages in that folder. The results of a search, Flagged and Drafts list each
+message by itself. There the same buttons take that message alone, also when it's open and the
+reader shows the conversation around it. Opening it marks that message as read and no other.
+
+The page used to go by the setting instead of the list, so deleting one search result deleted
+mail that nobody had listed. `is_grouped` in `web/apps/mail/model.py` is the one place that says
+what a row is. The list, **Select All**, the dialogs and the reader's buttons all ask it.
+
+A tick covers what the user has seen. A ticked conversation that gets a new message loses its
+tick, because the rest would take the reply along unread. The question before something is
+deleted from Trash counts the messages it found, and its button takes those and nothing that
+arrives later.
 
 ## PD-25 Give each invited day its own event
 
