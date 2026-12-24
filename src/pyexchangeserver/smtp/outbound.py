@@ -35,6 +35,7 @@ import enum
 import json
 import logging
 import re
+import sqlite3
 import ssl
 import time
 import weakref
@@ -46,6 +47,7 @@ from email.utils import getaddresses
 
 import aiosmtplib
 from sqlalchemy import Engine, event, inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, SessionTransaction, sessionmaker
 
 from ..config import Config
@@ -96,13 +98,29 @@ class SessionInfo:
     ms: int | None = None  # time spent on the connection
 
 
+def _storable(text: str) -> str:
+    """``text`` with every byte of it that was not UTF-8 as the replacement character. aiosmtplib
+    hands such a byte of a reply on as a lone surrogate, which neither SQLite nor a report takes."""
+    try:
+        raw = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:  # a surrogate that stands for no byte
+        raw = text.encode("utf-8", "replace")
+    return raw.decode("utf-8", "replace")
+
+
 @dataclass(frozen=True, slots=True)
 class RecipientOutcome:
     disposition: Disposition
     code: int | None = None
+    #: What the other server (or the relay) said, always as text that can be stored: a refusal in
+    #: Latin-1 could not be, so its row was never settled and no mail behind it left the queue.
     diagnostic: str | None = None
     #: Log-only provenance; excluded from equality so it never changes what an outcome means.
     session: SessionInfo | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.diagnostic is not None and not self.diagnostic.isascii():
+            object.__setattr__(self, "diagnostic", _storable(self.diagnostic))
 
 
 def _mx_domain(recipient: str) -> str:
@@ -1679,8 +1697,8 @@ class OutboundRelay:
                 owed = self._owed[message.id] = _Owed(message, relayed, elapsed_ms)
             # The message is sent. Its verdicts are kept until they are settled, so a settle that
             # fails (a full disk, a lock held too long) is retried and the message is not sent
-            # again by the next pass; the passes after it go no further than this row, which keeps
-            # the order of the queue.
+            # again by the next pass. While the database is at fault the passes go no further than
+            # this row, which keeps the order of the queue.
             if not await self._finish(owed):
                 break
             if owed.result is not None and owed.result.fully_sent:
@@ -1689,8 +1707,12 @@ class OutboundRelay:
 
     async def _finish(self, owed: _Owed) -> bool:
         """Settle what the sender answered, then report the failures (the DSN) and log the attempt;
-        each step once however many passes it takes. False when a step failed (it is tried again
-        by the next pass), True when everything is done and ``owed`` is forgotten."""
+        each step once however many passes it takes. ``owed`` is forgotten when everything is done;
+        a step that failed is tried again by the next pass.
+
+        False when the pass should end here: the database failed (it is full, or locked), as it
+        would for the rows behind this one. Whatever else goes wrong with a row is that row's, and
+        no reason to keep everybody's mail waiting behind it."""
         message, relayed = owed.message, owed.relayed
         try:
             if owed.result is None:
@@ -1704,12 +1726,12 @@ class OutboundRelay:
                 for key in owed.dsn_keys:
                     if self._bus is not None:
                         self._bus.notify(key)
-        except Exception:  # noqa: BLE001 - the sender has answered: never again for this reason
+        except Exception as exc:  # noqa: BLE001 - the sender has answered: never again for this
             logger.exception(
                 "outbound: could not settle or report the attempt for id=%s; retrying it next pass",
                 message.id,
             )
-            return False
+            return not isinstance(exc, SQLAlchemyError | sqlite3.Error | OSError)
         try:
             self._log_attempt(
                 message,

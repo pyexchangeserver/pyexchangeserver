@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import ssl
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
+from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,7 @@ from aiosmtpd.smtp import Session as SmtpSession
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from pyexchangeserver.config import Config
@@ -66,6 +69,7 @@ from pyexchangeserver.store import (
 )
 
 Fixture = tuple[sessionmaker[Session], TestClient]
+HOST = "127.0.0.1"
 
 
 # --------------------------------------------------------------------------- #
@@ -238,13 +242,20 @@ def _outbound_message(subject: str = "Hi", to: str = "carol@remote.example") -> 
 
 class _DirectStub:
     """A loopback MX peer: records EHLO name, TLS use, and the envelope; can
-    be told to refuse specific recipients with a canned SMTP reply."""
+    be told to refuse specific recipients with a canned SMTP reply, at RCPT TO
+    or (the first recipient's) after the message."""
 
-    def __init__(self, *, rcpt_codes: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        rcpt_codes: Mapping[str, str | bytes] | None = None,
+        data_codes: Mapping[str, str | bytes] | None = None,
+    ) -> None:
         self.host_names: list[str | None] = []
         self.data_over_tls: list[bool] = []
         self.messages: list[tuple[str, list[str], bytes]] = []
         self._rcpt_codes = rcpt_codes or {}
+        self._data_codes = data_codes or {}
 
     async def handle_RCPT(  # noqa: N802 - aiosmtpd hook name
         self,
@@ -253,7 +264,7 @@ class _DirectStub:
         envelope: Envelope,
         address: str,
         rcpt_options: list[str],
-    ) -> str:
+    ) -> str | bytes:
         code = self._rcpt_codes.get(address)
         if code is not None:
             return code
@@ -262,7 +273,10 @@ class _DirectStub:
 
     async def handle_DATA(  # noqa: N802 - aiosmtpd hook name
         self, server: SMTP, session: SmtpSession, envelope: Envelope
-    ) -> str:
+    ) -> str | bytes:
+        code = self._data_codes.get(envelope.rcpt_tos[0])
+        if code is not None:
+            return code
         self.host_names.append(session.host_name)
         self.data_over_tls.append(session.ssl is not None)
         content = envelope.original_content
@@ -827,6 +841,101 @@ async def test_relay_dsn_carries_per_recipient_diagnostics(eas: Fixture) -> None
     assert "mailbox full" in per_recipient[f"rfc822; {dave}"]["Diagnostic-Code"]
 
 
+def _queue_mail_to(factory: sessionmaker[Session], *recipients: str) -> None:
+    """One waiting message from alice@ to each of ``recipients``, in this order."""
+    with session_scope(factory) as session:
+        mailbox_id = _inbox_of(session, "alice@example.com").mailbox_id
+        for recipient in recipients:
+            session.add(
+                OutboundMessage(
+                    mailbox_id=mailbox_id,
+                    envelope_from="alice@example.com",
+                    envelope_to=json.dumps([recipient]),
+                    mime_blob=_outbound_message(to=recipient),
+                    state=OutboundState.QUEUED,
+                    next_attempt_at=datetime.now(UTC),
+                )
+            )
+
+
+NOBODY, CAROL = "nobody@remote.example", "carol@remote.example"
+#: "Mailbox disabled" as servers write it that do not speak ASCII or UTF-8, and one that does.
+DISABLED = {
+    "latin-1": "Bo\u00eete d\u00e9sactiv\u00e9e".encode("latin-1"),
+    "gbk": "\u90ae\u7bb1\u5df2\u505c\u7528".encode("gbk"),
+    "cut in a letter": "Bo\u00eete d\u00e9sactiv\u00e9".encode()[:-1],
+    "utf-8": "Bo\u00eete d\u00e9sactiv\u00e9e".encode(),
+}
+
+
+@pytest.mark.parametrize("how", ["direct", "smarthost"])
+@pytest.mark.parametrize("stage", ["rcpt_codes", "data_codes"])
+@pytest.mark.parametrize("said", DISABLED)
+async def test_a_refusal_that_is_not_utf8_is_bounced_and_the_queue_goes_on(
+    eas: Fixture, said: str, stage: str, how: str
+) -> None:
+    """aiosmtplib gives the bytes of a reply that are not UTF-8 as lone surrogates, which SQLite
+    does not take. The refusal was never recorded, every pass ended at its row, and nothing queued
+    after it left, for anybody, also after a restart."""
+    factory, _http = eas
+    _queue_mail_to(factory, NOBODY, CAROL)
+    refusals: Any = {stage: {NOBODY: b"550 5.2.1 " + DISABLED[said]}}
+    stub = _DirectStub(**refusals)
+    async with _run_stub(stub) as port:
+        sender = (
+            direct_mx_sender(helo_name="mail.example.com", port=port, resolve=lambda _d: [HOST])
+            if how == "direct"
+            else smarthost_sender(HOST, port, start_tls=False)
+        )
+        assert await OutboundRelay(factory, sender).process_once() == 1
+    assert [rcpts for _frm, rcpts, _mime in stub.messages] == [[CAROL]]
+    text = DISABLED[said].decode("utf-8", "replace")
+    with session_scope(factory) as session:
+        refused, sent = session.scalars(select(OutboundMessage).order_by(OutboundMessage.id))
+        assert (refused.state, sent.state) == (OutboundState.FAILED, OutboundState.SENT)
+        assert refused.last_error == f"550 5.2.1 {text}"
+    (dsn_raw,) = _inbox_mimes(factory, "alice@example.com")
+    (block,) = [b for b in _delivery_status_blocks(dsn_raw) if b.get("Final-Recipient")]
+    assert (block["Final-Recipient"], block["Status"]) == (f"rfc822; {NOBODY}", "5.2.1")
+    assert text in str(make_header(decode_header(block["Diagnostic-Code"])))
+    human = message_from_bytes(dsn_raw).get_payload(0)
+    assert isinstance(human, Message)
+    shown = human.get_payload(decode=True)
+    assert isinstance(shown, bytes) and f"<{NOBODY}>: 550 5.2.1 {text}" in shown.decode("utf-8")
+
+
+async def test_a_deferral_that_is_not_utf8_is_tried_again(eas: Fixture) -> None:
+    factory, _http = eas
+    _queue_mail_to(factory, NOBODY, CAROL)
+    answers: dict[str, str | bytes] = {NOBODY: "451 4.7.1 R\u00e9essayez".encode("latin-1")}
+    stub = _DirectStub(rcpt_codes=answers)
+    async with _run_stub(stub) as port:
+        sender = direct_mx_sender(helo_name=None, port=port, resolve=lambda _domain: [HOST])
+        relay = OutboundRelay(factory, sender)
+        assert await relay.process_once() == 1  # carol's; the other waits for its next try
+        with session_scope(factory) as session:
+            row = session.scalar(select(OutboundMessage).order_by(OutboundMessage.id))
+            assert row is not None and row.state == OutboundState.QUEUED and row.attempts == 1
+            row.next_attempt_at = datetime.now(UTC)
+        answers.clear()
+        assert await relay.process_once() == 1
+    assert [rcpts for _frm, rcpts, _mime in stub.messages] == [[CAROL], [NOBODY]]
+    assert _inbox_mimes(factory, "alice@example.com") == []
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("550 Bo\udceete", "550 Bo\ufffdte"),
+        ("550 \ud83d", "550 ?"),  # half of a pair, which stands for no byte
+        ("550 Bo\u00eete \U0001f600", "550 Bo\u00eete \U0001f600"),
+        (None, None),
+    ],
+)
+def test_what_an_outcome_says_can_be_stored(given: str | None, kept: str | None) -> None:
+    assert RecipientOutcome(Disposition.PERMANENT, 550, given).diagnostic == kept
+
+
 # --------------------------------------------------------------------------- #
 # (3.5) give-up policy: queue lifetime (the real bound, RFC 5321 §4.5.4.1),
 # not attempt count, decides when a still-failing message finally gives up.
@@ -1356,6 +1465,47 @@ async def test_a_settle_that_fails_after_the_send_is_retried_and_does_not_send_a
     with session_scope(factory) as session:
         row = session.scalar(select(OutboundMessage))
         assert row is not None and row.state == OutboundState.SENT
+
+
+@pytest.mark.parametrize(
+    ("trouble", "behind_it"),
+    [
+        (OSError("database or disk is full"), []),
+        (OperationalError("UPDATE", {}, sqlite3.OperationalError("database is locked")), []),
+        (ValueError("this row cannot be written"), [CAROL]),
+    ],
+    ids=["disk full", "locked", "the row's own"],
+)
+async def test_only_trouble_of_the_database_keeps_the_rows_behind_it_waiting(
+    eas: Fixture, monkeypatch: pytest.MonkeyPatch, trouble: Exception, behind_it: list[str]
+) -> None:
+    """A row that can never be settled held up everybody's mail for good."""
+    factory, _http = eas
+    _queue_mail_to(factory, NOBODY, CAROL)
+    asked: list[str] = []
+
+    async def sender(frm: str, rcpts: list[str], mime: bytes) -> dict[str, RecipientOutcome]:
+        asked.extend(rcpts)
+        return {r: RecipientOutcome(Disposition.ACCEPTED) for r in rcpts}
+
+    relay = OutboundRelay(factory, sender)
+    real_settle = relay._settle
+    broken = [True]
+
+    def settle(message_id: int, outcomes: dict[str, RecipientOutcome]) -> Any:
+        if NOBODY in outcomes and broken[0]:
+            raise trouble
+        return real_settle(message_id, outcomes)
+
+    monkeypatch.setattr(relay, "_settle", settle)
+    for _ in range(3):
+        await relay.process_once()
+    assert asked == [NOBODY, *behind_it], "and nobody is sent the same message again"
+    broken[0] = False
+    await relay.process_once()
+    with session_scope(factory) as session:
+        rows = session.scalars(select(OutboundMessage.state)).all()
+    assert rows == [OutboundState.SENT] * 2 and asked == [NOBODY, CAROL]
 
 
 async def test_a_recipient_spelled_as_u_label_and_a_label_is_sent_once_and_settles(

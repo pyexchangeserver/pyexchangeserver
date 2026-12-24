@@ -32,6 +32,10 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
   ordinary mail.
 - Editing a contact on the iPhone keeps a large photo set on the Mac. A photo removed in
   webmail or on the Mac now disappears from the iPhone too.
+- One refusal no longer stops all outgoing mail. When another server refused a message with text
+  in an old character encoding, that message and everything queued after it stayed in the queue,
+  for every user, even after a restart. The sender now gets the refusal as a report, and the
+  other mail goes out.
 - In webmail, the buttons over ticked messages (Archive, Trash, Flag, Junk, Mark as Read) now
   work. Before, they did nothing, or took the message you had open. A double click, or a key
   held down, counts once.
