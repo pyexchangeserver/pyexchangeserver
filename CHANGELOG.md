@@ -47,6 +47,9 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Pressing Enter in the subject line in webmail no longer sends the mail; it takes you to the
   message. Enter in the comment on an invitation no longer accepts it, and Enter in the event
   editor no longer sends the invitations it is asking you about.
+- Incoming mail is no longer refused when the sending server adds `AUTH=` to its `MAIL FROM`
+  command, as Microsoft's servers sometimes do. This affected servers that offer sign-in on
+  port 25, and mail servers that send through an account here.
 
 ## [0.1.6]
 

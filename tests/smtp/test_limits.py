@@ -563,12 +563,14 @@ async def test_a_listener_without_a_guard_is_unchanged(tmp_path: Path) -> None:
     # but for its DATA stage and that stage's idle timeout.
     # The class used to be aiosmtpd's `SMTP` itself, which this test pinned by its name; it is now
     # `DataStageSMTP`, whose methods of its own are that DATA stage and the re-arm of the timer as
-    # its bytes arrive (`data_received`), and the switching on of SMTPUTF8 (`__init__`) with the
-    # refusal of an address that is not UTF-8 (`smtp_MAIL`, `smtp_RCPT`).
+    # its bytes arrive (`data_received`), the switching on of SMTPUTF8 (`__init__`) with the
+    # refusal of an address that is not UTF-8 (`smtp_MAIL`, `smtp_RCPT`), and the AUTH= of
+    # MAIL FROM, which aiosmtpd refuses (`_getparams`).
     assert type(protocol) is DataStageSMTP and not isinstance(protocol, GuardedSMTP)
     assert DataStageSMTP.__mro__[1] is SMTP
     assert sorted(name for name, value in vars(DataStageSMTP).items() if callable(value)) == [
         "__init__",
+        "_getparams",
         "data_received",
         "smtp_DATA",
         "smtp_MAIL",

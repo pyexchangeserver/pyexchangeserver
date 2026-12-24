@@ -50,6 +50,9 @@ Every listener class derives from it: :class:`~.diagnostics.ThreadedAuthSMTP`, w
 :class:`~.diagnostics.QuietSMTP`, :class:`~.limits.GuardedSMTP` and the 465 classes of ``msa.py``
 build on, and ``__main__``'s plain listener builds it directly. One override serves ports 25, 587
 and 465, with and without a guard.
+
+It also reads the parameters of ``MAIL FROM`` and ``RCPT TO`` (``_getparams``, private too), for
+``AUTH=``, which aiosmtpd refuses, and to log what it refuses.
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections.abc import Sequence
 from typing import Any, Protocol
 from warnings import warn
 
@@ -65,6 +69,7 @@ from aiosmtpd.smtp import MISSING, SMTP, _DataState, syntax
 #: aiosmtpd's own logger, so that the one line this stage logs stays where it was (the server shows
 #: nothing of ``mail.log`` below WARNING: ``__main__._configure_logging``).
 log = logging.getLogger("mail.log")
+logger = logging.getLogger(__name__)
 
 #: The most a message may be on port 25, which carries internet mail and the scanner's
 #: authenticated submission (one listener, one limit): aiosmtpd's own default, 2**25, written down
@@ -83,6 +88,9 @@ MSA_DATA_SIZE_LIMIT = 48 * 1024 * 1024
 #: acquisitions.
 DATA_RESERVE_STEP = 256 * 1024
 REFUSE_DATA_MEMORY = "451 4.3.2 Too much mail is arriving at once, try again later"
+
+#: The parameters of ``MAIL FROM`` that aiosmtpd acts on (it knows none of ``RCPT TO``).
+_MAIL_PARAMETERS = frozenset({"BODY", "SIZE", "SMTPUTF8"})
 
 
 def _has_stray_byte(text: str) -> bool:
@@ -116,6 +124,11 @@ class DataStageSMTP(SMTP):
     #: plain ``DataStageSMTP`` has none), see :class:`DataBudget`.
     data_budget: DataBudget | None = None
 
+    #: Whether the command being read is ``MAIL FROM``.
+    _reading_mail = False
+    #: Whether a parameter that is not known has been logged for this session.
+    _unknown_logged = False
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Every listener offers SMTPUTF8 (RFC 6531), on top of the 8BITMIME that ``decode_data``
         False already offers: a command line is then read as UTF-8, and an address may be
@@ -128,7 +141,11 @@ class DataStageSMTP(SMTP):
         if arg is not None and _has_stray_byte(arg):
             await self.push("501 5.6.7 Error: the address is not valid UTF-8")
             return
-        await super().smtp_MAIL(arg)
+        self._reading_mail = True
+        try:
+            await super().smtp_MAIL(arg)
+        finally:
+            self._reading_mail = False
 
     @syntax("RCPT TO: <address>", extended=" [SP <mail-parameters>]")
     async def smtp_RCPT(self, arg: str | None) -> None:  # noqa: N802 - aiosmtpd name
@@ -136,6 +153,34 @@ class DataStageSMTP(SMTP):
             await self.push("501 5.6.7 Error: the address is not valid UTF-8")
             return
         await super().smtp_RCPT(arg)
+
+    def _getparams(self, params: Sequence[str]) -> dict[str, str | bool] | None:
+        """The parameters after the address of ``MAIL FROM`` or ``RCPT TO``. aiosmtpd refuses the
+        command for good (555) when one is left that it does not know.
+
+        ``AUTH=`` of ``MAIL FROM`` it does not know. A server that offers AUTH must take it from
+        anybody, signed in or not (RFC 4954 section 5), and Microsoft's servers write ``AUTH=<>``
+        to one that does: such mail went back to its sender. It names who first handed the message
+        in, on the word of the client alone. Nothing here asks for that, so it is dropped.
+
+        A parameter that will be refused is logged by its name, once a session: nothing else says
+        that such mail was turned away (aiosmtpd's own log is off). What it cannot read at all (a
+        name with a hyphen) it refuses as bad syntax (501), and nothing is logged."""
+        found = super()._getparams(params)
+        if found is None:
+            return None
+        if self._reading_mail and isinstance(found.get("AUTH"), str):
+            del found["AUTH"]
+        unknown = found.keys() - (_MAIL_PARAMETERS if self._reading_mail else frozenset())
+        if unknown and not self._unknown_logged:
+            self._unknown_logged = True
+            logger.info(
+                "%r %s refused: unknown parameter %s",
+                self.session.peer if self.session is not None else None,
+                "MAIL FROM" if self._reading_mail else "RCPT TO",
+                ", ".join(sorted(unknown))[:100],
+            )
+        return found
 
     def data_received(self, data: bytes) -> None:
         """Bytes arrived. While a message is being read they re-arm the session timer, so the

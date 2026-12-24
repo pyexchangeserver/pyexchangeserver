@@ -498,6 +498,75 @@ async def test_port25_failed_auth_does_not_unlock_relay(mx: Mx) -> None:
         assert exc.value.code == 550
 
 
+#: ``AUTH=`` of MAIL FROM as other servers write it: nobody known, a mailbox (``+3D`` is ``=``).
+AUTH_PARAMETERS = ["AUTH=<>", "auth=<>", "AUTH=e+3Dmc2@remote.example", "AUTH=alice@example.com"]
+
+
+@pytest.mark.parametrize("parameter", AUTH_PARAMETERS)
+async def test_port25_takes_the_auth_parameter_of_another_mail_server(
+    mx: Mx, parameter: str
+) -> None:
+    """A server that offers AUTH must take AUTH= on MAIL FROM from anybody (RFC 4954 section 5);
+    Microsoft's servers write AUTH=<> to one that does. It was refused with 555, for good."""
+    async with _mx_client(mx, starttls=True) as client:
+        await client.ehlo()
+        assert client.supports_extension("auth")
+        await client.sendmail(
+            "carol@remote.example",
+            ["bob@example.com"],
+            _message(from_="carol@remote.example", to="bob@example.com", subject="Hello Bob"),
+            mail_options=[parameter],
+        )
+    # (Junk is where this server's checks file a message from outside)
+    assert _mx_folder_subjects(mx, "bob@example.com", SpecialFolder.JUNK) == ["Hello Bob"]
+
+
+@pytest.mark.parametrize("parameter", AUTH_PARAMETERS)
+async def test_port25_the_auth_parameter_signs_nobody_in(mx: Mx, parameter: str) -> None:
+    async with _mx_client(mx, starttls=True) as client:
+        await client.ehlo()
+        assert (await client.mail("alice@example.com", options=[parameter])).code == 250
+        with pytest.raises(aiosmtplib.SMTPRecipientRefused) as exc:
+            await client.rcpt("carol@remote.example")
+        assert exc.value.code == 550
+    assert _mx_outbound(mx) == []
+
+
+@pytest.mark.parametrize("implicit", [False, True])
+@pytest.mark.parametrize("parameter", ["AUTH=<>", "AUTH=bob@example.com"])
+async def test_submission_takes_the_auth_parameter_and_does_not_go_by_it(
+    msa: Msa, parameter: str, implicit: bool
+) -> None:
+    """A mail server that hands its mail in through an account may name the writer."""
+    async with _client(msa, implicit=implicit) as client:
+        await client.login("alice@example.com", "pw")
+        message = _message(from_="alice@example.com")
+        await client.sendmail(
+            "alice@example.com", ["carol@remote.example"], message, mail_options=[parameter]
+        )
+    (queued,) = _outbound(msa)
+    assert queued.envelope_from == "alice@example.com" and b"bob@" not in queued.mime_blob
+
+
+async def test_port25_an_unknown_parameter_is_refused_and_logged_once(
+    mx: Mx, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with _mx_client(mx, starttls=True) as client:
+        await client.ehlo()
+        with caplog.at_level("INFO", logger="pyexchangeserver.smtp.datastage"):
+            for options in (["SIZE=9", "FOO=1"], ["AUTH"], ["FOO=2"]):
+                with pytest.raises(aiosmtplib.SMTPSenderRefused) as mail:
+                    await client.mail("carol@remote.example", options=options)
+                assert mail.value.code == 555
+            await client.mail("carol@remote.example")
+            for option in ("NOTIFY=NEVER", "AUTH=<>"):
+                with pytest.raises(aiosmtplib.SMTPRecipientRefused) as rcpt:
+                    await client.rcpt("bob@example.com", options=[option])
+                assert rcpt.value.code == 555
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert line.endswith("MAIL FROM refused: unknown parameter FOO") and "carol" not in line
+
+
 async def test_port25_unauthenticated_inbound_still_runs_auth_pipeline(mx: Mx) -> None:
     """MX regression fence: an unauthenticated message to a local recipient goes
     through authenticate_inbound — stamped, and (SPF fail + DMARC reject)
