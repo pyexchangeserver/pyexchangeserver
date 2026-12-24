@@ -11,11 +11,14 @@ import calendar
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage, MIMEPart
 from email.utils import format_datetime, make_msgid
+from functools import cached_property
+from itertools import islice
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import allday, timefmt
@@ -773,15 +776,24 @@ def build_meeting_email(
     return message.as_bytes()
 
 
-def _split_on_unquoted(text: str, sep: str) -> tuple[str, str]:
-    """Split ``text`` once on the first ``sep`` that is not inside a quoted string."""
-    in_quote = False
-    for index, char in enumerate(text):
-        if char == '"':
-            in_quote = not in_quote
-        elif char == sep and not in_quote:
-            return text[:index], text[index + 1 :]
-    return text, ""
+#: A quoted string (its closing quote may be missing: it then runs to the end) or the separator.
+_QUOTED_OR_COLON = re.compile(r'"[^"]*"?|:')
+_QUOTED_OR_SEMICOLON = re.compile(r'"[^"]*"?|;')
+
+
+def _split_unquoted(text: str, tokens: re.Pattern[str], most: int = -1) -> list[str]:
+    """``text`` split at every separator that is not inside a quoted string (at the first ``most``
+    of them), in one pass. ``tokens`` is one of the two patterns above."""
+    parts: list[str] = []
+    start = 0
+    for token in tokens.finditer(text):
+        if len(parts) == most:
+            break
+        if not token.group().startswith('"'):
+            parts.append(text[start : token.start()])
+            start = token.end()
+    parts.append(text[start:])
+    return parts
 
 
 def _content_line(line: str) -> tuple[str, dict[str, str], str]:
@@ -795,30 +807,41 @@ def _content_line(line: str) -> tuple[str, dict[str, str], str]:
     ATTENDEE and the like), so such a line is skipped the way a reader skips a line it does not
     understand; it must never fail the delivery of the message that carries it.
     """
-    name_part, value = _split_on_unquoted(line, ":")
-    segments: list[str] = []
-    rest = name_part
-    while rest:
-        head, rest = _split_on_unquoted(rest, ";")
-        segments.append(head)
+    name_part, *rest = _split_unquoted(line, _QUOTED_OR_COLON, most=1)
+    value = rest[0] if rest else ""
+    segments = _split_unquoted(name_part, _QUOTED_OR_SEMICOLON)
     params: dict[str, str] = {}
     for segment in segments[1:]:
         if "=" in segment:
             key, val = segment.split("=", 1)
             params[key.strip().upper()] = val.strip().strip('"')
-    # No segment at all: nothing stood before the colon, so there is no name.
-    name = segments[0].strip().upper() if segments else ""
-    return name, params, value.strip()
+    return segments[0].strip().upper(), params, value.strip()
 
 
 def _strip_mailto(value: str) -> str:
     return value[7:] if value[:7].lower() == "mailto:" else value
 
 
-#: One STANDARD / DAYLIGHT sub-component of a VTIMEZONE: its kind and its properties
+#: The properties of one STANDARD / DAYLIGHT sub-component of a VTIMEZONE
 #: (name -> (params, value)).
 _TzProps = dict[str, tuple[dict[str, str], str]]
-_TzComponent = tuple[str, _TzProps]
+
+
+@dataclass
+class _Observance:
+    """One STANDARD / DAYLIGHT sub-component of a VTIMEZONE. What it says of its time is worked out
+    once, however many events ask."""
+
+    kind: str
+    props: _TzProps = field(default_factory=dict)
+
+    @cached_property
+    def era(self) -> _Era:
+        return _era_of(self.props)
+
+    @cached_property
+    def years(self) -> tuple[int, int | None] | None:
+        return _years_of(self.props)
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,10 +852,35 @@ class _ResolvedTzid:
     rules: TimeZoneRules | None  # the invite's own VTIMEZONE rules
 
 
+class _Zones:
+    """The VTIMEZONEs of one VCALENDAR, by TZID.
+
+    Every date of every event asks what its TZID denotes, and a VTIMEZONE may list a zone's whole
+    history: the answer depends on the event's own date alone (:func:`_resolve_tzid`), and is
+    worked out once for each.
+    """
+
+    def __init__(self) -> None:
+        self._observances: dict[str, list[_Observance]] = {}
+        self._denoted: dict[tuple[str, datetime], _ResolvedTzid | None] = {}
+
+    def add(self, tzid: str, observances: list[_Observance]) -> None:
+        # Kept as sub-components, not built into rules yet: which era of a multi-era
+        # VTIMEZONE applies depends on the date of the event that names it.
+        if _rules_from_vtimezone(observances) is not None:
+            self._observances[tzid] = observances
+
+    def resolve(self, tzid: str, era: datetime) -> _ResolvedTzid | None:
+        asked = (tzid, era)
+        if asked not in self._denoted:
+            self._denoted[asked] = _resolve_tzid(tzid, self._observances.get(tzid), era)
+        return self._denoted[asked]
+
+
 def _resolve_tzid(
-    tzid: str, vtimezones: dict[str, list[_TzComponent]], era: datetime
+    tzid: str, observances: list[_Observance] | None, era: datetime
 ) -> _ResolvedTzid | None:
-    """Resolve a TZID: an IANA key first, then the invite's own VTIMEZONE.
+    """Resolve a TZID: an IANA key first, then the invite's own VTIMEZONE (``observances``).
 
     ``era`` is the event's own local date (see :func:`_rules_from_vtimezone`); it only matters
     to a multi-era VTIMEZONE, which is read for the era in effect then.
@@ -851,8 +899,7 @@ def _resolve_tzid(
         return _ResolvedTzid(ZoneInfo(tzid), None)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         pass  # not an IANA name — try the invite's own VTIMEZONE
-    components = vtimezones.get(tzid)
-    rules = _rules_from_vtimezone(components, era) if components is not None else None
+    rules = _rules_from_vtimezone(observances, era) if observances is not None else None
     if rules is not None:
         return _ResolvedTzid(None, rules)
     windows = _windows_zone(tzid)
@@ -934,7 +981,7 @@ def _day_of(raw: str, params: dict[str, str]) -> str | None:
 def _normalize_dt(
     value: str,
     params: dict[str, str],
-    vtimezones: dict[str, list[_TzComponent]],
+    zones: _Zones,
     era: datetime | None = None,
     *,
     as_date: bool = False,
@@ -970,7 +1017,7 @@ def _normalize_dt(
         return raw, False
     tzid = params.get("TZID")
     if tzid:
-        resolved = _resolve_tzid(tzid, vtimezones, naive if era is None else era)
+        resolved = zones.resolve(tzid, naive if era is None else era)
         if resolved is not None:
             try:
                 return _local_to_utc(naive, raw, resolved), False
@@ -988,7 +1035,7 @@ def _normalize_dt(
 def _event_zone(
     value: str,
     params: dict[str, str],
-    vtimezones: dict[str, list[_TzComponent]],
+    zones: _Zones,
     era: datetime | None = None,
 ) -> CalendarZone | None:
     """The zone a ``DTSTART;TZID=...`` local time is expressed in, or None.
@@ -1006,7 +1053,7 @@ def _event_zone(
     except ValueError:
         return None
     year = local.year
-    resolved = _resolve_tzid(tzid, vtimezones, local if era is None else era)
+    resolved = zones.resolve(tzid, local if era is None else era)
     if resolved is None:
         return None
     try:
@@ -1174,7 +1221,7 @@ def _era_of(props: _TzProps) -> _Era:
 
 
 def _era_in_effect(
-    components: list[_TzComponent], kind: str, when: datetime | None
+    observances: list[_Observance], kind: str, when: datetime | None
 ) -> _TzProps | None:
     """The sub-component of ``kind`` (STANDARD / DAYLIGHT) that holds for the local time ``when``.
 
@@ -1186,7 +1233,7 @@ def _era_in_effect(
     behaviour, which is also all a ``when`` of None asks for). A sub-component with no RRULE (an
     RDATE / one-off era) is passed over while a recurring era holds.
     """
-    eras = [_era_of(props) for k, props in components if k == kind]
+    eras = [observance.era for observance in observances if observance.kind == kind]
     if not eras:
         return None
     if when is not None:
@@ -1244,7 +1291,7 @@ def _yearly_transition(props: _TzProps, year: int) -> TransitionRule | None:
     )
 
 
-def _rules_of_year(components: list[_TzComponent], year: int) -> TimeZoneRules | None:
+def _rules_of_year(observances: list[_Observance], year: int) -> TimeZoneRules | None:
     """The annual rules of ``year`` out of a VTIMEZONE of per-year observances
     (:func:`~pyexchangeserver.content.wintz.build_vtimezone` with runs), or None when no
     observance of it holds for ``year``.
@@ -1255,10 +1302,10 @@ def _rules_of_year(components: list[_TzComponent], year: int) -> TimeZoneRules |
     STANDARD that changes nothing: no DST.
     """
     holding: dict[str, _TzProps] = {}
-    for kind, props in components:
-        span = _years_of(props)
+    for observance in observances:
+        span = observance.years
         if span is not None and span[0] <= year and (span[1] is None or year <= span[1]):
-            holding[kind] = props
+            holding[observance.kind] = observance.props
     standard, daylight = holding.get("STANDARD"), holding.get("DAYLIGHT")
     if standard is None and daylight is None:
         return None
@@ -1303,7 +1350,7 @@ def _paired(
 
 
 def _rules_from_vtimezone(
-    components: list[_TzComponent], when: datetime | None = None
+    observances: list[_Observance], when: datetime | None = None
 ) -> TimeZoneRules | None:
     """Build TimeZoneRules out of a VTIMEZONE's STANDARD/DAYLIGHT sub-components.
 
@@ -1315,12 +1362,12 @@ def _rules_from_vtimezone(
     series ``when`` is the series' DTSTART: an occurrence that falls in a later era is still
     expanded by the rule of the era the series started in.
     """
-    if when is not None and any(YEARS_PROPERTY in props for _kind, props in components):
-        yearly = _rules_of_year(components, when.year)
+    if when is not None and any(observance.years for observance in observances):
+        yearly = _rules_of_year(observances, when.year)
         if yearly is not None:
             return yearly
-    standard = _era_in_effect(components, "STANDARD", when)
-    daylight = _era_in_effect(components, "DAYLIGHT", when)
+    standard = _era_in_effect(observances, "STANDARD", when)
+    daylight = _era_in_effect(observances, "DAYLIGHT", when)
     if standard is None:
         return None
     std_to = standard.get("TZOFFSETTO")
@@ -1549,6 +1596,29 @@ def dtstamp_of(data: dict[str, str]) -> str:
     return text if _COMPACT_UTC.fullmatch(text) else ""
 
 
+#: What one calendar part may hold and still be read as a meeting. It is read while the message is
+#: being delivered, and each of these costs work of its own. All are far above what calendar
+#: programs write: a series with its changed days, the history of the zones it names, the deleted
+#: days of a daily series, the guest list repeated for every changed day.
+MAX_EVENTS = 1_000
+MAX_OBSERVANCES = 2_000
+MAX_EXDATES = 10_000
+MAX_ATTENDEES = 20_000
+#: ...and how many calendar parts of one message are looked at.
+MAX_CALENDAR_PARTS = 10
+
+#: The METHOD :func:`parse_vcalendar` answers for a part past one of those limits: none that a
+#: reader of invitations and answers knows, so the message is filed as the mail it is. The one the
+#: part names itself is given beside it, as ``named``: whether the mail is scheduling traffic at all
+#: (:func:`_first_method`) does not depend on how much of it is read.
+_NOT_READ = "X-NOT-READ"
+
+
+def _unfold(text: str) -> str:
+    """RFC 5545 line unfolding: a CRLF followed by a space/tab continues the line."""
+    return text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "")
+
+
 def parse_vcalendar(text: str) -> dict[str, str]:
     """Parse the properties we care about out of a VEVENT ([MS-OXCICAL] inbound).
 
@@ -1572,19 +1642,21 @@ def parse_vcalendar(text: str) -> dict[str, str]:
     re-parsing. An override-only REQUEST (no master) projects its first override flat,
     keeping ``recurrenceid`` as the override-only signal. Deliberately permissive — a
     malformed part yields ``{}`` rather than raising, so a bad invite never blocks
-    delivery of the carrying email.
+    delivery of the carrying email; one that holds more than :data:`MAX_EVENTS` and its
+    neighbours allow is not read at all.
     """
-    # RFC 5545 line unfolding: a CRLF followed by a space/tab continues the line.
-    unfolded = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "")
+    unfolded = _unfold(text)
 
     # Pass 1: component-aware scan. Collect EACH VEVENT's raw lines in its own list
     # (master + per-occurrence override siblings) and every VTIMEZONE's TZID +
     # sub-component properties.
     stack: list[str] = []
     vevents: list[list[tuple[str, dict[str, str], str]]] = []
-    vtimezones: dict[str, list[_TzComponent]] = {}
+    zones = _Zones()
     current_tzid: str | None = None
-    tz_components: list[_TzComponent] = []
+    observances: list[_Observance] = []
+    held = Counter[str]()
+    named = ""
     for line in unfolded.split("\n"):
         if ":" not in line:
             continue
@@ -1593,21 +1665,23 @@ def parse_vcalendar(text: str) -> dict[str, str]:
             stack.append(value.upper())
             if stack[-1] == "VEVENT":
                 vevents.append([])
+                held["events"] += 1
             elif (
                 stack[-1] in ("STANDARD", "DAYLIGHT")
                 and len(stack) >= 2
                 and stack[-2] == "VTIMEZONE"
             ):
-                tz_components.append((stack[-1], {}))
+                observances.append(_Observance(stack[-1]))
+                held["observances"] += 1
+            if held["events"] > MAX_EVENTS or held["observances"] > MAX_OBSERVANCES:
+                return _not_read(held, named)
             continue
         if name == "END":
-            if value.upper() == "VTIMEZONE" and current_tzid:
-                # Kept as sub-components, not built into rules yet: which era of a multi-era
-                # VTIMEZONE applies depends on the date of the event that names it.
-                if _rules_from_vtimezone(tz_components) is not None:
-                    vtimezones[current_tzid] = tz_components
+            if value.upper() == "VTIMEZONE":
+                if current_tzid:
+                    zones.add(current_tzid, observances)
                 current_tzid = None
-                tz_components = []
+                observances = []
             if stack:
                 stack.pop()
             continue
@@ -1615,15 +1689,23 @@ def parse_vcalendar(text: str) -> dict[str, str]:
             continue
         if stack[-1] == "VEVENT":
             vevents[-1].append((name, params, value))
+            if name == "EXDATE":
+                held["exdates"] += value.count(",") + 1
+            elif name == "ATTENDEE":
+                held["attendees"] += 1
+            if held["exdates"] > MAX_EXDATES or held["attendees"] > MAX_ATTENDEES:
+                return _not_read(held, named)
         elif stack[-1] == "VALARM" and name == "TRIGGER" and len(stack) >= 2 and vevents:
             # The reminder ([MS-OXCICAL] 2.1.3.1.1.20.62): the alarm's own DESCRIPTION / ACTION stay
             # out of the event, so only its TRIGGER is handed down, under a name no property has.
             if stack[-2] == "VEVENT":
                 vevents[-1].append(("VALARM-TRIGGER", params, value))
+        elif name == "METHOD" and len(stack) == 1:
+            named = value
         elif stack[-1] == "VTIMEZONE" and name == "TZID":
             current_tzid = value
-        elif stack[-1] in ("STANDARD", "DAYLIGHT") and tz_components:
-            tz_components[-1][1][name] = (params, value)
+        elif stack[-1] in ("STANDARD", "DAYLIGHT") and observances:
+            observances[-1].props[name] = (params, value)
 
     # Pass 2: project each VEVENT, then select the master + its UID-scoped overrides.
     # Only the event that becomes the flat result (the master; with none, the first) carries its
@@ -1634,7 +1716,7 @@ def parse_vcalendar(text: str) -> dict[str, str]:
         0,
     )
     result = _select_result(
-        [_project_vevent(lines, vtimezones, with_zone=i == flat) for i, lines in enumerate(vevents)]
+        [_project_vevent(lines, zones, with_zone=i == flat) for i, lines in enumerate(vevents)]
     )
     # METHOD is a calendar-level property, outside the VEVENT.
     top_level = _top_level(unfolded)
@@ -1649,9 +1731,16 @@ def parse_vcalendar(text: str) -> dict[str, str]:
     return result
 
 
+def _not_read(held: Mapping[str, int], named: str) -> dict[str, str]:
+    """What stands for a part past the limits (:data:`_NOT_READ`), and a line in the log that says
+    how far it had been read."""
+    logger.warning("iMIP: a calendar part past the limits was not read: %s", dict(held))
+    return {"method": _NOT_READ, "named": named}
+
+
 def _project_vevent(
     lines: list[tuple[str, dict[str, str], str]],
-    vtimezones: dict[str, list[_TzComponent]],
+    zones: _Zones,
     *,
     with_zone: bool = True,
 ) -> dict[str, str]:
@@ -1696,14 +1785,14 @@ def _project_vevent(
         if name not in _WANTED:
             continue
         if name in ("DTSTART", "DTEND"):
-            compact, is_date = _normalize_dt(value, params, vtimezones, era, as_date=spelled)
+            compact, is_date = _normalize_dt(value, params, zones, era, as_date=spelled)
             result[name.lower()] = compact
             if is_date:
                 result["allday"] = "1"
             elif name == "DTSTART" and with_zone:
                 # The zone DTSTART's TZID names rides out as the EAS TimeZone blob; times
                 # stay UTC instants (the blob only tells the client how to expand the series).
-                event_zone = _event_zone(value, params, vtimezones, era)
+                event_zone = _event_zone(value, params, zones, era)
                 if event_zone is not None:
                     result["timezone"] = event_zone.blob
                     # ...and the TZID text the organizer wrote it under, kept verbatim: an
@@ -1716,14 +1805,12 @@ def _project_vevent(
                 # RANGE=THISANDFUTURE splits the series at this occurrence; with no
                 # occurrence-expansion engine (B5) we record only the single override.
                 logger.warning("RECURRENCE-ID RANGE=THISANDFUTURE treated as single override")
-            compact, _is_date = _normalize_dt(value, params, vtimezones, era, as_date=spelled)
+            compact, _is_date = _normalize_dt(value, params, zones, era, as_date=spelled)
             result["recurrenceid"] = compact
         elif name == "EXDATE":
             for part in value.split(","):
                 if part.strip():
-                    compact, _is_date = _normalize_dt(
-                        part, params, vtimezones, era, as_date=spelled
-                    )
+                    compact, _is_date = _normalize_dt(part, params, zones, era, as_date=spelled)
                     exdates.append(compact)
         elif name == "ORGANIZER":
             result["organizer"] = _strip_mailto(value)
@@ -1740,7 +1827,7 @@ def _project_vevent(
             if html_notes is None and params.get("FMTTYPE", "").lower() == "text/html":
                 html_notes = _unescape(value)
         elif name == "DTSTAMP":
-            result["dtstamp"], _is_date = _normalize_dt(value, params, vtimezones, era)
+            result["dtstamp"], _is_date = _normalize_dt(value, params, zones, era)
         elif name == "CLASS":
             sensitivity = _CLASS_SENSITIVITY.get(value.strip().upper())
             if sensitivity is not None:
@@ -1956,7 +2043,12 @@ def _calendar_texts(raw_mime: bytes) -> Iterator[tuple[str, str]]:
     message = parse_bytes(raw_mime, DEFAULT_POLICY)
     if _is_automatic(message):
         return
-    yield from _walk_calendar_parts(message)
+    yield from _first_calendar_parts(message)
+
+
+def _first_calendar_parts(message: MIMEPart) -> Iterator[tuple[str, str]]:
+    """The ``text/calendar`` parts of a message that are looked at (:data:`MAX_CALENDAR_PARTS`)."""
+    return islice(_walk_calendar_parts(message), MAX_CALENDAR_PARTS)
 
 
 def _walk_calendar_parts(part: MIMEPart) -> Iterator[tuple[str, str]]:
@@ -1998,7 +2090,7 @@ def scheduling_method(raw_mime: bytes) -> str:
     reader cannot make sense of is "" too -- never an exception.
     """
     try:
-        return _first_method(_walk_calendar_parts(parse_bytes(raw_mime, DEFAULT_POLICY)))
+        return _first_method(_first_calendar_parts(parse_bytes(raw_mime, DEFAULT_POLICY)))
     except Exception:  # noqa: BLE001 - a question about a message must never fail its delivery
         logger.debug("scheduling_method could not read a calendar part", exc_info=True)
     return ""
@@ -2012,9 +2104,13 @@ _ParseCalendar = Callable[[str], dict[str, str]]
 
 
 def _first_method(texts: _CalendarTexts, parse: _ParseCalendar = parse_vcalendar) -> str:
-    """The first iMIP method (:func:`_method_of`) any of the calendar parts ``texts`` names."""
+    """The first iMIP method (:func:`_method_of`) any of the calendar parts ``texts`` names, be it
+    one whose events are too many to be read."""
     for text, param_method in texts:
-        method = _method_of(parse(text), param_method)
+        data = parse(text)
+        if data.get("method") == _NOT_READ:
+            data = {"method": data.get("named", "")}
+        method = _method_of(data, param_method)
         if method:
             return method
     return ""
@@ -2186,7 +2282,7 @@ def _responding_attendee(text: str) -> tuple[str | None, str]:
     A REPLY / COUNTER names its sender in a single ATTENDEE line (RFC 5546 §3.2.3); with
     several, the last one carrying a PARTSTAT wins. ``(None, "")`` when none does.
     """
-    unfolded = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "")
+    unfolded = _unfold(text)
     partstat: str | None = None
     address = ""
     for line in unfolded.split("\n"):
@@ -2229,10 +2325,10 @@ class CalendarReading:
 
 
 def calendar_parts(message: MIMEPart) -> tuple[tuple[str, str], ...]:
-    """The ``(text, content-type method)`` of every real ``text/calendar`` part of a parsed message,
-    in order (:func:`_walk_calendar_parts`): what a reading of the message keeps of its calendar,
+    """The ``(text, content-type method)`` of the real ``text/calendar`` parts of a parsed message,
+    in order (:func:`_first_calendar_parts`): what a reading of the message keeps of its calendar,
     to answer for every copy of it (:func:`read_calendar_parts`)."""
-    return tuple(_walk_calendar_parts(message))
+    return tuple(_first_calendar_parts(message))
 
 
 def is_automatic(message: MIMEPart) -> bool:

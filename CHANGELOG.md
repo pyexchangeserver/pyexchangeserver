@@ -9,6 +9,23 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+### Fixed
+
+- Setting an end date on a repeating event in webmail or on the Mac no longer brings back days
+  you deleted or undoes days you changed. Events on every second weekend stay on the same
+  weekends. An event on the last day of the month now says so on the iPhone and in webmail.
+- An invitation to single days of someone's series now gives you an event for each day. A day
+  the organizer moves is moved, and answering or cancelling one day leaves the others alone.
+  If you are invited to the whole series later, those days keep your answers. Accepting a day
+  you declined earlier puts it back on your calendar.
+- An invitation dated at the very ends of the calendar no longer stops an iPhone or a Mac from
+  syncing. If the server can't read an item for any other reason, it logs the error, leaves
+  that item out and delivers the rest of the folder.
+- An oversized calendar file no longer holds up incoming mail. The message arrives as
+  ordinary mail.
+- Editing a contact on the iPhone keeps a large photo set on the Mac. A photo removed in
+  webmail or on the Mac now disappears from the iPhone too.
+
 ## [0.1.6]
 
 Webmail has a new look on phones and computers, and **Settings** now holds your date

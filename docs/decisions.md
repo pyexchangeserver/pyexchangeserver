@@ -7,12 +7,46 @@ or a test.
 
 | If you're looking into… | Read first |
 |---|---|
+| One odd message that affects a whole folder | [PD-24](#pd-24-deliver-the-rest-of-a-folder) |
+| Invitations to single days of a series | [PD-25](#pd-25-give-each-invited-day-its-own-event) |
 | How web apps fit together | [PD-23](#pd-23-one-place-for-account-and-app-settings) and [PD-11](#pd-11-keep-the-inbox-ready-after-a-quiet-weekend) |
 | Device passwords, automatic replies or Junk | [PD-22](#pd-22-device-passwords-and-automatic-replies), [PD-8](#pd-8-trust-forwarded-mail-per-recipient) and [PD-6](#pd-6-protect-sign-in-downloads-and-room-bookings) |
 | A sync that loses or repeats changes | [PD-21 through PD-15](#pd-21-keep-edits-made-after-a-retried-add) and [PD-7](#pd-7-send-read-flags-only-for-items-the-mac-holds) |
 | Names, alerts or repeating tasks | [PD-14 through PD-12](#pd-14-keep-a-custom-contact-filing-name) |
 | Time zones or outgoing mail | [PD-10](#pd-10-describe-every-offset-change-in-a-year) and [PD-9](#pd-9-retry-recipient-limits-on-the-same-connection) |
 | Installation, DNS or the first public release | [PD-5 through PD-1](#pd-5-keep-code-and-mail-in-separate-places) |
+
+## PD-25 Give each invited day its own event
+
+Someone invited to two Mondays of a colleague's weekly meeting never receives the series. Each
+day arrives with the series' UID and its own `RECURRENCE-ID`. Exchange keeps a calendar item for
+each of them, and so do we. `meeting_by_uid` in `delivery.py` looks for the series first, then
+for the item of that very day. A message about the whole series has no copy while only single
+days are held.
+
+When the invitation to the series arrives, those days become exceptions of it and keep their
+answers. A day the series' message doesn't mention stays as the guest knew it, even when the
+message is newer. Some organizers' programs list every changed day in that message, others send
+each day separately, so silence says nothing. A day it does mention follows the later message.
+
+The iPhone is told which day an item is through `airsyncbase:InstanceId`. A command that names
+the day this way means the item itself.
+
+## PD-24 Deliver the rest of a folder
+
+One invitation dated 31 December 9999 used to stop a phone from receiving anything else in the
+same folder. The phone asked again, the server failed again, and nothing told the owner why.
+
+Known causes are fixed where they arise. For the next one, a Sync leaves out an item it can't
+read, logs the traceback and moves on. The phone isn't recorded as holding that item, so it gets
+it as new once the item can be read and changes. `GetItem` answers `ErrorItemCorrupt` for that
+item alone. Database and storage errors still fail the request, because a retry can succeed.
+[`unreadable.py`](../src/pyexchangeserver/unreadable.py) lists what counts as unreadable. Treat
+each logged traceback as a bug to fix.
+
+A calendar part is read while the sending server waits, so `content/imip.py` limits how many
+events, time zone rules, deleted days and guests one part may hold. The limits are far above
+what calendar programs write. Beyond them, the message is delivered as ordinary mail.
 
 ## PD-23 One place for account and app settings
 
