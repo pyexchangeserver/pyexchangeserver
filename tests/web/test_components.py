@@ -164,6 +164,7 @@ def test_the_confirmation_dialog_stacks_confirm_and_cancel_in_a_card() -> None:
     tree = parse(f"<div>{html}</div>")
     (card,) = tree.xpath('//form[@role="alertdialog"]')
     assert card.get("action") == "/calendar/event/9/delete" and card.get("method") == "post"
+    assert "dialog-card" in card.get("class", "").split(), "components.js sends such a form once"
     assert card.get("aria-labelledby") == "dialog-title"
     assert tree.xpath('//*[@id="dialog-title"]')[0].text == "Delete this event?"
     assert card.xpath('.//input[@name="csrf_token"]/@value') == ["tok"]

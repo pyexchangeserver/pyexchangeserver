@@ -94,9 +94,30 @@
     }
   });
 
+  // A card is answered once: its form, sent again before the page that follows is there, would find
+  // nothing left to delete, and "Not found" would be the page the person sees. (What htmx sends is
+  // prevented already.) When no page has come after a while, it may be sent again.
+  const answered = new WeakSet();
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.matches(".dialog-card")) return;
+    if (answered.has(form)) {
+      event.preventDefault();
+    } else {
+      answered.add(form);
+      setTimeout(() => answered.delete(form), 10000);
+    }
+  });
+
   document.addEventListener("keydown", (event) => {
     // An input method uses Escape and the arrow keys to edit or cancel what it is composing.
     if (event.defaultPrevented || event.isComposing) return;
+    // Enter held down presses a button again and again, and then the button that gets the focus
+    // next: the card "Delete Folder" opened and was answered by one press.
+    if (event.repeat && event.key === "Enter" && event.target?.closest?.("a, button, summary")) {
+      event.preventDefault();
+      return;
+    }
     const menu = event.target?.closest?.("details.menu");
     if (menu && ["ArrowDown", "ArrowUp"].includes(event.key) &&
         event.target.matches("summary, a, button")) {

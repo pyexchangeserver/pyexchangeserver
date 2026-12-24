@@ -199,3 +199,80 @@ def test_escape_closes_a_settings_sheet_only_without_unsaved_changes() -> None:
     # An alert outside a form (a question for the password, none typed) holds nothing back.
     assert out["asked"] == 2
     assert out["clean"] == 3
+
+
+CARD_HARNESS = r"""
+const fs = require("fs");
+const listeners = {};
+const later = [];
+global.setTimeout = (fn) => { later.push(fn); };
+global.document = {
+  addEventListener: (name, fn) => { listeners[name] = fn; },
+  querySelectorAll: () => [],
+  querySelector: () => null,
+};
+eval(fs.readFileSync(process.argv[1], "utf8"));
+const out = {};
+// Enter with the focus on an element: whether the browser presses it, and once more for a held key
+function enter(tag, repeat) {
+  let pressed = true;
+  const closest = (sel) => (sel.split(", ").includes(tag) ? {} : null);
+  const target = { closest, matches: () => false };
+  listeners.keydown({ key: "Enter", repeat, target, preventDefault() { pressed = false; } });
+  return pressed;
+}
+for (const tag of ["button", "a", "summary", "input", "textarea"]) {
+  out[tag] = [enter(tag, false), enter(tag, true)];
+}
+// a form is sent: whether by the browser
+function send(form, byScript = false) {
+  let sent = !byScript;
+  listeners.submit({ target: form, defaultPrevented: byScript, preventDefault() { sent = false; } });
+  return sent;
+}
+const card = { matches: (sel) => sel === ".dialog-card" };
+const other = { matches: (sel) => sel === ".dialog-card" };
+const page = { matches: () => false };
+const htmx = { matches: (sel) => sel === ".dialog-card" };
+out.card = [send(card), send(card), send(other), send(card)];
+for (const fn of later.splice(0)) fn();
+out.later = [send(card), send(card)];
+out.page = [send(page), send(page)];
+out.htmx = [send(htmx, true), send(htmx, true), send(htmx)];
+console.log(JSON.stringify(out));
+"""
+
+
+def _cards() -> dict[str, list[bool]]:
+    assert NODE is not None
+    result = subprocess.run(  # noqa: S603
+        [NODE, "-e", CARD_HARNESS, str(STATIC_ROOT / "js" / "components.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_enter_held_down_presses_a_button_once() -> None:
+    """The card a button opens gives its first control, "Delete Folder", the focus as soon as it is
+    there. The key that was still down pressed that too: the folder and its mail were gone for good,
+    and nobody had been asked."""
+    out = _cards()
+    for tag in ("button", "a", "summary"):
+        assert out[tag] == [True, False], tag
+    assert out["textarea"] == [True, True], "in a text it goes on making lines"
+    assert out["input"] == [True, True]
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_a_card_is_answered_once() -> None:
+    """A double click on "Delete", or a second click before the next page came, sent the form again.
+    The first request had deleted the message, so "Not found" was the page that stayed."""
+    out = _cards()
+    assert out["card"] == [True, False, True, False], "each card once"
+    assert out["later"] == [True, False], "no page came: it may be sent again"
+    assert out["page"] == [True, True], "other forms are the browser's business"
+    assert out["htmx"] == [False, False, True], "and what htmx sends is htmx's"

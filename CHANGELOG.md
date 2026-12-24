@@ -41,6 +41,9 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - Moving, deleting or flagging one search result, draft or flagged message in webmail no longer
   takes its whole conversation along, and opening it marks only that message as read. The question
   before you delete something from Trash now counts every message that will go.
+- Holding down Enter in the web apps no longer answers the question it opens. Keeping the key down
+  on **Delete Folder** a moment too long deleted the folder and its mail without asking. Clicking
+  the button in such a question twice no longer ends on a "Not found" page.
 
 ## [0.1.6]
 
