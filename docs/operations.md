@@ -302,7 +302,8 @@ raise `snapshot.retention` in `litestream.yml` and restart Litestream.
 
 ### Litestream next to the running server
 
-Keep the default WAL mode, `synchronous=NORMAL` and `busy_timeout=5000`. Litestream keeps a
+Keep the server's SQLite settings: WAL mode, and `synchronous=FULL`, which puts every change
+on the disk before a sender or a device hears that it's stored. Litestream keeps a
 long read transaction and performs passive checkpoints. Leave its `_litestream_seq` and
 `_litestream_lock` tables in place, including during Alembic autogeneration. Local metadata
 on systemd lives in `/var/lib/litestream/pyexchange`.

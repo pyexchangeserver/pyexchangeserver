@@ -14,8 +14,35 @@ or a test.
 | Device passwords, automatic replies or Junk | [PD-22](#pd-22-device-passwords-and-automatic-replies), [PD-8](#pd-8-trust-forwarded-mail-per-recipient) and [PD-6](#pd-6-protect-sign-in-downloads-and-room-bookings) |
 | A sync that loses or repeats changes | [PD-21 through PD-15](#pd-21-keep-edits-made-after-a-retried-add) and [PD-7](#pd-7-send-read-flags-only-for-items-the-mac-holds) |
 | Names, alerts or repeating tasks | [PD-14 through PD-12](#pd-14-keep-a-custom-contact-filing-name) |
+| Speed of the database, or what a power cut may cost | [PD-27](#pd-27-put-a-change-on-the-disk-before-answering) |
+| Mail that breaks a length limit | [PD-28](#pd-28-take-long-lines-and-pass-them-on-as-they-came) |
 | Time zones or outgoing mail | [PD-10](#pd-10-describe-every-offset-change-in-a-year) and [PD-9](#pd-9-retry-recipient-limits-on-the-same-connection) |
 | Installation, DNS or the first public release | [PD-5 through PD-1](#pd-5-keep-code-and-mail-in-separate-places) |
+
+## PD-28 Take long lines, and pass them on as they came
+
+A line of a message may be as long as the message. The mail standard asks senders for at most
+998 characters, but ordinary programs write a whole web page or a long list of `References` in
+one line, and other servers take such mail. Refusing it told only the sender. The limit on the
+size of a message holds for a long line too.
+
+What the server composes itself has short lines, also when it quotes or forwards such a mail. A
+redirect rule passes the message on unchanged, and a forward as an attachment holds it unchanged,
+long lines and all: wrapping them would break the sender's DKIM signature, and the copy would
+look forged. A server that refuses long lines then refuses that copy.
+
+## PD-27 Put a change on the disk before answering
+
+Every commit waits until the disk has it (`synchronous=FULL` in `store/database.py`). The usual
+advice for SQLite with a write-ahead log is `NORMAL`, which leaves the last commits to the
+operating system. After a power cut or a reset of the machine, up to half a minute of them was
+gone, though each had been answered. A sending server had been told that its mail was accepted,
+so it didn't send it again. The numbers of the lost messages went to the next ones, and the
+iPhone and the Mac passed those over because they knew the numbers.
+
+The price is one flush of the log for each commit, about five milliseconds on a small virtual
+machine and twenty with a photo in the mail. If a job that changes many items gets too slow, put
+more of them into one transaction before you think of this setting.
 
 ## PD-26 Act on what a mail row stands for
 

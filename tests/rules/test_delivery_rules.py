@@ -1066,6 +1066,34 @@ def _srs_config() -> Config:
     return Config(srs_secret=SRS_SECRET, srs_domain=SRS_DOMAIN)
 
 
+@pytest.mark.parametrize("action", ["forward", "forwardAsAttachment", "redirect"])
+def test_a_long_line_goes_on_short_unless_the_message_goes_on_as_it_came(
+    factory: sessionmaker[Session], action: str
+) -> None:
+    """A page of HTML in one line arrives as it was written. What the server composes from it has
+    lines of its own; the original itself, sent on or attached whole, stays what it was (a new
+    line end would break its sender's DKIM signature)."""
+    page = "<p>" + "offer of the day " * 400 + "</p>"
+    raw = (
+        f"From: {SENDER}\r\nTo: {OWNER}\r\nSubject: Winter\r\nMessage-ID: <w@remote.example>\r\n"
+        f"MIME-Version: 1.0\r\nContent-Type: text/html; charset=us-ascii\r\n\r\n{page}\r\n"
+    ).encode()
+    with session_scope(factory) as session:
+        mailbox = _mailbox(session)
+        _add_rule(session, mailbox, actions=[{action: [EXTERNAL_TARGET]}])
+        deliver(session, mailbox, raw, config=_srs_config())
+        settle_rule_sends(session, factory, config=_srs_config())
+        (outbound,) = session.scalars(select(OutboundMessage)).all()
+        sent = bytes(outbound.mime_blob)
+    longest = max(len(line) for line in sent.split(b"\r\n"))
+    if action == "forward":
+        assert longest <= 998
+        body = message_from_bytes(sent).get_payload(decode=True)
+        assert isinstance(body, bytes) and page.encode() in body
+    else:
+        assert f"\r\n{page}\r\n".encode() in sent
+
+
 def test_rule_redirect_action_rewrites_envelope_from_via_srs(
     factory: sessionmaker[Session],
 ) -> None:

@@ -230,8 +230,8 @@ def test_ops4_a_memory_database_works_as_before_and_makes_no_file(
 
 
 def test_ops4_a_database_in_a_temp_directory_works_as_before(tmp_path: Path) -> None:
-    """The settings of the connection are the ones it had (no new pragma) and the files are the
-    ones SQLite makes, where it makes them."""
+    """The settings of the connection are the ones the server relies on, and the files are the ones
+    SQLite makes, where it makes them."""
     engine = create_db_engine(f"sqlite+pysqlite:///{tmp_path / 'plain.db'}")
     try:
         init_schema(engine)
@@ -249,7 +249,7 @@ def test_ops4_a_database_in_a_temp_directory_works_as_before(tmp_path: Path) -> 
             "journal_mode": "wal",
             "foreign_keys": 1,
             "busy_timeout": BUSY_TIMEOUT_MS,
-            "synchronous": 1,
+            "synchronous": 2,  # FULL: a commit is on the disk before anybody is told of it
         }
         assert {p.name for p in tmp_path.iterdir()} == {"plain.db", "plain.db-wal", "plain.db-shm"}
     finally:

@@ -55,7 +55,7 @@ dbs:
     # (never blocking readers or writers) -- every minute or 1000 pages (~4 MB) of WAL. The server's
     # own default auto-checkpoint therefore only ever makes partial progress; that is fine. Only if
     # the WAL somehow passes truncate-page-n (~500 MB) does it escalate to one brief TRUNCATE
-    # checkpoint, and the server's busy_timeout=5000 absorbs the pause. No change to the server's
+    # checkpoint, and the server's busy_timeout (30 s) absorbs the pause. No change to the server's
     # SQLite settings is needed.
     monitor-interval: 1s
     checkpoint-interval: 1m

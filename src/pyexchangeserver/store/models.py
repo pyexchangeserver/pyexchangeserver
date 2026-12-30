@@ -937,10 +937,9 @@ class OutboundState(enum.StrEnum):
 
 
 class OutboundMessage(Base):
-    """A message accepted from a client (EAS SendMail / EWS SendItem) or SMTP
-    submission, awaiting relay. Persisted so a *process* crash never loses
-    accepted mail (power-loss durability depends on the WAL sync policy chosen at
-    the SMTP phase).
+    """A message accepted from a client (EAS SendMail / EWS SendItem) or SMTP submission, awaiting
+    relay. Persisted, so that neither a crash nor a power cut loses accepted mail (a commit is on
+    the disk when it returns: ``SYNCHRONOUS`` in :mod:`.database`).
 
     The row doubles as the send-dedupe record, and it is made for every send, one to local
     recipients only as well (state SENT, no message): a retried EAS send carrying a seen

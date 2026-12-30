@@ -52,6 +52,14 @@ _GROUP_OTHER = 0o077
 #: few seconds on a one-CPU host, and at 5 s the last in the queue failed with HTTP 500. Clients
 #: wait a minute or more for an answer; a request that waits is better than one that fails.
 BUSY_TIMEOUT_MS = 30_000
+#: A commit is on the disk when it returns (``FULL``), not up to half a minute later (``NORMAL``, in
+#: WAL mode). What the server says next is a promise: a mail server that is told 250 forgets the
+#: message, and a device that is given a sync key never asks again for what lies before it. When the
+#: machine lost its power or was reset, the commits of the last seconds were gone after they had
+#: been answered: mail that nobody would send again, and the numbers of the lost messages went to
+#: the next ones, which the devices passed over. It costs one sync of the log per commit, some
+#: five milliseconds on a small virtual machine.
+SYNCHRONOUS = "FULL"
 
 
 def _database_file_name(url: URL) -> str | None:
@@ -155,7 +163,7 @@ def _apply_sqlite_pragmas(engine: Engine) -> None:
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute(f"PRAGMA synchronous={SYNCHRONOUS}")
         cursor.close()
 
     @event.listens_for(engine, "begin")
