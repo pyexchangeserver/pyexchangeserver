@@ -20,7 +20,7 @@ from pyexchangeserver.store import create_db_engine, create_session_factory, ses
 from pyexchangeserver.store.models import MailDomain
 from pyexchangeserver.store.schema import ensure_schema_for
 
-from .fake_acme import FakeAcme
+from .fake_acme import FakeAcme, in_the_second_certificate
 
 HERE = {"192.0.2.10"}
 DNS = {
@@ -114,6 +114,22 @@ async def test_a_second_run_keeps_the_certificate_that_is_not_due(
     assert await _run(["tls-order", "--directory", acme.base + "/directory"]) == 0
     assert "already in place" in capsys.readouterr().out
     assert CertStore(install / "tls").current_chain() == first
+
+
+async def test_a_damaged_pair_is_replaced_although_it_is_not_due_by_its_date(
+    install: Path, acme: FakeAcme, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The way out for a server that does not start any more: the command said that the
+    certificate was in place."""
+    assert await _run(["tls-order", "--directory", acme.base + "/directory"]) == 0
+    store = CertStore(install / "tls")
+    chain = store.current_chain()
+    assert chain is not None
+    store.chain_path.write_bytes(chain[: in_the_second_certificate(chain)])
+    capsys.readouterr()
+    assert await _run(["tls-order", "--directory", acme.base + "/directory"]) == 0
+    assert "certificate issued for" in capsys.readouterr().out
+    assert store.usable()
 
 
 async def test_the_hosts_given_on_the_command_line_win(

@@ -57,6 +57,22 @@ def test_a_failing_renewal_far_from_expiry_is_not_yet_an_alert(
     assert result(settings, 60).ok
 
 
+@pytest.mark.parametrize("days", [89, 60, 20, 5])
+def test_a_damaged_certificate_is_an_alert_however_long_the_loaded_one_lasts(
+    state: tuple[Settings, Path], days: int
+) -> None:
+    """The next start of the server would fail, whoever or whatever causes it."""
+    settings, path = state
+    write(path, damaged=True)
+    res = result(settings, days)
+    assert not res.ok and "do not restart the server" in res.detail
+    assert "renewal is failing, 3 tries: ChallengeFailed: no" in res.detail
+    write(path, damaged=False)
+    assert result(settings, 60).ok and "restart" not in result(settings, 20).detail
+    write(path, ok=True, outcome="renewed", failures=0, error="", damaged=True)
+    assert result(settings, 60).ok  # (only a failure says so)
+
+
 def test_near_expiry_the_alert_carries_both_reasons(state: tuple[Settings, Path]) -> None:
     settings, path = state
     write(path)

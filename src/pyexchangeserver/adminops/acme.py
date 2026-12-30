@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
@@ -146,12 +147,10 @@ class AccountKey:
 # Files
 
 
-def write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
-    """Write ``data`` so that a reader sees the old file or the new one, never half of it.
-
-    The temporary file is made with its final mode (a private key is never world-readable, not even
-    for an instant), flushed to disk, then renamed over ``path``.
-    """
+def _write_beside(path: Path, data: bytes, mode: int) -> Path:
+    """``data`` on the disk in a temporary file beside ``path``, ready to be renamed over it. The
+    file is made with its final mode: a private key is never world-readable, not even for an
+    instant."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -160,16 +159,31 @@ def write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
-    dir_fd = os.open(path.parent, os.O_RDONLY)
+    return Path(tmp_name)
+
+
+def _sync_directory(directory: Path) -> None:
+    dir_fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
+
+
+def write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """Write ``data`` so that a reader sees the old file or the new one, never half of it."""
+    new = _write_beside(path, data, mode)
+    try:
+        os.replace(new, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(new)
+        raise
+    _sync_directory(path.parent)
 
 
 @dataclass(frozen=True)
@@ -191,6 +205,17 @@ def leaf_info(chain_pem: bytes) -> tuple[datetime, frozenset[str]]:
     return cert.not_valid_after_utc, names
 
 
+def load_pair(chain_path: Path, key_path: Path) -> None:
+    """Load a certificate chain and its key as the listeners do at start; raises when they would.
+
+    A chain that is cut behind its first certificate still names the hosts and a date months away,
+    so only this shows that a server started with it would end with an SSL error. ``OSError`` for a
+    file that is missing or cannot be read, ``ssl.SSLError`` or ``ValueError`` for a pair that is
+    damaged or does not belong together."""
+    x509.load_pem_x509_certificates(chain_path.read_bytes())
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(chain_path, key_path)
+
+
 def needs_renewal(
     chain_pem: bytes | None,
     domains: list[str],
@@ -198,7 +223,8 @@ def needs_renewal(
     now: datetime | None = None,
     days_left: int = RENEW_WHEN_DAYS_LEFT,
 ) -> bool:
-    """True when there is no usable certificate, it covers other names, or it expires soon."""
+    """True when there is no certificate, it covers other names, or it expires soon. This looks at
+    the first certificate alone: :meth:`CertStore.due` asks too whether the pair can be loaded."""
     if not chain_pem:
         return True
     try:
@@ -234,10 +260,55 @@ class CertStore:
         except FileNotFoundError:
             return None
 
+    def usable(self) -> bool:
+        """Whether a server started now would come up with the stored pair."""
+        try:
+            load_pair(self.chain_path, self.key_path)
+        except (FileNotFoundError, ssl.SSLError, ValueError):
+            return False
+        return True
+
+    def due(self, domains: list[str], *, now: datetime | None = None) -> bool:
+        """Whether to order a certificate: :func:`needs_renewal` of the stored one, or a pair no
+        server could start with, whatever its first certificate says."""
+        return needs_renewal(self.current_chain(), domains, now=now) or not self.usable()
+
     def save(self, issued: IssuedCertificate) -> None:
-        """Key first, chain last: a watcher that reloads on the chain finds the key in place."""
-        write_atomic(self.key_path, issued.key_pem, 0o600)
-        write_atomic(self.chain_path, issued.chain_pem, 0o644)
+        """Put the new pair in the place of the old one, or leave the old one as it is.
+
+        Both files are written and loaded together before either takes its place, so a damaged
+        download is refused here and not by the next start. Key first, chain last: a watcher that
+        reloads on the chain finds the key in place. When the chain cannot follow its key, the old
+        key goes back: the old chain beside the new key would keep the server from starting."""
+        waiting: list[Path] = []
+        try:
+            key = _write_beside(self.key_path, issued.key_pem, 0o600)
+            waiting.append(key)
+            chain = _write_beside(self.chain_path, issued.chain_pem, 0o644)
+            waiting.append(chain)
+            try:
+                load_pair(chain, key)
+            except (ssl.SSLError, ValueError) as exc:
+                raise AcmeError(
+                    "The certificate that came back is damaged or does not fit its key. "
+                    "It was not stored."
+                ) from exc
+            old_key = None
+            if self.key_path.exists():
+                old_key = _write_beside(self.key_path, self.key_path.read_bytes(), 0o600)
+                waiting.append(old_key)
+            os.replace(key, self.key_path)
+            try:
+                os.replace(chain, self.chain_path)
+            except BaseException:
+                if old_key is not None:
+                    os.replace(old_key, self.key_path)
+                raise
+        finally:
+            for path in waiting:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+        _sync_directory(self.directory)
 
 
 # --------------------------------------------------------------------------------------------
@@ -326,10 +397,13 @@ class AcmeClient:
         session = self.session or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
         try:
             async with session.request(method, url, allow_redirects=False, **kw) as resp:
-                body = await resp.content.read(MAX_RESPONSE_BYTES + 1)
-                if len(body) > MAX_RESPONSE_BYTES:
-                    raise AcmeError("The ACME server sent an oversized answer.")
-                return _Reply(resp.status, resp.headers, body)
+                body = bytearray()
+                # One read gives what has arrived so far; the answer is over when it gives nothing.
+                while piece := await resp.content.read(MAX_RESPONSE_BYTES + 1 - len(body)):
+                    body += piece
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise AcmeError("The ACME server sent an oversized answer.")
+                return _Reply(resp.status, resp.headers, bytes(body))
         except aiohttp.ClientError as exc:
             raise AcmeError(f"Could not reach the ACME server ({exc.__class__.__name__}).") from exc
         finally:
@@ -549,8 +623,9 @@ async def renew_if_due(
     now: datetime | None = None,
     session: aiohttp.ClientSession | None = None,
 ) -> IssuedCertificate | None:
-    """Issue and save a certificate if the stored one is missing, different or has 30 days left."""
-    if not needs_renewal(store.current_chain(), domains, now=now):
+    """Issue and save a certificate if the stored one is missing, damaged, for other names or has
+    30 days left."""
+    if not store.due(domains, now=now):
         return None
     client = AcmeClient(
         responder,

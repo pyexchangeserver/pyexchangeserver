@@ -272,9 +272,10 @@ def test_smtp_cert_expiry_thresholds(box: Settings, ca) -> None:  # noqa: ANN001
         ok = run_for(far)
         assert ok.ok and ("60.0 days left" in ok.detail or "59." in ok.detail), ok
         warn = run_for(near)
-        assert (
-            not warn.ok and "days left" in warn.detail and "restart pyexchangeserver" in warn.detail
-        )
+        assert not warn.ok and "days left" in warn.detail
+        # The server loads a renewed pair by itself; a restart with a damaged one takes it down.
+        assert "either none was renewed or the new one cannot be loaded" in warn.detail
+        assert "check the certificate files before any restart" in warn.detail
         assert warn.confirm == 1
         dead = run_for(expired)
         assert not dead.ok  # an expired certificate fails verification outright

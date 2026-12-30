@@ -755,6 +755,22 @@ six hours later. Check port 80 and [the DNS names](dns-and-deliverability.md#7-t
 first. A restart schedules another check within five minutes. Repeated failed orders can
 hit Let's Encrypt limits.
 
+The server loads a new certificate together with its key before it stores the two. A download
+that went wrong counts as a failed renewal, and the old certificate stays. If the stored files
+are damaged or gone all the same, the running server keeps the certificate it has loaded and
+orders a new one at its next check. **Don't restart it before that:** a server can't start with
+a damaged pair.
+
+If it's down already, or its log says that the stored certificate cannot be read, order the
+pair with the server stopped. On systemd the command is under
+[Recover TLS before startup](#54-disaster-recovery-the-machine-is-gone). On Docker:
+
+```bash
+docker compose stop pyexchange
+docker compose run --rm --service-ports pyexchange pyexchange-admin tls-order
+docker compose up -d
+```
+
 ### Route a reverse proxy
 
 1. Bind `PYEXCHANGE_HTTP_HOST` and `PYEXCHANGE_WEB_HOST` to loopback or a private
@@ -1092,6 +1108,7 @@ journalctl -u pyexchangeserver -n 50 --no-pager
 | Mail stopped arriving | Check [public port 25 and MX](dns-and-deliverability.md#5-testing-mail), `ss -ltnp` and recent SMTP logs. |
 | Mail won't leave | Read **Mail queue → Last error**. Check outbound 25, relay settings, PTR and SPF. |
 | The server keeps restarting | Check the named setting or occupied port. [Revert changes](#settings-safe-apply) and inspect environment overrides. |
+| The server won't start and the log ends with an SSL error | The certificate files are damaged or don't belong together. [Order a new pair](#watch-the-first-renewal). |
 | A public client gets 403 or webmail returns 502 | Check proxy logs, blocklists and [upstream routing](#route-a-reverse-proxy). |
 | An upgrade still says `in-progress` | [Check the deploy record](#6-upgrading-and-rolling-back) before running another command. |
 | An unfamiliar alert arrives | [Try a dry run and look up the alert](#7-monitoring-and-alerts). |

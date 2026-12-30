@@ -15,16 +15,23 @@ cannot make an order fail; a name of a removed domain is dropped. A name already
 stays while its domain does, whatever one DNS lookup says. The names are compared every
 ``names_interval`` (15 minutes); a different set orders a new certificate at once.
 
+A stored pair that no server could start with (a chain cut off in its second certificate, a key of
+another certificate) is renewed like one that expires, however much time its first certificate has.
+A chain file that is empty, gone or damaged from its beginning names no host any more; the names are
+then those it had at the last look, and the first look is at the start, when the server has just
+loaded the pair.
+
 A failure is logged at ERROR, retried after ``retry`` seconds (not daily: a day is a long time to
 wait with 30 days left, and Let's Encrypt allows five failures an hour), and written to
 ``renewal.json`` beside the certificate. The monitor reads that file in its certificate check
 (``pyxops/checks.py``), so a renewal that keeps failing is an alert while there are still weeks of
-validity left.
+validity left, and at once when no server could start with the stored pair (``damaged``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -167,16 +174,26 @@ class CertRenewal:
         self._resolve = resolve
         self.names_interval = names_interval
         self.failures = 0
+        #: The names the stored certificate had when it could last be read (``None``: never).
+        self._names: frozenset[str] | None = None
+
+    def _stored_names(self) -> frozenset[str]:
+        """The names of the stored certificate, or those it had at the last look when its file does
+        not tell any more. ``ValueError`` when neither is known."""
+        chain = self.store.current_chain()
+        try:
+            self._names = leaf_info(chain or b"")[1]
+        except ValueError:
+            if self._names is None:
+                raise
+        return self._names
 
     async def run_once(self) -> str:
-        """One check. ``"renewed"``, ``"not due"``, ``"skipped"`` (no certificate to take the names
-        from) or ``"failed"``; never raises."""
-        chain = self.store.current_chain()
-        if not chain:
-            self._record("skipped", "there is no certificate to renew")
-            return "skipped"
+        """One check. ``"renewed"``, ``"not due"`` or ``"failed"``; never raises."""
         try:
-            _expires, names = leaf_info(chain)
+            names = self._stored_names()
+        except OSError as exc:  # (a wrong owner for a minute, a disk error: the task goes on)
+            return self._failed(f"the stored certificate cannot be read: {type(exc).__name__}")
         except ValueError:
             return self._failed("the stored certificate cannot be read")
         if not names:
@@ -225,6 +242,7 @@ class CertRenewal:
             "ok": ok,
             "error": _CONTROL.sub("?", error)[:MAX_ERROR_CHARS],
             "failures": self.failures,
+            "damaged": not ok and not self._can_start(),
             "last_success_at": (
                 now.strftime("%Y-%m-%dT%H:%M:%SZ") if ok else previous.get("last_success_at", "")
             ),
@@ -238,9 +256,18 @@ class CertRenewal:
         except OSError:
             log.warning("the renewal record could not be written", exc_info=True)
 
+    def _can_start(self) -> bool:
+        """Whether a server started now would come up with the stored pair."""
+        try:
+            return self.store.usable()
+        except OSError:  # (it cannot read the pair, and neither could the other)
+            return False
+
     async def run(self) -> None:
         """Forever (until cancelled): a first check soon after start, then daily (every
         ``names_interval`` when the names follow the mail domains)."""
+        with contextlib.suppress(OSError, ValueError):
+            self._stored_names()
         await self._sleep(self.first_delay)
         steady = self.interval if self._domains is None else min(self.interval, self.names_interval)
         while True:

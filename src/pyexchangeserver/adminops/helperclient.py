@@ -190,7 +190,10 @@ class HelperClient:
             await writer.drain()
             if writer.can_write_eof():
                 writer.write_eof()
-            raw = await reader.read(MAX_REPLY_BYTES + 1)
+            raw = bytearray()
+            # One read gives what has arrived so far; the helper closes when it has said it all.
+            while piece := await reader.read(MAX_REPLY_BYTES + 1 - len(raw)):
+                raw += piece
         except (ConnectionError, OSError) as exc:
             raise HelperUnavailable(f"the helper connection broke ({type(exc).__name__})") from None
         finally:

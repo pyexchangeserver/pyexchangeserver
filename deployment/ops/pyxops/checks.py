@@ -308,8 +308,10 @@ def check_cert_https(deps: Deps) -> Result:
 
 
 def check_cert_smtp(deps: Deps, port: int, key: str, label: str) -> Result:
-    """STARTTLS on 25 / 587: the app loads the certificate once at start, so a renewed certificate
-    is only served after a restart -- the usual reason this one trips before the 443 one does."""
+    """STARTTLS on 25 / 587: the certificate the server really serves there. The server loads a
+    renewed pair by itself within the hour, so one with few days left means that no newer pair
+    could be loaded, and a restart does not help: with a damaged pair on the disk it would keep
+    the server from coming up again."""
     conn = _connect(deps, "v4", port)
     if isinstance(conn, str):
         return _fail(key, label, conn, confirm=2)
@@ -339,19 +341,16 @@ def check_cert_smtp(deps: Deps, port: int, key: str, label: str) -> Result:
         label,
         not_after,
         hint=(
-            "the app serves the certificate it loaded at start: restart "
-            + (
-                "pyexchange (docker compose restart pyexchange)"
-                if deps.settings.docker
-                else "pyexchangeserver"
-            )
-            + " to pick up the renewed one"
+            "the server loads a renewed certificate by itself, so either none was renewed or the "
+            "new one cannot be loaded: look for TLS in its log, and check the certificate files "
+            "before any restart (docs/operations.md, section 8)"
         ),
     )
 
 
 #: The server starts renewing with this many days left (``acme.RENEW_WHEN_DAYS_LEFT``). A renewal
 #: that is failing matters from then on, long before the certificate itself is close to expiring.
+#: (Before that it may only want one more name. A damaged stored pair matters at any time.)
 RENEWAL_WINDOW_DAYS = 30.0
 MAX_RENEWAL_RECORD_BYTES = 4096
 
@@ -363,10 +362,11 @@ def renewal_status_path(settings: Settings) -> Path | None:
     return Path(state) / "tls" / "renewal.json" if state else None
 
 
-def renewal_failure(settings: Settings) -> str | None:
-    """What the server's renewal last failed with, as one safe line, or ``None`` (no record, the
-    last one was fine, or it cannot be read). The file is written by the sandboxed server and read
-    here as root: a link or anything but a small regular file is ignored."""
+def renewal_failure(settings: Settings) -> tuple[str, bool] | None:
+    """What the server's renewal last failed with, as one safe line, and whether a server started
+    now would fail with the stored certificate; ``None`` when there is no record, the last one was
+    fine, or it cannot be read. The file is written by the sandboxed server and read here as root: a
+    link or anything but a small regular file is ignored."""
     path = renewal_status_path(settings)
     if path is None:
         return None
@@ -391,18 +391,25 @@ def renewal_failure(settings: Settings) -> str | None:
     error = "".join(c if " " <= c < "\x7f" else "?" for c in str(record.get("error", "")))[:160]
     failures = record.get("failures")
     tries = f", {failures} tries" if isinstance(failures, int) else ""
-    return f"the server's certificate renewal is failing{tries}: {error or 'no reason given'}"
+    said = f"the server's certificate renewal is failing{tries}: {error or 'no reason given'}"
+    damaged = record.get("damaged") is True
+    if damaged:
+        said += (
+            "; do not restart the server: the stored certificate is damaged or gone, and it would "
+            "not start (docs/operations.md, section 8)"
+        )
+    return said, damaged
 
 
 def _cert_result(deps: Deps, key: str, label: str, not_after: float | None, hint: str) -> Result:
     if not_after is None:
         return _fail(key, label, "the server presented no readable certificate", confirm=2)
     days, text = _days_text(not_after, deps.now())
-    failing = renewal_failure(deps.settings)
+    failing, damaged = renewal_failure(deps.settings) or ("", False)
     if days < deps.thresholds.cert_days:
         extra = f"; {failing}" if failing else ""
         return _fail(key, label, f"{text}; {hint}{extra}", confirm=1)
-    if failing and days < RENEWAL_WINDOW_DAYS:
+    if failing and (damaged or days < RENEWAL_WINDOW_DAYS):
         return _fail(key, label, f"{text}; {failing}", confirm=1)
     return _ok(key, label, text)
 

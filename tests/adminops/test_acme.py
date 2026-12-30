@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import stat
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -27,7 +29,7 @@ from pyexchangeserver.adminops.acme import (
     write_atomic,
 )
 
-from .fake_acme import FakeAcme
+from .fake_acme import FakeAcme, in_the_second_certificate
 
 DOMAINS = ["mail.example.com", "webmail.example.com", "autodiscover.example.com"]
 
@@ -164,6 +166,90 @@ async def test_store_renewal_and_file_modes(rig: Rig, tmp_path: Path) -> None:
     )
     assert again is not None and store.account_key_path.read_bytes() == first_account
     assert [p.name for p in store.directory.iterdir() if p.name.startswith(".")] == []
+
+
+async def test_an_answer_that_comes_in_pieces_is_read_to_its_end(rig: Rig) -> None:
+    """A chain of a few kilobytes can arrive in more than one piece. The first piece was taken for
+    the whole: with the cut behind the first certificate, nothing noticed."""
+    rig.acme.chain_in_pieces = True
+    issued = await rig.client().obtain_certificate(DOMAINS)
+    assert issued.chain_pem == rig.acme.certs["1"]
+    assert len(x509.load_pem_x509_certificates(issued.chain_pem)) == 2
+
+
+def _pair(store: CertStore) -> tuple[bytes, bytes]:
+    return store.chain_path.read_bytes(), store.key_path.read_bytes()
+
+
+async def _stored(rig: Rig, directory: Path) -> CertStore:
+    """A store with a pair of its own, ordered without the pauses of :func:`renew_if_due`."""
+    store = CertStore(directory / "tls")
+    store.save(await rig.client().obtain_certificate(DOMAINS))
+    return store
+
+
+def _leftovers(store: CertStore) -> list[str]:
+    return [p.name for p in store.directory.iterdir() if p.name.startswith(".")]
+
+
+async def test_a_damaged_download_is_refused_and_the_stored_pair_stays(
+    rig: Rig, tmp_path: Path
+) -> None:
+    store = await _stored(rig, tmp_path)
+    before = _pair(store)
+    rig.acme.damage = lambda chain: chain[: in_the_second_certificate(chain)]
+    later = datetime.now(UTC) + timedelta(days=61)
+    with pytest.raises(AcmeError, match="damaged"):
+        await renew_if_due(store, rig.responder, DOMAINS, directory_url=rig.directory, now=later)
+    assert _pair(store) == before and store.usable()
+    assert _leftovers(store) == []
+
+
+@pytest.mark.parametrize("damage", ["a cut chain", "another key", "no key", "no chain"])
+async def test_a_stored_pair_that_no_server_could_start_with_is_due(
+    rig: Rig, tmp_path: Path, damage: str
+) -> None:
+    """Its first certificate names the hosts and is good for months, so nothing was ordered."""
+    store = await _stored(rig, tmp_path)
+    assert store.usable() and not store.due(DOMAINS)
+    if damage == "a cut chain":
+        chain = store.chain_path.read_bytes()
+        store.chain_path.write_bytes(chain[: in_the_second_certificate(chain)])
+        assert not needs_renewal(store.current_chain(), DOMAINS)
+    elif damage == "another key":
+        store.key_path.write_bytes((await rig.client().obtain_certificate(DOMAINS)).key_pem)
+    elif damage == "no key":
+        store.key_path.unlink()
+    else:
+        store.chain_path.unlink()
+    assert not store.usable() and store.due(DOMAINS)
+    assert await renew_if_due(store, rig.responder, DOMAINS, directory_url=rig.directory)
+    assert store.usable() and not store.due(DOMAINS)
+
+
+async def test_when_the_chain_cannot_follow_its_key_the_old_key_goes_back(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old chain beside the new key kept the server from starting again."""
+    store = await _stored(rig, tmp_path)
+    before = _pair(store)
+    issued = await rig.client().obtain_certificate(DOMAINS)
+    replace = os.replace
+
+    def disk_full(src: str | Path, dst: str | Path) -> None:
+        if Path(dst) == store.chain_path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        store.save(issued)
+    assert _pair(store) == before and store.usable()
+    assert _leftovers(store) == []
+    monkeypatch.undo()
+    store.save(issued)
+    assert _pair(store) == (issued.chain_pem, issued.key_pem)
+    assert _leftovers(store) == []
 
 
 def test_needs_renewal_decisions() -> None:

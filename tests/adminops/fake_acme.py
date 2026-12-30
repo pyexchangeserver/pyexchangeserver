@@ -7,8 +7,10 @@ responder's web server, checks the CSR's signature and names, and signs with a t
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +29,11 @@ NONCE_HEADERS = web.RequestKey("nonce_headers", dict)
 JWK = web.RequestKey("jwk", dict)
 
 
+def in_the_second_certificate(chain: bytes) -> int:
+    """A place in ``chain`` with the whole first certificate and a part of the second before it."""
+    return chain.index(b"BEGIN CERTIFICATE", chain.index(b"END CERTIFICATE")) + 120
+
+
 class FakeAcme:
     def __init__(self, challenge_base: str) -> None:
         self.challenge_base = challenge_base  # where "port 80" of the client's host is
@@ -42,6 +49,8 @@ class FakeAcme:
         self.rate_limit_new_order = False
         self.processing_polls = 1  # how many times the order says "processing" after finalize
         self.cert_days = 90
+        self.chain_in_pieces = False  # the chain comes in two pieces, cut in its second certificate
+        self.damage: Callable[[bytes], bytes] = lambda chain: chain  # what the download makes of it
         self.csr_names: list[str] = []
         self.ca_key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fake CA")])
@@ -332,13 +341,20 @@ class FakeAcme:
             request, {"status": "processing", "finalize": self._url(f"/finalize/{n}")}
         )
 
-    async def cert(self, request: web.Request) -> web.Response:
+    async def cert(self, request: web.Request) -> web.StreamResponse:
         payload, err = await self._verified(request, want_kid=True)
         if err:
             return err
         assert request.headers.get("Accept") == "application/pem-certificate-chain"
-        return web.Response(
-            body=self.certs[request.match_info["n"]],
-            content_type="application/pem-certificate-chain",
-            headers=request[NONCE_HEADERS],
-        )
+        chain = self.damage(self.certs[request.match_info["n"]])
+        response = web.StreamResponse(headers=request[NONCE_HEADERS])
+        response.content_type = "application/pem-certificate-chain"
+        response.content_length = len(chain)
+        await response.prepare(request)
+        cut = in_the_second_certificate(chain) if self.chain_in_pieces else len(chain)
+        await response.write(chain[:cut])
+        if cut < len(chain):
+            await asyncio.sleep(0.1)  # (the first piece has arrived and been read by itself)
+            await response.write(chain[cut:])
+        await response.write_eof()
+        return response

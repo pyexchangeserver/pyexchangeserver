@@ -8,15 +8,23 @@ import asyncio
 import logging
 import ssl
 import stat
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from pyexchangeserver.adminops.acme import CertStore, ChallengeResponder, leaf_info, renew_if_due
+from pyexchangeserver.adminops.acme import (
+    AcmeClient,
+    CertStore,
+    ChallengeResponder,
+    leaf_info,
+    renew_if_due,
+)
 from pyexchangeserver.certrenewal import (
     STATUS_FILE,
     CertRenewal,
@@ -28,7 +36,7 @@ from pyexchangeserver.config import Config
 from pyexchangeserver.direct import serve_direct
 from pyexchangeserver.tlsreload import CertWatcher
 
-from .fake_acme import FakeAcme
+from .fake_acme import FakeAcme, in_the_second_certificate
 
 NAMES = ["mail.example.com", "webmail.example.com", "autodiscover.example.com"]
 
@@ -75,8 +83,9 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
 async def _first_certificate(rig: Rig, days: int) -> bytes:
     """The certificate the wizard made, valid for ``days`` more days."""
     rig.acme.cert_days = days
-    issued = await renew_if_due(rig.store, rig.responder, NAMES, directory_url=rig.directory)
-    assert issued is not None
+    client = AcmeClient(rig.responder, directory_url=rig.directory, sleep=_no_sleep)
+    issued = await client.obtain_certificate(NAMES)
+    rig.store.save(issued)
     return issued.chain_pem
 
 
@@ -100,6 +109,108 @@ async def test_a_certificate_with_29_days_left_is_renewed_for_the_same_names(rig
     status = read_status(rig.store.directory)
     assert status is not None and status["outcome"] == "renewed" and status["failures"] == 0
     assert status["last_success_at"]
+
+
+async def test_a_pair_that_cannot_be_loaded_is_renewed_however_long_it_would_last(
+    rig: Rig,
+) -> None:
+    """The first certificate of the stored chain is good for 90 days, the chain is cut behind it:
+    the running server went on with the old one until that ran out, and could not start again."""
+    chain = await _first_certificate(rig, 90)
+    rig.store.chain_path.write_bytes(chain[: in_the_second_certificate(chain)])
+    assert await rig.renewal().run_once() == "renewed"
+    assert rig.store.usable() and rig.store.current_chain() != chain
+
+
+@pytest.mark.parametrize(
+    "left", [b"", b"-----BEGIN CERTIFICATE-----\nMIIB", None], ids=["empty", "cut", "gone"]
+)
+async def test_a_file_that_names_no_host_any_more_is_replaced_for_the_names_it_had(
+    rig: Rig, left: bytes | None
+) -> None:
+    """Without its first certificate the file says neither for whom it was nor until when. It was
+    passed over as if none was wanted, and the next start of the server failed."""
+    await _first_certificate(rig, 90)
+    renewal = rig.renewal()
+    assert await renewal.run_once() == "not due"
+    if left is None:
+        rig.store.chain_path.unlink()
+    else:
+        rig.store.chain_path.write_bytes(left)
+    assert await renewal.run_once() == "renewed"
+    chain = rig.store.current_chain()
+    assert chain is not None and leaf_info(chain)[1] == frozenset(NAMES)
+    assert rig.store.usable()
+
+
+async def test_the_names_are_known_from_the_start(rig: Rig) -> None:
+    """The file is lost in the minutes before the first check."""
+    await _first_certificate(rig, 90)
+    renewal = rig.renewal()
+    sleeps = 0
+
+    async def meanwhile(_seconds: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps > 1:
+            raise asyncio.CancelledError
+        rig.store.chain_path.unlink()
+
+    renewal._sleep = meanwhile
+    with pytest.raises(asyncio.CancelledError):
+        await renewal.run()
+    assert rig.store.usable()
+
+
+async def test_a_damaged_pair_that_cannot_be_replaced_is_told_to_the_monitor(rig: Rig) -> None:
+    """The running server goes on with the certificate it has loaded. The next start would fail,
+    and with 90 days left on that certificate the monitor was content."""
+    chain = await _first_certificate(rig, 90)
+    rig.acme.fail_challenge = "port 80 is closed"
+    rig.store.chain_path.write_bytes(chain[: in_the_second_certificate(chain)])
+    assert await rig.renewal().run_once() == "failed"
+    status = read_status(rig.store.directory)
+    assert status is not None and status["ok"] is False and status["damaged"] is True
+    rig.store.chain_path.write_bytes(chain)
+    assert await rig.renewal().run_once() == "not due"
+    status = read_status(rig.store.directory)
+    assert status is not None and status["ok"] is True and status["damaged"] is False
+
+
+async def test_a_download_that_went_wrong_is_a_failed_renewal(rig: Rig) -> None:
+    """It is tried again after hours, and the monitor reads of it, while weeks are left."""
+    old = await _first_certificate(rig, 20)
+    rig.acme.damage = lambda chain: chain[: in_the_second_certificate(chain)]
+    assert await rig.renewal().run_once() == "failed"
+    assert rig.store.current_chain() == old and rig.store.usable()
+    status = read_status(rig.store.directory)
+    assert status is not None and status["ok"] is False and "damaged" in status["error"]
+    assert status["damaged"] is False, "(what is stored is the old one, which is good)"
+
+
+async def test_a_certificate_file_that_cannot_be_read_does_not_end_the_task(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A wrong owner for a minute, a read error of the disk: the task ended without a word, and
+    nothing was renewed until the next restart of the server."""
+    await _first_certificate(rig, 90)
+    renewal = rig.renewal()
+
+    def refused() -> bytes | None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(rig.store, "current_chain", refused)
+    monkeypatch.setattr(rig.store, "usable", refused)
+    with caplog.at_level(logging.ERROR, logger="pyexchangeserver.certrenewal"):
+        assert await renewal.run_once() == "failed"
+    assert "the stored certificate cannot be read: PermissionError" in caplog.text
+    status = read_status(rig.store.directory)
+    assert status is not None and status["ok"] is False and status["failures"] == 1
+    assert status["damaged"] is True
+    monkeypatch.undo()
+    assert await renewal.run_once() == "not due"
+    status = read_status(rig.store.directory)
+    assert status is not None and status["damaged"] is False
 
 
 async def test_the_renewal_uses_the_responder_it_was_given(
@@ -156,15 +267,18 @@ async def test_a_failure_is_logged_recorded_and_counted(
     assert status is not None and status["ok"] is True and status["failures"] == 0
 
 
-async def test_no_certificate_is_skipped_not_ordered(rig: Rig) -> None:
-    assert await rig.renewal().run_once() == "skipped"
+@pytest.mark.parametrize("found", [b"no certificate", b"", None], ids=["broken", "empty", "none"])
+async def test_a_certificate_whose_names_nobody_knows_is_a_recorded_failure(
+    rig: Rig, found: bytes | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """There is nothing to order one for. The log says so, and the monitor reads of it."""
+    if found is not None:
+        rig.store.directory.mkdir(parents=True)
+        rig.store.chain_path.write_bytes(found)
+    with caplog.at_level(logging.ERROR, logger="pyexchangeserver.certrenewal"):
+        assert await rig.renewal().run_once() == "failed"
+    assert "the stored certificate cannot be read" in caplog.text
     assert len(rig.acme.orders) == 0
-
-
-async def test_a_broken_certificate_file_is_a_recorded_failure(rig: Rig) -> None:
-    rig.store.directory.mkdir(parents=True)
-    rig.store.chain_path.write_bytes(b"not a certificate")
-    assert await rig.renewal().run_once() == "failed"
     status = read_status(rig.store.directory)
     assert status is not None and status["ok"] is False
 
@@ -199,10 +313,9 @@ async def test_the_loop_checks_after_a_delay_daily_and_sooner_after_a_failure(
     assert sleeps == [11.0, 21600.0, 86400.0, 86400.0]
 
 
-async def test_serve_direct_runs_the_background_task_and_cancels_it(tmp_path: Path) -> None:
-    from .test_direct_mode import _cert, _make_app, _ports
-
-    https, http = _ports(2)
+async def test_serve_direct_runs_the_background_task_and_cancels_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     ran = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -214,6 +327,32 @@ async def test_serve_direct_runs_the_background_task_and_cancels_it(tmp_path: Pa
             cancelled.set()
             raise
 
+    async with _serving(tmp_path, job):
+        await asyncio.wait_for(ran.wait(), 5)
+    assert cancelled.is_set()
+    assert "background task" not in caplog.text
+
+
+async def test_a_background_task_that_ends_by_itself_is_said_in_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def job() -> None:
+        raise RuntimeError("the disk went away")
+
+    async with _serving(tmp_path, job):
+        await asyncio.sleep(0.05)
+        assert "a background task has ended" in caplog.text
+        assert "the disk went away" in caplog.text
+
+
+@asynccontextmanager
+async def _serving(
+    tmp_path: Path, job: Callable[[], Coroutine[Any, Any, None]]
+) -> AsyncIterator[None]:
+    """``serve_direct`` with one background job, stopped at the end."""
+    from .test_direct_mode import _cert, _make_app, _ports
+
+    https, http = _ports(2)
     stop, ready = asyncio.Event(), asyncio.Event()
     from pyexchangeserver.authlimit import AuthRateLimiter
     from pyexchangeserver.httpguard import HttpAuthGuard
@@ -237,10 +376,11 @@ async def test_serve_direct_runs_the_background_task_and_cancels_it(tmp_path: Pa
         )
     )
     await asyncio.wait_for(ready.wait(), 10)
-    await asyncio.wait_for(ran.wait(), 5)
-    stop.set()
-    await asyncio.wait_for(task, 10)
-    assert cancelled.is_set()
+    try:
+        yield
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 10)
 
 
 def test_the_task_is_made_for_the_wizards_certificate_only(tmp_path: Path) -> None:

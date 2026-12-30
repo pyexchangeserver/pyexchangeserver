@@ -4,6 +4,7 @@ test_ops_admin_helper_verbs.py."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -337,6 +338,31 @@ async def test_client_dead_socket_file_is_helper_unavailable(tmp_path: Path) -> 
     s.close()  # the file stays, nobody listens
     with pytest.raises(hc.HelperUnavailable):
         await hc.HelperClient(str(dead)).status()
+
+
+@pytest.mark.parametrize("size", [300, 200_000, hc.MAX_REPLY_BYTES + 1])
+async def test_client_reads_an_answer_to_its_end(tmp_path: Path, size: int) -> None:
+    """An answer of more than some 36 KB comes in several pieces. The first was taken for all of
+    it, and the log page said that the helper was not running."""
+    path = tmp_path / "long.sock"
+    answer = json.dumps({"ok": True, "data": {"lines": ["x" * 100] * (size // 104)}})
+    answer += " " * (size - len(answer))
+
+    async def helper_side(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read()
+        for start in range(0, len(answer), 50_000):
+            writer.write(answer[start : start + 50_000].encode())
+            await writer.drain()
+            await asyncio.sleep(0.01)
+        writer.close()
+
+    async with await asyncio.start_unix_server(helper_side, str(path)):
+        client = hc.HelperClient(str(path))
+        if size > hc.MAX_REPLY_BYTES:
+            with pytest.raises(hc.HelperUnavailable, match="no usable answer"):
+                await client.call("journal")
+        else:
+            assert len((await client.call("journal"))["lines"]) == size // 104
 
 
 async def test_client_refusal_carries_the_code(served: Box, sock_path: Path) -> None:

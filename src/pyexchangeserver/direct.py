@@ -315,6 +315,16 @@ def acme_app(responder: ChallengeResponder, https_port: int = 443) -> web.Applic
     return app
 
 
+def _say_that_it_ended(task: asyncio.Task[None]) -> None:
+    """A background task runs as long as the server does. One that ended by itself kept its error
+    for whoever awaits it, which is the shutdown, weeks later and without a word."""
+    if not task.cancelled():
+        log.error(
+            "a background task has ended and starts again only with the server",
+            exc_info=task.exception(),
+        )
+
+
 async def serve_direct(
     protocol_app: web.Application,
     web_app: web.Application,
@@ -366,6 +376,8 @@ async def serve_direct(
             await TlsTCPSite(main, host, https_port, ssl_context=ssl_context).start()
             await web.TCPSite(plain, host, http_port).start()
         tasks = [asyncio.create_task(job()) for job in background]
+        for task in tasks:
+            task.add_done_callback(_say_that_it_ended)
         if ready is not None:
             ready.set()
         await stop.wait()

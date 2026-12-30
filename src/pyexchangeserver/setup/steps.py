@@ -18,7 +18,7 @@ from sqlalchemy import select
 from .. import security
 from ..admin.dkim_keygen import KeygenError, normalize_domain, public_txt_value
 from ..adminops import deployment, dkim, passwords, roles
-from ..adminops.acme import AcmeError, CertStore, needs_renewal, renew_if_due
+from ..adminops.acme import AcmeError, CertStore, renew_if_due
 from ..adminops.dnscheck import DomainSpec, bind_zone, expected_records
 from ..adminops.helperclient import HelperError
 from ..config import _parse_networks, _parse_port, parse_bind_address
@@ -420,7 +420,7 @@ async def tls_status(request: web.Request) -> web.StreamResponse:
 
 def _write_direct_settings(ctx: SetupContext, info: dict[str, Any]) -> bool:
     store = CertStore(_state_dir(ctx) / "tls")
-    if needs_renewal(store.current_chain(), _tls_names(info)):
+    if store.due(_tls_names(info)):
         return False
     with session_scope(ctx.factory) as db:
         state.write_server_settings(
