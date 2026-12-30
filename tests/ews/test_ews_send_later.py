@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from pyexchangeserver import scheduledsend as ss
@@ -29,6 +29,7 @@ from pyexchangeserver.store import (
     create_user,
     session_scope,
     set_folder_permission,
+    user_by_address,
 )
 from pyexchangeserver.store.service import folder_by_role
 
@@ -457,6 +458,78 @@ async def test_h1_the_owner_saving_a_held_message_holds_the_new_content(ews: Fix
     assert again.id == held.id and again.state == "scheduled"
     assert release(factory, held.id, due + timedelta(seconds=10)) == "sent"
     assert folder_subjects_of(factory, "carol@example.com", SpecialFolder.INBOX) == ["Second"]
+
+
+def _owner(session: Session) -> Mailbox:
+    user = user_by_address(session, OWNER)
+    assert user is not None and user.mailbox is not None
+    return user.mailbox
+
+
+def _fill(factory: sessionmaker[Session], count: int, first: int) -> None:
+    with session_scope(factory) as session:
+        mailbox = _owner(session)
+        inbox = folder_by_role(session, mailbox.id, SpecialFolder.INBOX)
+        assert inbox is not None
+        session.execute(
+            insert(Item),
+            [
+                {
+                    "mailbox_id": mailbox.id,
+                    "folder_id": inbox.id,
+                    "mid": first + n,
+                    "message_class": "IPM.Note",
+                    "added_to_folder_cn": 1,
+                    "change_number": 1,
+                    "subject": f"Topic {n}",
+                    "size": 100,
+                }
+                for n in range(count)
+            ],
+        )
+
+
+def _steps_of(factory: sessionmaker[Session]) -> int:
+    """How much SQLite works (in fifties of its steps) to say what is held in the mailbox."""
+    steps = 0
+
+    def step() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    with session_scope(factory) as session:
+        mailbox = _owner(session)
+        connection = session.connection().connection.driver_connection
+        assert connection is not None
+        connection.set_progress_handler(step, 50)
+        try:
+            ss._scheduled_rows(session, mailbox.id)
+        finally:
+            connection.set_progress_handler(None, 0)
+    return steps
+
+
+@pytest.mark.parametrize("held", [0, 1, 30])
+async def test_whether_an_item_is_held_does_not_cost_more_in_a_big_mailbox(
+    ews: Fixture, held: int
+) -> None:
+    """It is asked after every item an EWS program changes, inside the write transaction, and the
+    server went through all items of the mailbox for it, also when nothing is ever sent later. A
+    Mac that marked 500 messages read in a mailbox of 8,600 kept everybody else waiting for ten
+    seconds; with 2,000 the others got errors."""
+    factory, client = ews
+    c = make_client(client)
+    for n in range(held):
+        assert code_of(await create(c, "SendOnly", f"Later {n}", in_hours(5))) == "NoError"
+    _fill(factory, 100, 100_000)
+    small = _steps_of(factory)
+    _fill(factory, 5_000, 200_000)
+    large = _steps_of(factory)
+    assert large <= small + 2, f"{small} with 100 messages in the mailbox, {large} with 5,100"
+    with session_scope(factory) as session:
+        mailbox = _owner(session)
+        assert len(ss._scheduled_rows(session, mailbox.id)) == held
 
 
 async def test_l4_saving_a_new_time_moves_the_hold(ews: Fixture) -> None:

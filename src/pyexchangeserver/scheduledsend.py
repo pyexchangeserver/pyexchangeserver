@@ -401,24 +401,24 @@ def _scheduled_rows(session: Session, mailbox_id: int) -> list[tuple[OutboundMes
         )
         .order_by(OutboundMessage.next_attempt_at, OutboundMessage.id)
     ).all()
+    held = [(row, spec) for row in rows if (spec := Spec.loads(row.compose_spec)) is not None]
+    if not held:  # (nearly always, and it is asked for every item an EWS program changes)
+        return []
+    # A hold counts only while its message is in the Outbox: a message deleted or moved away has no
+    # hold, even if a row was left. The items are asked for by their ids and the mailbox by its
+    # folder: a condition on ``Item.mailbox_id`` would let SQLite go through the whole mailbox.
     live = set(
         session.scalars(
             select(Item.id)
             .join(Folder, Folder.id == Item.folder_id)
             .where(
-                Item.mailbox_id == mailbox_id,
+                Item.id.in_({spec.item_id for _row, spec in held}),
+                Folder.mailbox_id == mailbox_id,
                 Folder.special_role == SpecialFolder.OUTBOX.value,
             )
         )
     )
-    found = []
-    for row in rows:
-        spec = Spec.loads(row.compose_spec)
-        # (a hold counts only while its message is in the Outbox: a message deleted or moved away
-        # has no hold, even if a row was left)
-        if spec is not None and spec.item_id in live:
-            found.append((row, spec))
-    return found
+    return [(row, spec) for row, spec in held if spec.item_id in live]
 
 
 # --------------------------------------------------------------------------- #
