@@ -10,24 +10,33 @@ send's peak.
 
 :class:`DataStageSMTP` replaces that one method and nothing else. The protocol is aiosmtpd's, line
 for line: the same checks before the 354, the same lines (CRLF-framed by the reader's
-``readuntil(b"\\r\\n")``, under the reader's own limit), the same two refusals and the order in
-which they trip, the same hook call, the same state resets and replies, at the same moments. What
-differs is where a recorded line goes: un-stuffed, straight into one growing ``io.BytesIO``, whose
-``getvalue()`` hands that very buffer over, cut to its length in place and not copied. The handler
-is given one ``bytes``, which is both ``envelope.content`` and ``original_content`` (as it is with
-aiosmtpd's ``decode_data=False``), and the stage peaks at the message (the buffer grows by an
-eighth at a time, so at most 1.125 x until it is cut).
+``readuntil(b"\\r\\n")``), the same refusal of a message over the size limit, the same hook call,
+the same state resets and replies, at the same moments. What differs is where a recorded line goes:
+un-stuffed, straight into one growing ``io.BytesIO``, whose ``getvalue()`` hands that very buffer
+over, cut to its length in place and not copied. The handler is given one ``bytes``, which is both
+``envelope.content`` and ``original_content`` (as it is with aiosmtpd's ``decode_data=False``), and
+the stage peaks at the message (the buffer grows by an eighth at a time, so at most 1.125 x until it
+is cut).
 
 Two things differ from aiosmtpd, neither on the wire:
 
 * a message's lines are not logged. aiosmtpd logs each at DEBUG (``DATA readline: ...``); the
-  content of a message does not belong in a log.
-* nothing is kept while a line has not ended. aiosmtpd appends every chunk of a long line to a
-  list that it empties only at the next line end (a stream with none is held whole, whatever the
-  size limit says); here only the fact that a line is pending is kept, which is all the test for
-  the terminator needs.
+  content of a message does not belong in a log. That a message was refused does: one line says who
+  wrote to how many, and why, because the client is the only one the reply tells.
+* nothing is kept twice while a line has not ended. aiosmtpd appends every chunk of a long line to
+  a list that it empties only at the next line end (a stream with none is held whole, whatever the
+  size limit says); here a chunk goes into the message as it comes, under the size limit.
 
-One thing differs on the wire, on purpose: the session timeout.
+Two things differ on the wire, on purpose. The first is the length of a line. aiosmtpd refuses a
+message for good (``500 Line too long``) when a line of it has more than 1,000 characters. That is
+the length every server must take, not the most one may take: RFC 5321 section 4.5.3.1 asks for no
+limit where that is possible. Ordinary programs write such lines (HTML in one line, the
+``References`` of a long thread in classic Outlook), other servers take them, and nobody here would
+learn that the mail was turned away. The reader still holds no more than its limit: a longer line
+comes from it in pieces, which are recorded one after the other. The size limit and the memory
+budget count them as they count lines.
+
+The second is the session timeout.
 aiosmtpd arms it (``timeout``, 300 s) when it reads a command and never again while DATA is read, so
 a whole message had to arrive within five minutes of the DATA command: 48 MiB needs 1.3 Mbit/s, and
 a phone on a slow uplink was cut off mid-message. :meth:`DataStageSMTP.data_received` re-arms it
@@ -212,7 +221,8 @@ class DataStageSMTP(SMTP):
         buffer: io.BytesIO | None = io.BytesIO()
         num_bytes = 0
         limit = self.data_size_limit
-        # A chunk of a line that is not over is pending: a ``.`` line is no terminator then.
+        # A piece of a line that is not over is pending: what follows is no start of a line, so a
+        # ``.`` line is no terminator then.
         pending = False
         state = _DataState.NOMINAL
         # Bytes taken from the process-wide budget for what the buffer holds, and whether the
@@ -251,14 +261,7 @@ class DataStageSMTP(SMTP):
                     self._writer.close()
                     raise
                 except asyncio.LimitOverrunError as e:
-                    # The line exceeds the StreamReader's limit. The status is sent when the data
-                    # has been received (RFC 5321 section 4.2.5); a refusal that has tripped
-                    # already stays.
-                    if state == _DataState.NOMINAL:
-                        state = _DataState.TOO_LONG
-                    # Discard data immediately to prevent memory pressure.
-                    buffer = None
-                    # Drain the stream anyway, in chunks that are counted and not kept.
+                    # The line is longer than the reader holds: a piece of it, without its end.
                     line = await self._reader.read(e.consumed)
                 # A lone dot at the start of a line signals the end of DATA.
                 if not pending and line == b".\r\n":
@@ -267,30 +270,22 @@ class DataStageSMTP(SMTP):
                 if state == _DataState.NOMINAL and limit and num_bytes > limit:
                     state = _DataState.TOO_MUCH
                     buffer = None
-                if not line.endswith(b"\r\n"):
-                    pending = True
-                    continue
-                pending = False
-                # Record data only if the state is NOMINAL; the line is whole then (a chunk comes
-                # only from a line that was too long).
+                # Record data only if the state is NOMINAL.
                 if state == _DataState.NOMINAL:
                     assert buffer is not None
-                    if len(line) > self.line_length_limit:
-                        # A line of 1002 or 1003 bytes passes the reader's limit (which leaves out
-                        # the CRLF) and is refused here.
-                        state = _DataState.TOO_LONG
-                        buffer = None
-                    else:
-                        # Remove the transparency dot of RFC 5321 section 4.5.2: the first byte of
-                        # a line that starts with one, and nothing else.
-                        buffer.write(line[1:] if line.startswith(b".") else line)
-                        if buffer.tell() > reserved:
-                            if budget is None or budget.reserve(DATA_RESERVE_STEP):
-                                reserved += DATA_RESERVE_STEP
-                            else:
-                                no_room = True
-                                state = _DataState.TOO_MUCH
-                                buffer = None
+                    # Remove the transparency dot of RFC 5321 section 4.5.2: the first byte of a
+                    # line that starts with one, and nothing else (a piece from the middle of a
+                    # line may start with a dot of the text).
+                    buffer.write(line[1:] if not pending and line.startswith(b".") else line)
+                    while buffer.tell() > reserved:  # (a piece may be larger than one step)
+                        if budget is not None and not budget.reserve(DATA_RESERVE_STEP):
+                            no_room = True
+                            state = _DataState.TOO_MUCH
+                            buffer = None
+                            break
+                        reserved += DATA_RESERVE_STEP
+                pending = not line.endswith(b"\r\n")
+                del line  # (a piece can be a quarter of a MiB: not held while the next is awaited)
         finally:
             self._reading_data = False
             if timer is not None:
@@ -300,14 +295,18 @@ class DataStageSMTP(SMTP):
             if budget is not None:
                 budget.release(reserved)
 
-        # Day of reckoning: the out-of-nominal situations.
+        # Day of reckoning: the out-of-nominal situation.
         if state != _DataState.NOMINAL:
-            if state == _DataState.TOO_LONG:
-                await self.push("500 Line too long (see RFC5321 4.5.3.1.6)")
-            elif no_room:
-                await self.push(REFUSE_DATA_MEMORY)
-            elif state == _DataState.TOO_MUCH:
-                await self.push("552 Error: Too much mail data")
+            reply = REFUSE_DATA_MEMORY if no_room else "552 Error: Too much mail data"
+            logger.info(
+                "%r message refused (DATA): from=%r rcpts=%d size=%d: %s",
+                self.session.peer if self.session is not None else None,
+                self.envelope.mail_from,
+                len(self.envelope.rcpt_tos),
+                num_bytes,
+                reply,
+            )
+            await self.push(reply)
             self._set_post_data_state()
             return
 

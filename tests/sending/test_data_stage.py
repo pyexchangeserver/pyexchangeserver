@@ -96,13 +96,22 @@ PRELUDE = (
 )
 BEGIN = b"354 End data with <CR><LF>.<CR><LF>"
 OK = b"250 OK recorded"
-TOO_LONG = b"500 Line too long (see RFC5321 4.5.3.1.6)"
+#: aiosmtpd's answer to a line over its limit, which this server does not give.
+TOO_LONG = b"500 Line too long"
 TOO_MUCH = b"552 Error: Too much mail data"
 #: Turns of the loop that the memory tests let go by after a reply, for what the reply frees.
 SETTLE = 10
 
-#: aiosmtpd 1.4.6's own line limit, which the corpus is written around.
+#: aiosmtpd 1.4.6's own line limit, which the corpus is written around: its reader holds no more.
 LINE_LIMIT = 1001
+
+
+class Stock(SMTP):
+    """aiosmtpd's own class, and what the server is compared with. Its line limit is set beyond any
+    message of these tests: that a line may be as long as the message is the server's one choice of
+    its own, and with it out of the way the two must agree on everything else."""
+
+    line_length_limit = 64 * MIB
 
 
 def _new_class() -> type[SMTP]:
@@ -490,51 +499,68 @@ def _corpus() -> list[Case]:
         ),
         Case("nul_line_dotted", b".\x00\r\n.\xff\r\n" + END, calls=(b"\x00\r\n\xff\r\n",)),
     ]
-    # Lines of 999 to 1005 bytes including the CRLF: aiosmtpd's reader raises at a separator
-    # beyond 1001 bytes of line, and its own length check refuses a line over 1001 bytes (a line of
-    # 1002 or 1003 bytes gets as far as that check).
+    # Lines of 999 to 1005 bytes including the CRLF: the reader raises at a separator beyond 1001
+    # bytes of line, and from there on a line comes in pieces.
     for total in range(999, 1006):
-        ok = total <= LINE_LIMIT
         cases.append(
             Case(
                 f"line_{total}",
                 _line(total) + b"after\r\n" + END,
-                reply=OK if ok else TOO_LONG,
-                calls=(_line(total) + b"after\r\n",) if ok else (),
+                calls=(_line(total) + b"after\r\n",),
+            )
+        )
+        # A dot of the text where a piece may begin: no dot to take away, and not the end.
+        cases.append(
+            Case(
+                f"dot_at_{total}_in_a_long_line",
+                b"a" * total + b".dot" + _line(1500) + END,
+                calls=(b"a" * total + b".dot" + _line(1500),),
+            )
+        )
+        cases.append(
+            Case(
+                f"dot_at_{total}_ends_a_long_line",
+                b"a" * total + b".\r\n" + BODY + END,
+                calls=(b"a" * total + b".\r\n" + BODY,),
             )
         )
     for total in range(1000, 1005):
         # A stuffed line: the dot counts towards the length, and is not part of the content.
-        ok = total <= LINE_LIMIT
         cases.append(
             Case(
                 f"stuffed_line_{total}",
                 _line(total, b".") + END,
-                reply=OK if ok else TOO_LONG,
-                calls=(_line(total, b".")[1:],) if ok else (),
+                calls=(_line(total, b".")[1:],),
             )
         )
     cases += [
-        Case("line_far_over_the_limit", _line(5000) + END, reply=TOO_LONG, calls=()),
-        Case("line_100000", _line(100_000) + END, reply=TOO_LONG, calls=()),
-        Case("line_over_the_limit_then_lines", _line(3000) + BODY + END, reply=TOO_LONG, calls=()),
+        Case("line_far_over_the_limit", _line(5000) + END, calls=(_line(5000),)),
+        Case("line_100000", _line(100_000) + END, calls=(_line(100_000),)),
+        Case("stuffed_line_far_over", _line(5000, b"..") + END, calls=(_line(5000, b"..")[1:],)),
+        Case(
+            "line_over_the_limit_then_lines",
+            _line(3000) + BODY + END,
+            calls=(_line(3000) + BODY,),
+        ),
         Case(
             "line_over_the_limit_ends_in_a_dot",
             b"a" * 3000 + b".\r\n" + END,
-            reply=TOO_LONG,
-            calls=(),
+            calls=(b"a" * 3000 + b".\r\n",),
         ),
         Case(
             "line_over_the_limit_dot_is_not_the_end",
             b"a" * 1500 + b".\r\n" + BODY + END,
-            reply=TOO_LONG,
-            calls=(),
+            calls=(b"a" * 1500 + b".\r\n" + BODY,),
         ),
         Case(
             "line_over_the_limit_then_a_dot_line",
             _line(2000) + b".x\r\n" + END,
-            reply=TOO_LONG,
-            calls=(),
+            calls=(_line(2000) + b"x\r\n",),
+        ),
+        Case(
+            "lone_crs_in_a_long_line",
+            b"a" * 1000 + b"\r" * 5 + b"b" * 1000 + b"\r\r\n" + END,
+            calls=(b"a" * 1000 + b"\r" * 5 + b"b" * 1000 + b"\r\r\n",),
         ),
         # The size limit counts the stuffed bytes of every line, CRLF included, and not the
         # terminator: exactly at the limit is delivered, one byte over is refused.
@@ -566,26 +592,26 @@ def _corpus() -> list[Case]:
         ),
         Case("size_limit_of_one", b"ab\r\n" + END, limit=1, reply=TOO_MUCH, calls=()),
         Case("size_limit_met_by_the_empty_message", END, limit=1, calls=(b"",)),
-        # Which refusal wins when both trip: the first one to trip stays.
+        # A long line counts towards the size limit like any other.
         Case(
-            "too_long_then_too_much",
+            "long_line_then_too_much",
             _line(1500) + _row() * 8 + END,
-            limit=300,
-            reply=TOO_LONG,
+            limit=1600,
+            reply=TOO_MUCH,
             calls=(),
         ),
         Case(
-            "too_much_then_too_long",
+            "too_much_then_a_long_line",
             _row() * 3 + _line(1500) + END,
             limit=100,
             reply=TOO_MUCH,
             calls=(),
         ),
         Case(
-            "too_long_by_the_length_check_then_too_much",
+            "line_of_1002_then_too_much",
             _line(1002) + _row() * 30 + END,
             limit=2000,
-            reply=TOO_LONG,
+            reply=TOO_MUCH,
             calls=(),
         ),
         Case(
@@ -596,11 +622,17 @@ def _corpus() -> list[Case]:
             calls=(),
         ),
         Case(
-            "long_line_over_the_size_limit_too",
+            "long_line_over_the_size_limit",
             _line(1500) + END,
-            limit=1000,
-            reply=TOO_LONG,
+            limit=1499,
+            reply=TOO_MUCH,
             calls=(),
+        ),
+        Case(
+            "long_line_at_the_size_limit",
+            _line(1500) + END,
+            limit=1500,
+            calls=(_line(1500),),
         ),
         Case(
             "line_of_1003_over_the_size_limit",
@@ -619,18 +651,16 @@ def _corpus() -> list[Case]:
             calls=(b"second message\r\n",),
         ),
         Case(
-            "second_transaction_after_500",
+            "second_transaction_after_a_long_line",
             _line(2000) + END,
             tail=SECOND,
-            reply=TOO_LONG,
-            calls=(b"second message\r\n",),
+            calls=(_line(2000), b"second message\r\n"),
         ),
         Case(
-            "second_transaction_after_500_by_the_length_check",
+            "second_transaction_after_a_line_of_1003",
             _line(1003) + END,
             tail=SECOND,
-            reply=TOO_LONG,
-            calls=(b"second message\r\n",),
+            calls=(_line(1003), b"second message\r\n"),
         ),
         Case(
             "second_transaction_after_a_delivery",
@@ -781,13 +811,14 @@ async def _compare(
     stream = case.payload + case.tail
     options = _options(case)
     async with (
-        serve(SMTP, handler=handler(), **options) as stock,
+        serve(Stock, handler=handler(), **options) as stock,
         serve(_new_class(), handler=handler(), **options) as new,
     ):
         for plan, cuts in _plans(case.name, stream, *((64, 400) if thorough else (8, 120))):
             pieces = [PRELUDE, *split(stream, cuts)]
             wanted = await play(stock, pieces, hang_up=case.hang_up)
             got = await play(new, pieces, hang_up=case.hang_up)
+            assert TOO_LONG not in got.transcript
             assert got == wanted, (
                 f"{case.name}, {plan}: the new class differs from aiosmtpd's\n"
                 f"aiosmtpd said {wanted.transcript!r}\nnew class said {got.transcript!r}"
@@ -1012,29 +1043,30 @@ async def test_the_envelope_is_reset_before_a_delivery_replies_and_after_a_refus
     delivered = [PRELUDE, BODY + END + b"QUIT\r\n"]
     refused = [PRELUDE, _line(2000) + END + b"QUIT\r\n"]
     for cls in (SMTP, _new_class()):
-        async with serve(cls) as served:
+        async with serve(cls, data_size_limit=1000) as served:
             good = await play(served, delivered)
             bad = await play(served, refused)
         reply = [p for p in good.pushes if p[0] == OK.decode()]
         assert reply == [(OK.decode(), None)], cls
-        refusal = [p for p in bad.pushes if p[0] == TOO_LONG.decode()]
-        assert refusal == [(TOO_LONG.decode(), "sender@example.com")], cls
+        refusal = [p for p in bad.pushes if str(p[0]).startswith("5")]
+        assert [sender for _reply, sender in refusal] == ["sender@example.com"], cls
+        if cls is not SMTP:  # (aiosmtpd's own refuses the long line first)
+            assert refusal[0][0] == TOO_MUCH.decode()
 
 
 @pytest.mark.parametrize(
     ("first", "limit", "reply"),
-    [(_row() * 3, 100, TOO_MUCH), (_line(5000), None, TOO_LONG)],
-    ids=["too much first", "too long first"],
+    [(_row() * 3, 100, TOO_MUCH), (_line(5000), 4000, TOO_MUCH)],
+    ids=["too many lines", "a long line"],
 )
 async def test_the_replies_are_sent_when_aiosmtpd_sends_them(
     first: bytes, limit: int | None, reply: bytes
 ) -> None:
     """The 354 at once, and a refusal only after the terminator, however much has been read by
-    then (the client has to be able to finish the message before it is told no). The refusal that
-    trips first is the one that is sent, whatever comes after it."""
+    then (the client has to be able to finish the message before it is told no)."""
     pieces = [PRELUDE, first, _line(5000), _row() * 3, b"more\r\n", END, b"QUIT\r\n"]
     options = {} if limit is None else {"data_size_limit": limit}
-    for cls in (SMTP, _new_class()):
+    for cls in (Stock, _new_class()):
         async with serve(cls, **options) as served:
             outcome = await play(served, pieces)
         began, *middle, after_end, after_quit = outcome.arrivals
@@ -1230,40 +1262,92 @@ async def test_aiosmtpds_own_data_stage_is_the_control_that_the_measure_can_fail
     assert multiple > 2.5, f"aiosmtpd's DATA stage peaked at only {multiple:.2f} x the message"
 
 
-@pytest.mark.parametrize(
-    "kind", ["too much", "too long late", "too long late by the length check", "too long first"]
-)
+@pytest.mark.parametrize("kind", ["by its lines", "by a long line", "inside a long line"])
 async def test_a_refused_message_is_let_go_at_once_and_not_held(kind: str) -> None:
-    """On TOO_MUCH or TOO_LONG the buffer is let go at once ("discard data immediately"), and what
-    follows is read and counted, not kept. Measured when the refusal has tripped, with the rest of
-    the message still to come (nothing of the buffer is left), at the stage's peak (about the part
-    that was kept, not the message) and after the reply (nothing is left)."""
+    """On TOO_MUCH the buffer is let go at once ("discard data immediately"), and what follows is
+    read and counted, not kept. Measured when the refusal has tripped, with the rest of the message
+    still to come (nothing of the buffer is left), at the stage's peak (about the part that was
+    kept, not the message) and after the reply (nothing is left)."""
     wire, _ = _big_message(12 * MIB)
     kept = wire[: wire.index(b"\r\n", 4 * MIB) + 2]  # whole lines, a little over 4 MiB
-    options: dict[str, Any] = {}
-    if kind == "too much":
-        stream, reply, options = wire, TOO_MUCH, {"data_size_limit": 4 * MIB}
-        mid, bound = len(kept), 1.25 * 4 * MIB + MIB
-    elif kind.startswith("too long late"):
-        # A line the reader's limit lets through (1002 bytes) is refused by the length check.
-        length = 1002 if "length check" in kind else 3000
-        stream, reply = kept + _line(length) + wire[len(kept) :], TOO_LONG
-        mid, bound = len(kept) + length, 1.25 * len(kept) + MIB
+    if kind == "by its lines":
+        stream, limit, mid = wire, 4 * MIB, len(kept)
+    elif kind == "by a long line":
+        stream, limit = kept + _line(3000) + wire[len(kept) :], len(kept) + 2000
+        mid = len(kept) + 3000
     else:
-        stream, reply = _line(3000) + wire, TOO_LONG
-        mid, bound = 3000 + len(kept), 1.5 * MIB
-    peak = await _stage_peak(_new_class(), stream, reply=reply, mid=mid, options=options)
+        stream, limit, mid = _line(6 * MIB) + wire, 4 * MIB, 5 * MIB
+    bound = 1.25 * limit + MIB
+    options = {"data_size_limit": limit}
+    peak = await _stage_peak(_new_class(), stream, reply=TOO_MUCH, mid=mid, options=options)
     assert peak.mid <= MIB // 4, f"{peak.mid / MIB:.2f} MiB of a refused message is still held"
     assert peak.peak <= bound, f"the stage peaked at {peak.peak / MIB:.2f} MiB"
     assert peak.held <= MIB // 2, "something of the refused message is still held"
 
 
-async def test_a_stream_with_no_line_ends_is_not_held() -> None:
+async def test_a_stream_with_no_line_ends_is_held_under_the_size_limit_alone() -> None:
     """aiosmtpd keeps every chunk of a line that has not ended until it does (a buffer that the size
-    limit does not bound). The new reader counts the chunks and keeps none."""
+    limit does not bound). Here the size limit bounds a line like a message."""
     stream = b"x" * (8 * MIB) + b"\r\n"
-    peak = await _stage_peak(_new_class(), stream, reply=TOO_LONG)
+    limit = {"data_size_limit": MIB}
+    peak = await _stage_peak(_new_class(), stream, reply=TOO_MUCH, options=limit)
     assert peak.peak <= 0.3 * len(stream), f"held {peak.peak / len(stream):.2f} x a refused stream"
+    peak = await _stage_peak(_new_class(), stream, expected=stream)
+    assert peak.peak <= BOUND * len(stream), "a long line is held more than once"
+
+
+class _Counting:
+    """A memory budget with room for ``room`` bytes that notes what is held of it."""
+
+    def __init__(self, room: int) -> None:
+        self.room, self.held, self.most = room, 0, 0
+
+    def reserve(self, size: int) -> bool:
+        if self.held + size > self.room:
+            return False
+        self.held += size
+        self.most = max(self.most, self.held)
+        return True
+
+    def release(self, size: int) -> None:
+        self.held -= size
+
+    def timeout(self) -> float | None:
+        return None
+
+
+@pytest.mark.parametrize("room", [32 * MIB, 2 * MIB])
+async def test_a_long_line_is_counted_by_the_memory_budget(room: int) -> None:
+    """A piece of a line may be larger than one step of the budget."""
+    budget = _Counting(room)
+
+    class Budgeted(_new_class()):  # type: ignore[misc]
+        data_budget = budget
+
+    stream = _line(3 * MIB)
+    async with serve(Budgeted) as served:
+        outcome = await play(served, [PRELUDE, stream + END + b"QUIT\r\n"])
+    if room > len(stream):
+        assert [c.content for c in outcome.calls] == [stream]
+        assert budget.most >= len(stream)
+    else:
+        assert b"451 4.3.2 Too much mail is arriving at once" in outcome.transcript
+        assert not outcome.calls
+    assert budget.held == 0
+
+
+async def test_a_message_refused_after_data_leaves_a_line_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The reply tells the client alone. Who wrote, to how many and why; nothing of the message."""
+    stream = [PRELUDE, b"Subject: private words\r\n\r\n" + _line(2000) + END + b"QUIT\r\n"]
+    with caplog.at_level(logging.INFO, logger="pyexchangeserver.smtp.datastage"):
+        async with serve(_new_class(), data_size_limit=1000) as served:
+            await play(served, stream)
+    (record,) = [r for r in caplog.records if r.name == "pyexchangeserver.smtp.datastage"]
+    text = record.getMessage()
+    assert "message refused (DATA): from='sender@example.com' rcpts=1 size=2026: 552" in text
+    assert "private" not in text
 
 
 def test_bytesio_getvalue_hands_over_its_own_buffer() -> None:
@@ -1431,7 +1515,7 @@ def test_pyproject_and_the_lock_pin_aiosmtpd_exactly() -> None:
 async def test_the_private_pieces_the_override_uses_exist() -> None:
     from aiosmtpd import smtp as aiosmtpd_smtp
 
-    for name in ("NOMINAL", "TOO_LONG", "TOO_MUCH"):
+    for name in ("NOMINAL", "TOO_MUCH"):
         assert hasattr(aiosmtpd_smtp._DataState, name), f"aiosmtpd's _DataState has no {name}"
     async with serve(_new_class()) as served:
         conn, protocol = await Conn.open(served)
