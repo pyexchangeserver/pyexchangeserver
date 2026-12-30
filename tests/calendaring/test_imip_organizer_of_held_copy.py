@@ -9,8 +9,10 @@ only that party may change it.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -226,6 +228,50 @@ def test_a_delegate_the_first_invitation_named_may_still_update_the_meeting(
         session.flush()
         assert item.message_class != "IPM.Note"
         assert calendar_prop(_copy(session, alice), "Location") == "Room 2"
+
+
+#: Spellings of the hosted domains, all of which a look-up of the person takes for the stored one.
+SPELLINGS = {
+    "example.com": ["EXAMPLE.com", "example.com.", "example\u3002com", "example\uff0ecom"],
+    "xn--bcher-kva.example": ["b\u00fccher.example", "B\u00dcCHER.example", "bu\u0308cher.example"],
+}
+
+
+@pytest.mark.parametrize("field", ["From", "Sender"])
+@pytest.mark.parametrize(
+    ("hosted", "written"), [(h, w) for h, spellings in SPELLINGS.items() for w in (h, *spellings)]
+)
+def test_the_own_domain_written_another_way_is_the_own_domain(
+    tmp_path: Path, hosted: str, written: str, field: str
+) -> None:
+    """The check compared the domain as it was written, the look-up of the person in its stored
+    form: a stranger who wrote it in another way passed the one and was a colleague to the other.
+    His cancellation, new time and new invitation went onto the calendar."""
+    from pyexchangeserver.delivery import prepare_delivery, store_delivery
+
+    factory = _factory(tmp_path)
+    boss, forged_boss = f"boss@{hosted}", f"boss@{written}"
+    with session_scope(factory) as session:
+        create_user(session, boss, "pw", display_name="The Boss")
+        alice = _mailbox(session)
+        organizer = Party(email=boss, name="The Boss")
+        deliver(session, alice, _mail(organizer, method="REQUEST"))
+        session.flush()
+        for method in ("CANCEL", "REQUEST"):
+            raw = _mail(organizer, method=method, sequence=7, location="Evil")
+            assert raw.count(b"\r\nFrom: ") + raw.startswith(b"From: ") == 1
+            forged = raw.replace(boss.encode(), forged_boss.encode())
+            if field == "Sender":
+                sender = f"Sender: {forged_boss}\r\n".encode()
+                forged = sender + re.sub(
+                    rb"(?m)^From: .*\r\n", b"From: Mallory <mallory@attacker.example>\r\n", forged
+                )
+            item = store_delivery(session, alice, prepare_delivery(forged), external=True)
+            session.flush()
+            assert item.message_class == "IPM.Note", method
+        held = _copy(session, alice)
+        assert calendar_prop(held, "MeetingStatus") == "3"
+        assert calendar_prop(held, "Location") == "HQ"
 
 
 def test_meeting_mail_from_port_25_naming_a_hosted_sender_changes_no_calendar(

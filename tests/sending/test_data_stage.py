@@ -1320,12 +1320,9 @@ class _Counting:
 async def test_a_long_line_is_counted_by_the_memory_budget(room: int) -> None:
     """A piece of a line may be larger than one step of the budget."""
     budget = _Counting(room)
-
-    class Budgeted(_new_class()):  # type: ignore[misc]
-        data_budget = budget
-
+    budgeted = type("Budgeted", (_new_class(),), {"data_budget": budget})
     stream = _line(3 * MIB)
-    async with serve(Budgeted) as served:
+    async with serve(budgeted) as served:
         outcome = await play(served, [PRELUDE, stream + END + b"QUIT\r\n"])
     if room > len(stream):
         assert [c.content for c in outcome.calls] == [stream]

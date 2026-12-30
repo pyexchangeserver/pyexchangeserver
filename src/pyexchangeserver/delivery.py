@@ -71,6 +71,7 @@ from .content.recurrence import (
     starting_date,
 )
 from .content.tnef import TnefOutcome, is_tnef, unwrapped_copy
+from .mailaddr import fold_address
 from .store import (
     Attachment,
     Folder,
@@ -2260,7 +2261,10 @@ def _guest_signature(
 
 
 def _address_domain(address: str) -> str:
-    return address.strip().lower().rpartition("@")[2]
+    """The domain of ``address`` in the one spelling the stored addresses have. A domain can be
+    written in several (in its own letters, with another full stop between its labels), and
+    :func:`user_by_address` finds the person under each of them."""
+    return fold_address(address).rpartition("@")[2]
 
 
 def _held_copy(session: Session, mailbox: Mailbox, event: dict[str, str]) -> Item | None:
@@ -2319,12 +2323,17 @@ def _from_organizer(
 
 
 def _claims_hosted_sender(session: Session, parsed: ParsedMessage) -> bool:
-    """Whether the From (or Sender) of ``parsed`` is an address of a domain this server hosts."""
-    domains = {
-        _address_domain(party.address)
+    """Whether the From (or Sender) of ``parsed`` is an address of a domain this server hosts, or
+    one that names a user here in any other way: whoever :func:`_same_party` and
+    :func:`_from_organizer` would take for a colleague."""
+    addresses = [
+        party.address
         for party in (parsed.sender, parsed.actual_sender)
         if party is not None and "@" in party.address
-    }
+    ]
+    if any(user_by_address(session, address) is not None for address in addresses):
+        return True
+    domains = {_address_domain(address) for address in addresses}
     domains.discard("")
     for domain in domains:
         suffix = f"@{domain}"
