@@ -10,8 +10,9 @@
 ``POST /mail/compose/schedule`` Send later: the same fields and ``when`` (the time in the user's
                                 zone); saves, checks that the message can be sent, holds it until
                                 then; JSON (``scheduled.py``)
-``POST /mail/compose/attach``   multipart (``compose_id``, ``mid``, ``cn``, then ``file`` last),
-                                streamed with a byte counter; JSON
+``POST /mail/compose/attach``   multipart (``compose_id``, ``mid``, ``cn``, ``file_name``,
+                                ``file_type``, then ``file`` last), streamed with a byte counter;
+                                JSON
 ``POST /mail/compose/attach/remove``  ``mid``, ``number``, ``cn``; JSON
 ``POST /mail/compose/discard``  ``mid``: delete a draft made in this compose (Don't Save); ``204``
 
@@ -61,9 +62,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
 
-from aiohttp import BodyPartReader, web
+from aiohttp import BodyPartReader, MultipartReader, web
 from aiohttp.http_exceptions import HttpProcessingError
-from multidict import MultiDict, MultiDictProxy
+from multidict import CIMultiDict, CIMultiDictProxy, MultiDict, MultiDictProxy
 
 from ....pendingsend import slot_size_of
 from ....scheduledsend import REFUSALS, ScheduleRefusedError, check_due, now_utc
@@ -85,14 +86,21 @@ logger = logging.getLogger(__name__)
 
 _SOURCE = re.compile(r"(102|103|104):[0-9]{1,18}\Z")
 _TYPE = re.compile(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*\Z")
+#: The header of a file's part as a browser writes it. A quote in the name is written ``%22``, so
+#: what stands between the quotes is the whole name.
+_FILE_PART = re.compile(r'form-data; name="file"; filename="([^"]*)"\Z')
 #: Uploads in flight across the server.
 MAX_UPLOADS = 2
 CHUNK = 64 * 1024
-#: Parts of one upload (``compose_id``, ``mid``, ``cn``, ``file``): more is not our page. Every
-#: part is an insert into a dict and a read, so the count is bounded as well as the bytes.
+#: Parts of one upload (``compose_id``, ``mid``, ``cn``, the file's name and type, ``file``): more
+#: is not our page. Every part is an insert into a dict and a read, so the count is bounded as well
+#: as the bytes.
 MAX_PARTS = 12
 #: The longest value read from a form field of an upload (compose id, draft id, change number).
 FIELD_MAX = 200
+#: The longest file name read from its own field, in bytes: the 255 characters that are kept of it,
+#: of up to four bytes each.
+NAME_FIELD_MAX = 1024
 #: The largest form a save or send may post: the editor's HTML (2 million characters, up to three
 #: bytes each once percent-encoded) and the recipients with room to spare.
 MAX_FORM_BYTES = 8 * 1024 * 1024
@@ -110,13 +118,37 @@ class _Upload:
     content: bytes | None = None
 
 
-async def _small_field(part: BodyPartReader) -> str:
-    """The first :data:`FIELD_MAX` bytes of a form field, as text; the rest is not kept (the
-    reader skips it on the way to the next part)."""
+async def _small_field(part: BodyPartReader, limit: int = FIELD_MAX) -> str:
+    """The first ``limit`` bytes of a form field, as text; the rest is not kept (the reader skips
+    it on the way to the next part)."""
     data = b""
-    while len(data) < FIELD_MAX and (chunk := await part.read_chunk(FIELD_MAX - len(data))):
+    while len(data) < limit and (chunk := await part.read_chunk(limit - len(data))):
         data += chunk
     return data.decode("utf-8", "replace")
+
+
+class _UploadReader(MultipartReader):
+    """The reader aiohttp gives a request, with the limits it has there, but for one thing: a part
+    with a file name is a file whatever its type says. A browser takes the type from a table of its
+    own, and Chrome's and Edge's calls a saved web page (``.mhtml``) ``multipart/related``."""
+
+    multipart_reader_cls = MultipartReader
+
+    def __init__(self, given: MultipartReader) -> None:
+        vars(self).update(vars(given))
+
+    def _get_part_reader(self, headers: CIMultiDictProxy[str]) -> MultipartReader | BodyPartReader:
+        named = "filename" in headers.get("Content-Disposition", "").lower()
+        if named and _stated_type(headers.get("Content-Type", "")).startswith("multipart/"):
+            plain = CIMultiDict(headers)
+            plain["Content-Type"] = "application/octet-stream"
+            headers = CIMultiDictProxy(plain)
+        return super()._get_part_reader(headers)
+
+
+def _stated_type(text: str) -> str:
+    """The type a browser states for a file, without its parameters."""
+    return text.split(";", 1)[0].strip().lower()
 
 
 def _json(payload: object, status: int = 200) -> web.Response:
@@ -668,11 +700,17 @@ class ComposeRoutes:
         self, request: web.Request, mailbox_id: int, cap: int, key: object
     ) -> _Upload | web.Response:
         """The multipart body, part by part: the small form fields (compose id, draft, change
-        number) before the file, then the file, streamed to a spool with a byte counter. Anything
-        that is not the file is read at most :data:`FIELD_MAX` bytes of (``part.text()`` read a
-        field whole, up to the 64 MiB body, before the old code cut it to 200 characters)."""
+        number, the file's name and type) before the file, then the file, streamed to a spool with
+        a byte counter. Anything that is not the file is read at most :data:`FIELD_MAX` bytes of
+        (its name :data:`NAME_FIELD_MAX`; ``part.text()`` read a field whole, up to the 64 MiB
+        body, before the old code cut it to 200 characters).
+
+        The name comes in a field of its own because the header of the file's part does not carry
+        it faithfully: a browser writes a quote in it as ``%22``, and aiohttp gives the header up
+        for a name with two semicolons. A page from before that sends no such field, and the
+        header is read."""
         upload = _Upload()
-        reader = await request.multipart()
+        reader = _UploadReader(await request.multipart())
         parts = 0
         while (part := await reader.next()) is not None:
             parts += 1
@@ -680,13 +718,19 @@ class ComposeRoutes:
                 return _json({"error": "That is not an upload."}, 422)
             if not isinstance(part, BodyPartReader):
                 continue
-            if part.name != "file":
-                upload.fields[part.name or ""] = await _small_field(part)
+            unread = None
+            if part.name is None:
+                unread = _FILE_PART.match(part.headers.get("Content-Disposition", ""))
+            if part.name != "file" and unread is None:
+                limit = NAME_FIELD_MAX if part.name == "file_name" else FIELD_MAX
+                upload.fields[part.name or ""] = await _small_field(part, limit)
                 continue
-            upload.name = part.filename or "attachment"
-            upload.content_type = (
-                part.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            )
+            in_header = unread.group(1) if unread is not None else part.filename
+            upload.name = upload.fields.get("file_name") or in_header or "attachment"
+            stated = upload.fields.get("file_type", part.headers.get("Content-Type", ""))
+            upload.content_type = _stated_type(stated)
+            if upload.content_type.startswith("multipart/"):
+                upload.content_type = "application/octet-stream"
             mid = parse_id(upload.fields.get("mid"))
             room = (
                 await self.dbwork.read(drafts.attachments_room, mailbox_id, mid, cap, key=key)

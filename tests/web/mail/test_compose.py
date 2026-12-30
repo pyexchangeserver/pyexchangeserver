@@ -984,8 +984,7 @@ async def test_a_malformed_upload_is_a_422_not_a_500(mail_web) -> None:
     )
     mid = field("mid", saved["mid"])
     nested = (
-        b'Content-Disposition: form-data; name="file"; filename="x.bin"\r\n'
-        b"Content-Type: multipart/mixed\r\n\r\njunk"
+        b'Content-Disposition: form-data; name="cn"\r\nContent-Type: multipart/mixed\r\n\r\njunk'
     )
     assert (await _multipart(harness, [mid, nested])).status == 422
     odd_charset = (
@@ -1016,6 +1015,97 @@ async def test_a_malformed_upload_is_a_422_not_a_500(mail_web) -> None:
         assert response.status in (400, 422), (ctype, response.status)
 
 
+def _file_part(content: bytes, *, name: str = "file", kind: str = "text/plain") -> bytes:
+    """The part of a file as a browser writes it: only the quote and the line ends of a name are
+    escaped."""
+    written = name.replace("\n", "%0A").replace("\r", "%0D").replace('"', "%22")
+    head = f'Content-Disposition: form-data; name="file"; filename="{written}"\r\n'
+    return head.encode() + f"Content-Type: {kind}\r\n\r\n".encode() + content
+
+
+def _field_part(name: str, value: object) -> bytes:
+    return f'Content-Disposition: form-data; name="{name}"\r\n\r\n{value}'.encode()
+
+
+async def test_a_file_keeps_its_name_whatever_is_in_it(mail_web) -> None:
+    """In the header of a file's part a browser writes a quote as ``%22``, and the reader of the
+    parts splits the header at every semicolon: ``24" monitor.pdf`` arrived as ``24%22
+    monitor.pdf``, and a name with two semicolons was no file at all. The page sends the name and
+    the type in fields of their own."""
+    harness, mail = mail_web
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    names = [
+        '24" monitor.pdf',
+        "24%22 monitor.pdf",
+        "Smith, J.; Jones, K.; Brown, L.; 2021.pdf",
+        "Tom &amp; Jerry &#8211; tickets.pdf",
+        "\u8b70" * 80 + ".pdf",
+        "\U0001f5bc" * 251 + ".pdf",
+    ]
+    for name in names:
+        answer = await _multipart(
+            harness,
+            [
+                _field_part("mid", saved["mid"]),
+                _field_part("file_name", name),
+                _field_part("file_type", "application/pdf"),
+                _file_part(b"%PDF " + name.encode(), kind="application/octet-stream"),
+            ],
+        )
+        assert answer.status == 200, await answer.text()
+        last = (await answer.json())["attachments"][-1]
+        assert (last["name"], last["type"]) == (name, "application/pdf")
+    draft = stored_draft(mail)
+    assert [a[1] for a in draft["attachments"]] == names
+    assert draft["mime"].count(b"Content-Type: application/pdf") == len(names)
+
+
+async def test_a_page_that_sends_no_name_of_its_own_has_the_parts_header_read(mail_web) -> None:
+    """A page that was open before the server was updated."""
+    harness, _mail = mail_web
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    names = ["plain.csv", "one; semicolon.csv", "two; or; more; of them.csv"]
+    for name in names:
+        file = _file_part(b"x", name=name, kind="text/csv; charset=utf-8")
+        answer = await _multipart(harness, [_field_part("mid", saved["mid"]), file])
+        assert answer.status == 200, await answer.text()
+    assert [(a["name"], a["type"]) for a in (await answer.json())["attachments"]] == [
+        (name, "text/csv") for name in names
+    ]
+
+
+async def test_a_saved_web_page_is_a_file_like_any_other(mail_web) -> None:
+    """Chrome and Edge label ``.mhtml`` ``multipart/related``. The reader of the parts took the
+    file for a multipart of its own, and the upload was refused."""
+    harness, mail = mail_web
+    saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
+    page = (
+        b"From: <Saved by Blink>\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/related; boundary="X"\r\n\r\n'
+        b"--X\r\nContent-Type: text/html\r\n\r\n<p>Twelve chairs</p>\r\n--X--\r\n"
+    )
+    mid = _field_part("mid", saved["mid"])
+    label = "multipart/related"
+    before = await _multipart(harness, [mid, _file_part(page, name="shop.mhtml", kind=label)])
+    assert before.status == 200, await before.text()
+    now = await _multipart(
+        harness,
+        [
+            mid,
+            _field_part("file_name", "shop.mhtml"),
+            _field_part("file_type", label),
+            _file_part(page, kind=label),
+        ],
+    )
+    assert now.status == 200, await now.text()
+    assert [(a["name"], a["size"], a["type"]) for a in (await now.json())["attachments"]] == [
+        ("shop.mhtml", len(page), "application/octet-stream")
+    ] * 2
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, saved["mid"])
+        assert [bytes(a.content) for a in item.attachments] == [page, page]
+
+
 async def test_a_form_field_of_an_upload_is_read_only_as_far_as_it_is_used(
     mail_web, monkeypatch
 ) -> None:
@@ -1041,6 +1131,11 @@ async def test_a_form_field_of_an_upload_is_read_only_as_far_as_it_is_used(
     )
     response = await _multipart(harness, [junk, mid, file])
     assert response.status == 200, await response.text()
+    # (a file's name is read a little further than the other fields, and no further than that)
+    long_name = _field_part("file_name", "n" * 3_000_000)
+    response = await _multipart(harness, [mid, long_name, file])
+    assert response.status == 200, await response.text()
+    assert (await response.json())["attachments"][-1]["name"] == "n" * 255
 
 
 async def test_at_most_two_uploads_are_stored_at_once(mail_web, monkeypatch) -> None:
