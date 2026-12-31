@@ -1579,19 +1579,16 @@
       this.editor.addEventListener("pathChange", () => this.showFormats());
       this.editor.addEventListener("willPaste", (event) => this.pasted(event.detail));
       this.editor.addEventListener("pasteImage", () => this.imageRefused());
-      this.editor.getRoot().addEventListener(
-        "paste",
-        (event) => {
-          const data = event.clipboardData;
-          const files = data ? Array.from(data.files || []) : [];
-          if (files.some((file) => file.type.startsWith("image/"))) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.imageRefused();
-          }
-        },
-        true,
-      );
+      // (That is for a picture alone. One that was copied as a file has its name beside it, and one
+      // out of Word or a web page its place in the text, and Squire takes that. The cells of a
+      // spreadsheet have a picture of themselves beside them, and none in the text.)
+      this.root.addEventListener("paste", ({ clipboardData }) => {
+        const files = Array.from(clipboardData?.files || []);
+        const html = clipboardData?.getData("text/html") || "<img>";
+        if (/<img\b/i.test(html) && files.some((file) => file.type.startsWith("image/"))) {
+          this.imageRefused();
+        }
+      });
       for (const type of ["dragover", "drop"]) {
         panel.addEventListener(
           type,

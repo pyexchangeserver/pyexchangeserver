@@ -471,6 +471,7 @@ class Squire {
     this.typed = [];
     this.moved = [];
     this.pasting = [];
+    this.pictures = [];
     this.formats = new Set(); // the tags that the cursor is in
     this.empty = new Set(); // those that were just put in, and have no letter yet
     this.asked = []; // what the panel had it do with them
@@ -495,6 +496,7 @@ class Squire {
     if (type === "input") this.typed.push(fn);
     if (type === "pathChange") this.moved.push(fn);
     if (type === "willPaste") this.pasting.push(fn);
+    if (type === "pasteImage") this.pictures.push(fn);
   }
   moveCursorToStart() {}
   focus() {
@@ -737,6 +739,18 @@ const commands = {
     if (el.dispatchEvent(new Event("paste", { clipboardData }))) {
       put(el, text.replace(/[\r\n]+$/, "").replace(/[\r\n]+/g, " "));
     }
+  },
+  // What a program put on the clipboard, by its types. Squire hears of it first: it takes the HTML
+  // or the text, and tells of a picture where there is neither (or one that was in a page).
+  pasteTypes({ types, html }) {
+    const has = (type) => types.includes(type);
+    const picture = has("image/png") && !(has("text/rtf") && has("text/html"));
+    if (picture && !has("text/plain")) { for (const fn of editor.pictures) fn(); }
+    const files = has("image/png") ? [{ type: "image/png" }] : [];
+    const names = types.filter((type) => type.startsWith("text/")).concat(files.length ? "Files" : []);
+    const getData = (type) => (type === "text/html" && has(type) ? html : "");
+    const clipboardData = { types: names, files, getData };
+    editor.root.dispatchEvent(new Event("paste", { clipboardData }));
   },
   press({ selector }) {
     press(find(selector));

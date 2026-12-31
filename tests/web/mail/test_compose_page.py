@@ -566,6 +566,36 @@ async def test_the_colours_of_words_copied_from_a_mail_stay(mail_web) -> None:
                 assert page.html == words
 
 
+TEXT, HTML, RTF, PNG = "text/plain", "text/html", "text/rtf", "image/png"
+CELLS = "<table><tr><td>400</td></tr></table>"
+FROM_WORD = '<p><img width=200 src="file:///C:/Temp/clip_image002.png"></p>'
+FROM_A_PAGE = '<IMG src="https://shop.example/chair.png">'
+
+
+@pytest.mark.parametrize(
+    ("types", "html", "refused"),
+    [
+        pytest.param([TEXT, HTML, RTF, PNG], CELLS, False, id="cells of Excel"),
+        pytest.param([TEXT, HTML, PNG], CELLS, False, id="cells of another program"),
+        pytest.param([TEXT, HTML], "<p>words</p>", False, id="words"),
+        pytest.param([PNG], "", True, id="a screenshot"),
+        pytest.param([HTML, PNG], FROM_A_PAGE, True, id="a picture out of a page"),
+        pytest.param([TEXT, HTML, PNG], FROM_A_PAGE, True, id="one with its text beside it"),
+        pytest.param([TEXT, PNG], "", True, id="a picture file, with its name"),
+        pytest.param([HTML, RTF, PNG], FROM_WORD, True, id="a picture out of Word"),
+        pytest.param([TEXT, HTML, RTF, PNG], f"Look: {FROM_WORD}", True, id="with words"),
+    ],
+)
+async def test_only_a_picture_is_called_one(mail_web, types, html, refused) -> None:
+    """A spreadsheet puts a picture of the cells beside them. The table was pasted, and the panel
+    said that pasted images are not supported."""
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await page._do("pasteTypes", types=types, html=html)
+        said = "Pasted images are not supported. Attach the file instead."
+        assert page.status == (said if refused else "")
+
+
 # --------------------------------------------------------------------------------------------
 # One request at a time
 # --------------------------------------------------------------------------------------------
