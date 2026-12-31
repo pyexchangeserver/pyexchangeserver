@@ -1010,7 +1010,7 @@ class ComposeRoutes:
         The name comes in a field of its own because the header of the file's part does not carry
         it faithfully: a browser writes a quote in it as ``%22``, and aiohttp gives the header up
         for a name with two semicolons. A page from before that sends no such field, and the
-        header is read."""
+        header is read; so it is for the type when the browser knows none and the field is empty."""
         upload = _Upload()
         reader = _UploadReader(await request.multipart())
         parts = 0
@@ -1029,7 +1029,7 @@ class ComposeRoutes:
                 continue
             in_header = unread.group(1) if unread is not None else part.filename
             upload.name = upload.fields.get("file_name") or in_header or "attachment"
-            stated = upload.fields.get("file_type", part.headers.get("Content-Type", ""))
+            stated = upload.fields.get("file_type") or part.headers.get("Content-Type", "")
             upload.content_type = _stated_type(stated)
             if upload.content_type.startswith("multipart/"):
                 upload.content_type = "application/octet-stream"

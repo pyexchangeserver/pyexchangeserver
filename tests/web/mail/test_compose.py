@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import tracemalloc
+from email import message_from_bytes, policy
 from typing import Any
 
 from aiohttp import FormData
@@ -1407,6 +1408,28 @@ async def test_a_saved_web_page_is_a_file_like_any_other(mail_web) -> None:
     with session_scope(harness.factory) as session:
         item = mail.item(session, saved["mid"])
         assert [bytes(a.content) for a in item.attachments] == [page, page]
+
+
+async def test_a_file_of_a_type_the_browser_does_not_know_goes_as_it_is(mail_web) -> None:
+    """The field for the type is empty then, and the server guessed from the name: a letter kept in
+    a file was mailed as a message (``message/rfc822``), and who opened it read its base64."""
+    harness, _mail = mail_web
+    to = {"to": ["a@example.net"]}
+    saved = await (await post(harness, "/mail/compose/save", form(**to))).json()
+    letter = b"From: Ann <ann@example.org>\r\nSubject: An old letter\r\n\r\nThe old text.\r\n"
+    names = ["letter.eml", "shop.mhtml", "photos.tar.gz"]
+    for name in names:
+        parts = {"mid": saved["mid"], "file_name": name, "file_type": ""}
+        file = _file_part(letter, kind="application/octet-stream")
+        answer = await _multipart(harness, [*(_field_part(k, v) for k, v in parts.items()), file])
+        assert (await answer.json())["attachments"][-1]["type"] == "application/octet-stream"
+    draft = {"mid": saved["mid"], "cn": (await answer.json())["cn"], **to}
+    assert (await (await post(harness, "/mail/compose/send", form(**draft))).json())["sent"]
+    with session_scope(harness.factory) as session:
+        (queued,) = session.scalars(select(OutboundMessage)).all()
+        message = message_from_bytes(bytes(queued.mime_blob), policy=policy.default)
+    files = {f.get_filename(): f.get_payload(decode=True) for f in message.iter_attachments()}
+    assert files == dict.fromkeys(names, letter)
 
 
 async def test_a_form_field_of_an_upload_is_read_only_as_far_as_it_is_used(
