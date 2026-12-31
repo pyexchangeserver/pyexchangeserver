@@ -557,7 +557,8 @@
       const params = this.body();
       const step = this.step;
       try {
-        return this.saved(await post("/mail/compose/save", params, keepalive), text, step);
+        const answer = await post("/mail/compose/save", params, keepalive);
+        return this.saved(answer, text, step, params.has("newer"));
       } catch (error) {
         this.lose();
         this.say("Could not save. Will try again.");
@@ -568,11 +569,22 @@
       }
     }
 
-    saved(answer, text, step) {
+    // ``newer``: the save said that the panel was changed since a Send whose answer was lost.
+    saved(answer, text, step, newer) {
       const { status, json } = answer;
       if (status === 200 && became(json) && !json.earlier) {
-        this.finish(became(json));
-        return false;
+        this.commitRecipients();
+        if (this.postedAs === null || this.postedAs === this.shown()) {
+          this.finish(became(json));
+          return false;
+        }
+        if (!newer) {
+          return this.store(); // (written while this was asked: that did not go, and is told so now)
+        }
+        // A server that was set back to the version before does not know what that means. Asked
+        // again it would say the same, without end.
+        json.error = "An earlier version of this message has gone.";
+        json.earlier = { mid: null, cn: null, held: false, attachments: [] };
       }
       if (status === 200 && json.ok && !json.earlier) {
         this.mine = false;

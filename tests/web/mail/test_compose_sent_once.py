@@ -25,7 +25,7 @@ from pyexchangeserver.web.apps.mail import compose_routes
 
 from ..harness import WebHarness
 from ..jsrunner import NO_RUNTIME, NODE
-from .composer import REMOVE, SAVE, SCHEDULE, SEND, composer
+from .composer import REMOVE, SAVE, SCHEDULE, SEND, Request, composer
 from .helpers import Mail, mids_in, tomorrow
 from .test_compose import form, post
 from .test_compose_answers import files_of, wires
@@ -133,6 +133,84 @@ async def test_after_a_send_without_an_answer_the_page_says_what_became_of_it(
     for raw in wires(harness):
         assert files_of(raw) == {"terms.pdf": b"terms", "plan.png": b"plan"}
     assert texts(sent(mail)) == ["400", "500"][:count] if changed == "text" else ["400"] * count
+
+
+@needs_page
+@pytest.mark.parametrize("asked", ["Send", "Save", "by itself"])
+async def test_an_older_server_is_not_asked_without_end(mail_web, monkeypatch, asked) -> None:
+    """The server was set back to the version before while the answer was on its way. That one says
+    every time that the message has gone, and nothing about what was written since: the page asked
+    again at once, seventy times in five seconds, and said "Saving…"."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page, LETTER)
+        await page.attach(("terms.pdf", b"terms"))
+        page.lose.append(SEND)
+        await page.press("send")
+        monkeypatch.setattr(compose_routes, "_earlier", lambda *_: {})
+        asks: list[Request] = []
+        arrive = page.arrive
+
+        async def counted(request: Request) -> None:
+            asks.append(request)
+            assert len(asks) < 9, "it asks without end"
+            await arrive(request)
+
+        monkeypatch.setattr(page, "arrive", counted)
+        await page.write(CORRECTED)
+        if asked == "by itself":
+            await page.tick(31)
+        else:
+            await page.press(asked.lower())
+        assert len(asks) == 1 and page.open and page.gone and page.bar == GONE
+        assert page.html == CORRECTED and page.toasts == []
+        assert page.files[0]["failed"] and page.attached == [], "(it says nothing of the files)"
+        await page.take_off("terms.pdf")
+        await page.press("savenew")
+        assert page.status == "Draft saved" and not page.gone
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert texts(sent(mail)) == ["400", "500"] and stored(mail) == []
+
+
+@needs_page
+@pytest.mark.parametrize("asked", ["Send", "Save", "by itself"])
+@pytest.mark.parametrize("first", ["Send", "Send later"])
+@pytest.mark.parametrize("written", ["words", "an address"])
+async def test_what_is_written_while_the_page_asks_is_not_lost(
+    mail_web, written, first, asked
+) -> None:
+    """The answer said that the message had gone, and the panel closed over the correction, or over
+    the address that was being typed."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page, LETTER)
+        page.lose.append(SEND if first == "Send" else SCHEDULE)
+        if first == "Send":
+            await page.press("send")
+        else:
+            await page.schedule(tomorrow())
+            await page.key("Escape", "#compose-later-when")
+        page.hold.add(SAVE)
+        if asked == "Send":
+            await page.press("send")
+        elif asked == "Save":
+            await page.press("save")
+        else:
+            await page.tick(31)
+        if written == "words":
+            await page.write(CORRECTED)
+        else:
+            await page._do("fill", selector="#compose-to", text="carol@example.net")
+        page.hold.clear()
+        await page.answer(SAVE)
+        assert page.open and page.gone and page.bar.startswith("An earlier version of this message")
+        assert page.toasts == [] and page.html == (CORRECTED if written == "words" else LETTER)
+        await page.press("savenew")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (last,) = [m for m in sent(mail) if m["body"].count("500") or len(m["to"]) == 2]
+    assert last["to"] == ([FAR] if written == "words" else [FAR, "carol@example.net"])
 
 
 @needs_page
