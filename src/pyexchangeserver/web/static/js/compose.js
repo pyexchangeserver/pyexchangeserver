@@ -1983,18 +1983,30 @@
     }
 
     // The suggestion that Enter, Tab or a ``separator`` takes, or none: then it is what was typed.
-    // The first one is marked by itself, for those who type a part of a name. A whole address is
-    // meant as it stands: ann@example.net is not joann@example.net. Whoever moved to one with the
-    // arrow keys means that one.
-    meant(input, separator) {
+    // Whoever moved to one with the arrow keys means that one, and a part of a name means the first.
+    // An address is meant as it stands: ann@example.net is not joann@example.net. What there is of
+    // one so far is its beginning. (ann@mail.test looks whole, and is the beginning of
+    // ann@mail.test.example all the same: another part of the domain is still to come. Not where
+    // it ends as most addresses do: ann@example.com is not ann@example.com.test.)
+    meant(input, separator = false) {
       const items = Array.from(this.$(".compose-suggest").children);
-      const marked = items.find((item) => item.classList.contains("is-active"));
-      if (this.moved || (!separator && !ADDRESS.test(parseAddress(input.value).address))) {
-        return marked;
+      if (this.moved) {
+        return items.find((item) => item.classList.contains("is-active"));
       }
-      // (somebody with this very address: it is the same, and has a name)
       const typed = input.value.trim().toLowerCase();
-      return items.find((item) => item.getAttribute("data-address").toLowerCase() === typed);
+      const address = (item) => item.getAttribute("data-address").toLowerCase();
+      const same = items.find((item) => address(item) === typed); // (it has a name)
+      if (separator || same) {
+        return same;
+      }
+      if (typed.indexOf("@") <= 0) {
+        return items[0];
+      }
+      const whole = ADDRESS.test(parseAddress(typed).address);
+      const ends = whole && /\.(com|net|org|edu|gov|info)$/.test(typed);
+      const begins = (text) =>
+        text.startsWith(typed) && !ends && (!whole || text.slice(typed.length).includes("."));
+      return items.find((item) => [address(item), ...alsoOf(item)].some(begins));
     }
 
     suggest(input) {
@@ -2020,16 +2032,17 @@
     // the key that changed it; the others stay until the new ones come, a moment later.
     narrow(input) {
       const list = this.suggested(input);
-      const words = input.value.toLowerCase().split(/\s+/).filter((word) => word !== "");
+      const words = input.value.toLowerCase().split(/[\s,;]+/).filter((word) => word !== "");
       const fits = (item) => {
-        const text = item.getAttribute("data-name") + " " + item.getAttribute("data-address");
-        return words.length > 0 && words.every((word) => text.toLowerCase().includes(word));
+        const shown = item.getAttribute("data-name") + " " + item.getAttribute("data-address");
+        const text = [shown.toLowerCase(), ...alsoOf(item)].join(" ");
+        return words.length > 0 && words.every((word) => text.includes(word));
       };
       for (const item of Array.from(list ? list.children : []).filter((each) => !fits(each))) {
         item.remove();
       }
       if (list && list.children.length > 0) {
-        this.mark(0);
+        this.markMeant(input);
       } else {
         this.hideSuggestions();
       }
@@ -2048,6 +2061,7 @@
         item.setAttribute("role", "option");
         item.setAttribute("data-name", person.name);
         item.setAttribute("data-address", person.address);
+        item.setAttribute("data-also", (person.also || []).join("\n"));
         const name = document.createElement("span");
         name.className = "suggest-name";
         name.textContent = person.name || person.address;
@@ -2067,26 +2081,35 @@
       input.closest(".compose-row").append(list);
       list.hidden = false;
       input.setAttribute("aria-expanded", "true");
-      this.mark(0);
+      this.markMeant(input);
+    }
+
+    // The one that is marked is the one that Enter takes. There may be none.
+    markMeant(input) {
+      this.moved = false;
+      this.mark(this.meant(input));
     }
 
     moveSuggestion(step) {
       const items = Array.from(this.$(".compose-suggest").children);
       const current = items.findIndex((item) => item.classList.contains("is-active"));
-      this.mark((current + step + items.length) % items.length);
+      const from = current === -1 && step < 0 ? 0 : current;
+      this.mark(items[(from + step + items.length) % items.length]);
     }
 
-    mark(next) {
-      const items = Array.from(this.$(".compose-suggest").children);
-      this.moved = false;
-      items.forEach((item, index) => {
-        item.classList.toggle("is-active", index === next);
-        item.setAttribute("aria-selected", String(index === next));
-      });
-      const active = items[next];
-      const input = active.closest(".compose-row").querySelector("[data-chip-input]");
-      input.setAttribute("aria-activedescendant", active.id);
-      active.scrollIntoView({ block: "nearest" });
+    mark(active) {
+      const list = this.$(".compose-suggest");
+      for (const item of Array.from(list.children)) {
+        item.classList.toggle("is-active", item === active);
+        item.setAttribute("aria-selected", String(item === active));
+      }
+      const input = list.closest(".compose-row").querySelector("[data-chip-input]");
+      if (active) {
+        input.setAttribute("aria-activedescendant", active.id);
+        active.scrollIntoView({ block: "nearest" });
+      } else {
+        input.removeAttribute("aria-activedescendant");
+      }
     }
 
     pick(input, item) {
@@ -2114,6 +2137,11 @@
         list.textContent = "";
       }
     }
+  }
+
+  // What else a suggestion was found by: a File As, another address of the same person.
+  function alsoOf(item) {
+    return item.getAttribute("data-also").toLowerCase().split("\n").filter((text) => text !== "");
   }
 
   // What an answer says of a message that is no draft any more, or "".
