@@ -19,13 +19,16 @@ from pyexchangeserver.replystate import LAST_VERB_KEY
 from pyexchangeserver.store import (
     Folder,
     Item,
+    ItemProperty,
     OutboundMessage,
     RecipientType,
     SpecialFolder,
     add_alias,
+    create_item,
     session_scope,
     user_by_address,
 )
+from pyexchangeserver.store.constants import PT_UNICODE
 from pyexchangeserver.store.service import folder_by_role
 from pyexchangeserver.web.apps.mail import drafts
 
@@ -1066,13 +1069,29 @@ async def test_dont_save_keeps_what_was_written_elsewhere(mail_web) -> None:
     assert not mids_in(mail, SpecialFolder.DRAFTS)
 
 
+def add_contacts(mail: Mail, *people: tuple[str, str, str, str]) -> None:
+    """Contacts of (first name, last name, File As, address)."""
+    with session_scope(mail.harness.factory) as session:
+        folder = folder_by_role(session, mail.mailbox_id, SpecialFolder.CONTACTS)
+        assert folder is not None
+        keys = ("FirstName", "LastName", "FileAs", "Email1Address")
+        for person in people:
+            create_item(
+                session,
+                folder=folder,
+                message_class="IPM.Contact",
+                properties=[
+                    ItemProperty(prop_key=f"eas:Contacts:{k}", prop_type=PT_UNICODE, value_text=v)
+                    for k, v in zip(keys, person, strict=True)
+                    if v
+                ],
+            )
+
+
 async def test_suggestions_come_from_contacts_then_the_directory(mail_web) -> None:
     harness, mail = mail_web
     harness.add_user("carla@example.invalid")
     with session_scope(harness.factory) as session:
-        from pyexchangeserver.store import ItemProperty, create_item
-        from pyexchangeserver.store.constants import PT_UNICODE
-
         folder = session.scalar(
             select(Folder).where(
                 Folder.mailbox_id == mail.mailbox_id, Folder.special_role == "contacts"
@@ -1109,11 +1128,27 @@ async def test_suggestions_come_from_contacts_then_the_directory(mail_web) -> No
         "carl.work@example.net",
         "carla@example.invalid",
     ]
-    assert found[0]["name"] == "Carl Contact" or found[0]["name"] == "Carl"
+    assert found[0]["name"] == "Carl Contact"
     assert await (await harness.client.get("/mail/compose/suggest?q=")).json() == []
     assert await (await harness.client.get("/mail/compose/suggest?q=%25")).json() == [], (
         "wildcards are literal"
     )
+
+
+async def test_the_eight_suggestions_are_those_that_are_meant(mail_web) -> None:
+    """The list was cut before it was put in order: of thirty people with an address at
+    leeds.example it had eight, and never Lee Chan."""
+    harness, mail = mail_web
+    colleagues = [("Colleague", f"No{n}", "", f"c{n}@leeds.example") for n in range(30)]
+    unwritable = ("Lee", "Nobody", "", "lee@nowhere")  # (no address a mail can go to)
+    add_contacts(mail, *colleagues, unwritable, ("Lee", "Chan", "Chan, Lee", "lc@example.net"))
+    for typed in ("le", "lee", "lee c", "chan lee"):
+        answer = await harness.client.get("/mail/compose/suggest", params={"q": typed})
+        found = await answer.json()
+        lee = {"name": "Lee Chan", "address": "lc@example.net", "also": ["Chan, Lee"]}
+        assert found[0] == lee, typed
+        assert len(found) == (1 if "chan" in typed else 8)
+        assert "lee@nowhere" not in [person["address"] for person in found]
 
 
 async def test_nothing_in_compose_is_reachable_across_mailboxes(mail_web) -> None:

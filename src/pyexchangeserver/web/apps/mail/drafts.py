@@ -183,7 +183,6 @@ from ....store import (
     Attachment,
     Folder,
     Item,
-    ItemProperty,
     Mailbox,
     Recipient,
     RecipientType,
@@ -198,7 +197,7 @@ from ....store import (
 from ....store import properties as store_properties
 from ....store.blobio import blob_connection, is_large, lean_page_cache
 from ....store.blobstore import Blob, Mime, as_stored
-from ....store.search import gal_users
+from ....store.search import FoundPerson, find_people
 from ...core.dates import long_date
 from ...core.textinput import parse_uint, strip_xml_illegal
 from . import model
@@ -759,58 +758,11 @@ def _in_reply_to(item: Item) -> str:
 # --------------------------------------------------------------------------------------------
 
 
-def suggest(session: Session, mailbox_id: int, needle: str, limit: int = 8) -> list[Person]:
-    """People whose name or address contains ``needle``: the user's contacts first (their three
-    e-mail slots and their names), then the server's directory (``store.search.gal_users``)."""
-    text = needle.strip()
-    if len(text) < 1:
-        return []
-    like = f"%{text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
-    slots = tuple(f"eas:Contacts:Email{n}Address" for n in (1, 2, 3))
-    name_keys = ("eas:Contacts:FirstName", "eas:Contacts:LastName", "eas:Contacts:FileAs")
-    matching = (
-        select(ItemProperty.item_id)
-        .join(Item, Item.id == ItemProperty.item_id)
-        .where(
-            Item.mailbox_id == mailbox_id,
-            Item.message_class.like("IPM.Contact%"),
-            ItemProperty.prop_key.in_((*slots, *name_keys)),
-            ItemProperty.value_text.like(like, escape="\\"),
-        )
-        .distinct()
-        .limit(limit * 3)
-    )
-    found: list[Person] = []
-    seen: set[str] = set()
-    for item_id in session.scalars(matching):
-        props = {
-            p.prop_key: (p.value_text or "")
-            for p in session.scalars(select(ItemProperty).where(ItemProperty.item_id == item_id))
-        }
-        name = props.get("eas:Contacts:FileAs") or " ".join(
-            part
-            for part in (props.get("eas:Contacts:FirstName"), props.get("eas:Contacts:LastName"))
-            if part
-        )
-        for slot in slots:
-            address = props.get(slot, "").strip()
-            if valid_address(address) and address.casefold() not in seen:
-                seen.add(address.casefold())
-                found.append(Person(name.strip(), address))
-    for user in gal_users(session, text.casefold()):
-        if user.primary_address.casefold() not in seen:
-            seen.add(user.primary_address.casefold())
-            found.append(Person(user.display_name or "", user.primary_address))
-    ranked = sorted(
-        found,
-        key=lambda p: (
-            not (
-                p.address.casefold().startswith(text.casefold())
-                or p.name.casefold().startswith(text.casefold())
-            ),
-        ),
-    )
-    return ranked[:limit]
+def suggest(session: Session, mailbox_id: int, needle: str, limit: int = 8) -> list[FoundPerson]:
+    """Whom ``needle``, the text in a recipient field, may mean: contacts and directory users
+    (:func:`~pyexchangeserver.store.search.find_people`), the most likely first."""
+    found = find_people(session, mailbox_id, needle)
+    return [person for person in found if valid_address(person.address)][:limit]
 
 
 # --------------------------------------------------------------------------------------------

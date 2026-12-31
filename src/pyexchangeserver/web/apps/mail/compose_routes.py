@@ -4,7 +4,8 @@
                                 ``?reply=`` / ``?replyall=`` / ``?forward=`` (a message id) or
                                 ``?draft=`` (reopen a draft). htmx: the panel for ``<body>``; a
                                 plain request: the Inbox page with the panel on it
-``GET  /mail/compose/suggest``  ``?q=`` JSON ``[{"name", "address"}]`` (contacts, then directory)
+``GET  /mail/compose/suggest``  ``?q=`` JSON ``[{"name", "address", "also"}]``: contacts and
+                                directory, the likely ones first, and what else finds each
 ``POST /mail/compose/save``     autosave: create or update the draft; JSON
 ``POST /mail/compose/send``     save and send; JSON
 ``POST /mail/compose/schedule`` Send later: the same fields and ``when`` (the time in the user's
@@ -459,7 +460,7 @@ class ComposeRoutes:
         assert info.mailbox_id is not None
         needle = request.query.get("q", "")[:100]
         found = await self.dbwork.read(drafts.suggest, info.mailbox_id, needle, key=info.id_hash)
-        return _json([{"name": p.name, "address": p.address} for p in found])
+        return _json([{"name": p.name, "address": p.address, "also": p.also} for p in found])
 
     # -- save and send ----------------------------------------------------------------------------
 

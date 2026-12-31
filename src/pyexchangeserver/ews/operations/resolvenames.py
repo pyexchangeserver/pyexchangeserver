@@ -1,6 +1,7 @@
 """ResolveNames ([MS-OXWSRSLNM] §3.1.4.1) — resolve a name fragment to mailboxes.
 
-The m:UnresolvedEntry substring is matched case-insensitively against the
+The m:UnresolvedEntry is matched case-insensitively, as a substring or, if that finds nobody, word
+by word ("Doe Jane" is Jane Doe), against the
 user's Contacts folder (the name and email-address properties of each contact,
 read from the stored EAS property bag through :mod:`..fieldmaps`, and its
 personal distribution lists) and against
@@ -37,7 +38,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...store import Folder, Item, SpecialFolder, User
-from ...store.search import gal_users
+from ...store.search import best, meant_by, ranked_users
 from ...store.service import folder_by_role
 from .. import fieldmaps
 from ..access import Right
@@ -90,11 +91,13 @@ class _Hit:
     payload: _Payload = None
 
 
-def _contact_hits(session: Session, folders: list[Folder], needle: str) -> list[_Hit]:
+def _contact_hits(session: Session, folders: list[Folder], needle: str) -> list[tuple[int, _Hit]]:
     """The matching Contacts-folder items, in mid order: a contact once per address it matched
     (else once, at its first address, when its name matched), a personal distribution list by its
-    name."""
-    hits: list[_Hit] = []
+    name. Each with how well it is meant (:func:`~pyexchangeserver.store.search.meant_by`): a
+    contact has its first name in one field and its last name in another, and a File As with a
+    comma between them."""
+    hits: list[tuple[int, _Hit]] = []
     for folder in folders:
         items = session.scalars(
             select(Item)
@@ -104,7 +107,7 @@ def _contact_hits(session: Session, folders: list[Folder], needle: str) -> list[
         for item in items:
             if item.message_class == "IPM.DistList":
                 if item.subject and needle in item.subject.casefold():
-                    hits.append(_Hit(item.subject, "", "PrivateDL", item))
+                    hits.append((2, _Hit(item.subject, "", "PrivateDL", item)))
                 continue
             if not item.message_class.startswith("IPM.Contact"):
                 continue
@@ -114,27 +117,29 @@ def _contact_hits(session: Session, folders: list[Folder], needle: str) -> list[
             emails = [value for key in _CONTACT_EMAIL_KEYS if (value := values.get(key))]
             if not emails:
                 continue  # nothing to resolve a name to
+            named = [display, *names]
             typed = [email for email in emails if needle in email.casefold()]
+            rank = 2 if typed else meant_by(needle, named)
             if typed:
                 chosen = typed
-            elif any(needle in value.casefold() for value in [display, *names]):
+            elif rank:
                 chosen = emails[:1]
-            else:
-                continue
-            hits.extend(_Hit(display, email, "Contact", item) for email in chosen)
+            else:  # (a word of the name and one of the address)
+                rank = 1
+                chosen = [email for email in emails if meant_by(needle, [*named, email])]
+            hits.extend((rank, _Hit(display, email, "Contact", item)) for email in chosen)
     return hits
 
 
-def _gal_hits(session: Session, needle: str) -> list[_Hit]:
-    """The matching active Users, in id order, each carrying its row for ``ReturnFullContactData``.
-
-    Calls the :func:`~pyexchangeserver.store.search.gal_users` helper, not
-    :func:`~pyexchangeserver.store.search.gal_hits` (that one stays untouched
-    -- shared with EAS Search/Find).
-    """
+def _gal_hits(session: Session, needle: str) -> list[tuple[int, _Hit]]:
+    """The matching active Users, in id order, each carrying its row for ``ReturnFullContactData``,
+    and with how well it is meant."""
     return [
-        _Hit(user.display_name or user.primary_address, user.primary_address, "Mailbox", user)
-        for user in gal_users(session, needle)
+        (
+            rank,
+            _Hit(user.display_name or user.primary_address, user.primary_address, "Mailbox", user),
+        )
+        for rank, user in ranked_users(session, needle)
     ]
 
 
@@ -252,13 +257,13 @@ def handle_resolve_names(ctx: EwsContext) -> str:
     hits: list[_Hit] = []
     if query:
         needle = query.casefold()
-        found: list[_Hit] = []
+        found: list[tuple[int, _Hit]] = []
         for source in sources:
             if source == "directory":
                 found += _gal_hits(ctx.session, needle)
             else:
                 found += _contact_hits(ctx.session, _contact_folders(ctx), needle)
-        hits = _deduplicated(found)
+        hits = _deduplicated(best(found))
     if not hits:
         inner = '<m:ResolutionSet TotalItemsInView="0" IncludesLastItemInRange="true"/>'
         message = response_message("ResolveNames", "Warning", "ErrorNameResolutionNoResults", inner)

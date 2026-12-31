@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, time
+from urllib.parse import urlencode
 
 import pytest
 from sqlalchemy import select
@@ -532,6 +533,39 @@ async def test_suggestions_come_from_contacts_and_the_directory(make_web: WebFac
     again = await web.get("/calendar/invitees?invitee_add=dana@fbi.invalid,+bo", htmx=True)
     assert "bob@example.invalid" in await again.text()
     assert (await (await web.get("/calendar/invitees?invitee_add=", htmx=True)).text()) == ""
+
+
+async def test_a_guest_is_found_by_the_whole_name(make_web: WebFactory) -> None:
+    """As in the recipient fields of Mail: by first and last name together, in either case also with
+    an accent, and before those who only have the text in an address."""
+    web, _fid, _bob = await start(make_web)
+    from pyexchangeserver.store import ItemProperty, create_item
+
+    people = [("Colleague", f"No{n}", f"c{n}@skull.example") for n in range(30)]
+    people += [("Élodie", "Scully", "elodie@fbi.example")]
+    with session_scope(web.harness.factory) as session:
+        contacts = folder_by_role(session, web.account.mailbox_id, SpecialFolder.CONTACTS)
+        assert contacts is not None
+        for first, last, address in people:
+            values = {"FirstName": first, "LastName": last, "Email1Address": address}
+            create_item(
+                session,
+                folder=contacts,
+                message_class="IPM.Contact",
+                properties=[
+                    ItemProperty(prop_key=f"eas:Contacts:{k}", prop_type=31, value_text=v)
+                    for k, v in values.items()
+                ],
+            )
+    wanted = '<option value="Élodie Scully &lt;elodie@fbi.example&gt;">'
+    for typed in ("scu", "élodie", "élodie sc", "Scully Élodie", "bob@example.invalid, élodie s"):
+        found = await web.get(f"/calendar/invitees?{urlencode({'invitee_add': typed})}", htmx=True)
+        text = await found.text()
+        assert text.startswith(wanted), typed
+        assert text.count("<option") == 1, typed
+    # "ull" is in all of them: eight are offered
+    found = await web.get("/calendar/invitees?invitee_add=ull", htmx=True)
+    assert (await found.text()).count("<option") == 8
 
 
 def test_a_name_survives_the_trip_through_the_form() -> None:

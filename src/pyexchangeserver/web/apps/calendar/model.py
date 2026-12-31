@@ -89,7 +89,7 @@ from ....store import (
     User,
     current_watermark,
 )
-from ....store.search import gal_users
+from ....store.search import find_people
 from ....store.service import folder_by_role
 from ...core.prefs import get_prefs
 from . import expand as expand_module
@@ -1319,11 +1319,6 @@ def new_event_input(
 # People to invite
 # --------------------------------------------------------------------------------------------
 
-CONTACT_CLASS = "IPM.Contact"
-#: The stored keys of a contact's three e-mail addresses and of the name parts (the EAS Contacts
-#: tags, ``eas.dataclasses.contacts``), spelled here as the web's own query reads them.
-CONTACT_EMAIL_KEYS = tuple(f"eas:Contacts:Email{n}Address" for n in (1, 2, 3))
-CONTACT_NAME_KEYS = ("eas:Contacts:FirstName", "eas:Contacts:LastName", "eas:Contacts:FileAs")
 SUGGESTION_LIMIT = 8
 
 
@@ -1337,75 +1332,13 @@ class Suggestion:
         return address_text(self.name, self.email)
 
 
-def _contact_bag(item: Item) -> dict[str, str]:
-    return {p.prop_key: p.value_text or "" for p in item.properties}
-
-
-def _bare_address(text: str) -> str:
-    """``Name <a@b>`` or ``a@b`` -> ``a@b`` (what a contact's address field may hold)."""
-    match = re.search(r"<([^<>]+)>", text)
-    return (match.group(1) if match else text).strip()
-
-
 def invitee_suggestions(
     session: Session, mailbox_id: int, needle: str, limit: int = SUGGESTION_LIMIT
 ) -> list[Suggestion]:
-    """People matching ``needle``: the user's contacts' e-mail addresses (a match on a name or an
-    address), then the directory's users (``store.search.gal_users``). Nothing for an empty
-    needle."""
-    text = needle.strip()
-    if not text:
-        return []
-    pattern = f"%{_like_escape(text)}%"
-    keys = (*CONTACT_EMAIL_KEYS, *CONTACT_NAME_KEYS)
-    contacts = session.scalars(
-        select(Item)
-        .where(
-            Item.mailbox_id == mailbox_id,
-            Item.message_class.startswith(CONTACT_CLASS),
-            or_(
-                Item.subject.ilike(pattern, escape="\\"),
-                exists().where(
-                    ItemProperty.item_id == Item.id,
-                    ItemProperty.prop_key.in_(keys),
-                    ItemProperty.value_text.ilike(pattern, escape="\\"),
-                ),
-            ),
-        )
-        .options(selectinload(Item.properties))
-        .order_by(Item.subject, Item.id)
-        .limit(limit * 3)
-    )
-    found: list[Suggestion] = []
-    seen: set[str] = set()
-
-    def add(name: str, email: str) -> None:
-        key = email.lower()
-        if email and key not in seen and len(found) < limit:
-            seen.add(key)
-            found.append(Suggestion(name if name != email else "", email))
-
-    needle_folded = text.casefold()
-    for contact in contacts:
-        bag = _contact_bag(contact)
-        name = (
-            " ".join(
-                part
-                for part in (bag.get(CONTACT_NAME_KEYS[0]), bag.get(CONTACT_NAME_KEYS[1]))
-                if part
-            )
-            or bag.get(CONTACT_NAME_KEYS[2], "")
-            or contact.subject
-            or ""
-        )
-        addresses = [_bare_address(bag.get(key, "")) for key in CONTACT_EMAIL_KEYS]
-        name_matches = needle_folded in name.casefold()
-        for address in addresses:
-            if address and (name_matches or needle_folded in address.casefold()):
-                add(name, address)
-    for user in gal_users(session, needle_folded):
-        add(user.display_name or "", user.primary_address)
-    return found
+    """Whom ``needle`` may mean: contacts and directory users, as in the recipient fields of Mail
+    (:func:`~pyexchangeserver.store.search.find_people`). Nothing for an empty needle."""
+    found = find_people(session, mailbox_id, needle)[:limit]
+    return [Suggestion(person.name, person.address) for person in found]
 
 
 def owner_label(session: Session, user_id: int) -> str:

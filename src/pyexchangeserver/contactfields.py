@@ -100,6 +100,30 @@ def display_name(values: Mapping[str, str | None]) -> str:
     return values.get(FILE_AS) or effective_names(values)[1] or ""
 
 
+#: Han, Kana and Hangul: in these the family name comes first, and mostly there is no blank.
+_FAMILY_FIRST = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
+
+def person_name(values: Mapping[str, str | None]) -> str:
+    """The name to write to a contact by: "First Last" when it has both, else its DisplayName. What
+    a contact is filed under is often "Last, First", which is for the order of a list; whoever gets
+    the mail reads this name in To. A Chinese, Japanese or Korean name keeps its own order, and the
+    blank it may have in File As."""
+    first, last = _part(values, FIRST_NAME), _part(values, LAST_NAME)
+    if not (first and last):
+        return display_name(values).strip()
+    if _FAMILY_FIRST.match(first) and _FAMILY_FIRST.match(last):
+        filed = " ".join(re.sub("[,\uff0c\u3001]", " ", _part(values, FILE_AS)).split())
+        return filed if filed.replace(" ", "") == last + first else last + first
+    return f"{first} {last}"
+
+
+def without_blanks(name: str) -> str:
+    """A Chinese, Japanese or Korean ``name`` as people write it, "" for any other."""
+    parts = name.split()
+    return "".join(parts) if parts and all(_FAMILY_FIRST.match(part) for part in parts) else ""
+
+
 def compose_file_as(mapping: str, values: Mapping[str, str | None], display_name: str = "") -> str:
     """The FileAs string a mapping constructs from the contact's name parts, or ``""``.
 

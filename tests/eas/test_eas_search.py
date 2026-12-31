@@ -652,6 +652,17 @@ async def test_find_gal_empty_query_returns_all_active_users(eas: Fixture) -> No
     assert emails == ["alice@example.com", "bob@example.net"]  # id order, active only
 
 
+async def test_find_gal_takes_the_words_of_a_name_in_any_order(eas: Fixture) -> None:
+    factory, client = eas
+    _add_user(factory, "bob@example.net", "Bob Builder")
+    _add_user(factory, "bobby@example.net", "Bobby Tables")
+    _add_user(factory, "rebobuilder@example.net", "Reb Obuilder")
+    for text in ("Bob Builder", "builder bob", "Builder, Bob", "builder bob@"):
+        response = await _client(client).send("Find", _find(gal=True, free_text=text))
+        emails = [_text(_child(r, "Properties"), "EmailAddress") for r in _find_results(response)]
+        assert emails == ["bob@example.net"], text
+
+
 async def test_find_gal_query_freetext_child_form(eas: Fixture) -> None:
     """A GAL Query carrying a FreeText child (instead of bare text) is accepted."""
     factory, client = eas

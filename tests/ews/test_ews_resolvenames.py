@@ -186,6 +186,46 @@ async def test_the_name_is_the_whole_name_and_a_whole_name_resolves(ews: Fixture
         assert box.findtext(_t("EmailAddress")) == "jane@home.test"
 
 
+async def test_a_whole_name_resolves_a_contact_with_a_file_as(ews: Fixture) -> None:
+    """The first and the last name are two fields, and the File As a Mac writes, which is the
+    DisplayName too, has a comma between them."""
+    factory, client = ews
+    names = {"FirstName": "Jane", "LastName": "Doe", "FileAs": "Doe, Jane"}
+    emails = {"Email1Address": "jd@home.test", "Email2Address": "jane.doe@corp2.test"}
+    props = [
+        ItemProperty(prop_key=f"eas:Contacts:{key}", prop_type=0x1F, value_text=value)
+        for key, value in {**names, **emails}.items()
+    ]
+    _store(factory, "IPM.Contact", "", props)
+
+    for entry in ("jane doe", "Doe Jane", "doe, jane", "jane d"):
+        assert _addresses(await _resolve(client, entry)) == ["jd@home.test"], entry
+    # a word of the address says which one is meant
+    assert _addresses(await _resolve(client, "jane corp2")) == ["jane.doe@corp2.test"]
+    assert _code(await _resolve(client, "jane smith")) == "ErrorNameResolutionNoResults"
+    # in the directory as well
+    assert _addresses(await _resolve(client, "Corporate Janet")) == ["janet@corp.test"]
+
+
+async def test_who_has_the_whole_name_is_the_only_one(ews: Fixture) -> None:
+    """A program that asks for "ann lee" wants her address, and "ann" and "lee" are in Hannah Leeds
+    as well. Word by word is for a name that nobody has as it was written."""
+    factory, client = ews
+    _contact(factory, "Hannah", "Leeds", "hannah@home.test")
+    _contact(factory, "Lee Ann", "Smith", "leeann@home.test")
+    _contact(factory, "Ann", "Lee", "ann@home.test")
+
+    message = await _resolve(client, "ann lee")
+    assert (_code(message), _addresses(message)) == ("NoError", ["ann@home.test"])
+    assert _addresses(await _resolve(client, "smith lee")) == ["leeann@home.test"]
+    assert _addresses(await _resolve(client, "smith le")) == ["leeann@home.test"]
+    # (a word begins a word: "nah" is no name, but a part of one as ever)
+    assert _code(await _resolve(client, "leeds nah")) == "ErrorNameResolutionNoResults"
+    assert _addresses(await _resolve(client, "nah")) == ["hannah@home.test"]
+    # the directory and the contacts are looked through together
+    assert _addresses(await _resolve(client, "janet corp")) == ["janet@corp.test"]
+
+
 # --------------------------------------------------------------------------- #
 # A contact with several addresses
 # --------------------------------------------------------------------------- #
