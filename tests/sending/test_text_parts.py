@@ -1804,14 +1804,15 @@ PATH_CASES: list[tuple[str, str]] = [
 
 #: (path, shape) -> the digest of what 172ca2f stored and sent (``sc.dump_world``: the wire message
 #: and the queue, the rows of every copy, the answer, the refusals logged), recorded on a ``git
-#: archive`` of it with ``PYX_GOLDEN_DIR``.
+#: archive`` of it with ``PYX_GOLDEN_DIR``. (``ews_senditem`` was recorded again when a draft got
+#: the time it is sent for its Date.)
 GOLDEN22_PATHS: dict[tuple[str, str], str] = {
     ("eas_sendmail", "A"): "f493386bfa2ad3bc832194e5",
     ("eas_sendmail", "B"): "d47bc7b0ec07b8fbd4b6a971",
     ("eas_sendmail", "D"): "b6661802bdcf9a993e2b22f6",
     ("ews_sendandsave", "A"): "fa0caa43b30a60370bf06bfb",
     ("ews_sendandsave", "quoted-printable, soft breaks"): "ea92be671d2a61988e44c5a2",
-    ("ews_senditem", "A"): "fa0caa43b30a60370bf06bfb",
+    ("ews_senditem", "A"): "244e6250e13f7286ea9c65e2",
     ("ews_sendonly", "A"): "7bea5f0fd141af69fef64a0f",
     ("ews_sendonly", "C"): "ac7c07871672aafb68f6ddf5",
     ("ews_sendonly", "D"): "8e93de8756430103d3e95a1b",

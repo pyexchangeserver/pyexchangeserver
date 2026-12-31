@@ -9,7 +9,8 @@ reaches the mail that is sent, and a deleted attachment does not. A meeting / iM
 (IPM.Schedule.*) is exempt from the recompose -- its method-bearing calendar bytes are authoritative
 and relay verbatim (see :mod:`pyexchangeserver.meetings`) -- and so is a signed or encrypted one,
 which a rewrite would break. None is exempt from the identity gate: a message goes out From a
-mailbox the caller may send as, whatever its class says.
+mailbox the caller may send as, whatever its class says. And each gets the time it is sent for its
+Date (:func:`~pyexchangeserver.smtp.submission.date_of_sending`): it may be days old.
 
 The work itself is :mod:`pyexchangeserver.outgoing` (shared with the web Send):
 this module keeps what is EWS's -- the identity gate that REFUSES, the Sent copy's mailbox, the
@@ -64,6 +65,7 @@ from ...slotsteps import Steps, need_slot, run_blocking
 from ...smtp.submission import (
     PreparedSubmission,
     commit_submission,
+    date_of_sending,
     large_message_slot,
     prepare_submission,
 )
@@ -430,8 +432,8 @@ def prepare_draft(
     send identity, with no session: the bytes that go out, the header limits, the identity gate
     (:func:`~pyexchangeserver.ews.sendmime.gate_send_identity`, which REFUSES a From the caller may
     not use), the envelope, and the whole message made ready to send (the wire bytes, the Bcc
-    stripped, a Date and Message-ID stamped). A refusal comes out in the same order and with the
-    same code as before.
+    stripped, the Date made the time of sending, a Message-ID stamped). A refusal comes out in the
+    same order and with the same code as before.
 
     ``read_copy``: read the wire copy now, because a copy of it is going to be stored (the Sent
     copy asked for, or a recipient with a mailbox here); the commit reads it, once, if one is stored
@@ -451,6 +453,7 @@ def prepare_draft(
             raise outgoing.SendRefused("send_as_denied") from exc
 
     item = outgoing.draft_from_snapshot(snapshot)
+    date = date_of_sending()  # (the draft may have been begun days ago)
     try:
         prepared = outgoing.prepare_send(
             mailbox if mailbox is not None else item.folder.mailbox,
@@ -462,6 +465,7 @@ def prepare_draft(
             # a draft read without its files relays its stored MIME (the load step decided it)
             files_read=snapshot.files_read,
             decision=snapshot.decision,
+            date=date,
             # (the snapshot is held by the request's facts until the send is prepared: its files
             # are let go of as soon as they are in the message composed from them)
             spend=lambda: outgoing.let_go_of_bodies(snapshot, item),
@@ -498,6 +502,7 @@ def prepare_draft(
         recipients=None if prepared.meeting else prepared.recipients,
         read_wire_copy=read_copy,
         reading=prepared.take_reading(),
+        date=date,
         spend=let_go,
     )
     return PreparedDraft(submission=ready, head=head, blind=blind)

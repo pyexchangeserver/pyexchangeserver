@@ -384,7 +384,9 @@ GOLDEN_DIR = os.environ.get("PYX_GOLDEN_DIR")
 
 #: (path, shape) -> the digest of the dump of the code before this change (db8affc). The reply to a
 #: source whose Message-ID holds what looks like an encoded word was recorded again on 2026-12-30:
-#: its In-Reply-To and References are that id to the letter, where the word in it was decoded.
+#: its In-Reply-To and References are that id to the letter, where the word in it was decoded. Those
+#: of ``ews_senditem_edited`` were recorded again when a draft got the time it is sent for its Date:
+#: that field (and ``date_sent``) is all that differs in the dumps.
 GOLDEN18: dict[tuple[str, str], str] = {
     ("eas_sendmail", "a message that is one winmail.dat that stays"): "338ba495c34329edb9772a62",
     ("eas_sendmail", "a winmail.dat among other parts"): "d23ac7fcce22b97d9279ffd5",
@@ -426,39 +428,39 @@ GOLDEN18: dict[tuple[str, str], str] = {
     ("eas_smartreply", "a reply, lone CR"): "2e0a4c3cca924d262b1a6cca",
     ("eas_smartreply", "a reply, mixed line ends"): "2e0a4c3cca924d262b1a6cca",
     ("eas_smartreply", "a reply, plain"): "2e0a4c3cca924d262b1a6cca",
-    ("ews_senditem_edited", "8-bit headers"): "f544174bfc0d164a40e44efd",
-    ("ews_senditem_edited", "a body of many lines"): "4189af24f26b4d765016d941",
-    ("ews_senditem_edited", "a body with every kind of line break"): "2524b54e4d45d55eae614197",
-    ("ews_senditem_edited", "a draft from an alias"): "3d43daf6a9f4ce8c92d1b9f3",
+    ("ews_senditem_edited", "8-bit headers"): "670058c0211612d3161f3218",
+    ("ews_senditem_edited", "a body of many lines"): "c550f25ffc2dd614c80666cf",
+    ("ews_senditem_edited", "a body with every kind of line break"): "b92a580e899afa7419456a5b",
+    ("ews_senditem_edited", "a draft from an alias"): "6b356a86e848960238360194",
     (
         "ews_senditem_edited",
         "a draft with html, inline images and a Bcc",
-    ): "245685f6a2e1e151f5e6f504",
-    ("ews_senditem_edited", "a note with a Bcc"): "d4db2a0c4038f86a1df97a32",
-    ("ews_senditem_edited", "a plain note"): "02f4f12ea9b44703793baa6a",
-    ("ews_senditem_edited", "a winmail.dat"): "fff16d3b988260d8e8e0ad8f",
-    ("ews_senditem_edited", "an html body with line breaks"): "1dbb7a71cda66b7e29aba46b",
-    ("ews_senditem_edited", "bare LF line ends"): "037004fc3e84688f3cf343b8",
-    ("ews_senditem_edited", "html with inline images"): "7f9f5e91ca6c52e3c8f6daca",
-    ("ews_senditem_edited", "lone CR line ends"): "f649129a30eee584ea638de7",
-    ("ews_senditem_edited", "long folded headers"): "806309b09f35eed0539bf2d1",
-    ("ews_senditem_edited", "three photos of 0 bytes"): "bf06aa624f3d6289fd724f59",
-    ("ews_senditem_edited", "three photos of 1 bytes"): "2cc825ca90eeec7cd01eb087",
-    ("ews_senditem_edited", "three photos of 113 bytes"): "4a2568423e0dd0168a2eaaa5",
-    ("ews_senditem_edited", "three photos of 114 bytes"): "0ce54fdf6a5dabb596cacfc0",
-    ("ews_senditem_edited", "three photos of 115 bytes"): "19b43a591c35d1439049f3cd",
-    ("ews_senditem_edited", "three photos of 116736 bytes"): "05b44bb499c3b713cce4d401",
-    ("ews_senditem_edited", "three photos of 1823 bytes"): "55d120f1fa97e214bf6d5789",
-    ("ews_senditem_edited", "three photos of 1824 bytes"): "207e064144dfbe32d0460270",
-    ("ews_senditem_edited", "three photos of 1825 bytes"): "9e7a4d07cba9814b5551b269",
-    ("ews_senditem_edited", "three photos of 2 bytes"): "cc0d0a0dad70bfb80f228075",
-    ("ews_senditem_edited", "three photos of 3 bytes"): "bc89a45ced72b0f4594ab2c9",
-    ("ews_senditem_edited", "three photos of 56 bytes"): "37bfeb702f7eb3b0f4b16234",
-    ("ews_senditem_edited", "three photos of 57 bytes"): "d02533cab4071eee732608c9",
-    ("ews_senditem_edited", "three photos of 58 bytes"): "e16d3251f14b5ebbf95933ff",
-    ("ews_senditem_edited", "three photos of 58367 bytes"): "90e6846ee20131fe11d3b7e7",
-    ("ews_senditem_edited", "three photos of 58368 bytes"): "235e3281ee11b6f1b6ab5983",
-    ("ews_senditem_edited", "three photos of 58369 bytes"): "e2c3e347570d407482d33a4d",
+    ): "f1703e678854f4a9aaecae37",
+    ("ews_senditem_edited", "a note with a Bcc"): "d9b2b6adc6915540ac121bfd",
+    ("ews_senditem_edited", "a plain note"): "ca880929ac063a196f2eafb7",
+    ("ews_senditem_edited", "a winmail.dat"): "16967739fe0dbe3eca07ddac",
+    ("ews_senditem_edited", "an html body with line breaks"): "ce170b480ddef240c3399d42",
+    ("ews_senditem_edited", "bare LF line ends"): "dda9ce6974bb5e6e63533ec5",
+    ("ews_senditem_edited", "html with inline images"): "1367e6080d8688e6bbd86819",
+    ("ews_senditem_edited", "lone CR line ends"): "7f9ee213f52424c332dd0955",
+    ("ews_senditem_edited", "long folded headers"): "9e963e4ba0ffd84fbd24e864",
+    ("ews_senditem_edited", "three photos of 0 bytes"): "03e0e120154f78843a3a97f7",
+    ("ews_senditem_edited", "three photos of 1 bytes"): "e969813ddc8749f8e0f9057f",
+    ("ews_senditem_edited", "three photos of 113 bytes"): "6195630e48e25fb1decf739e",
+    ("ews_senditem_edited", "three photos of 114 bytes"): "0664ca38fe7bc19f08ed656d",
+    ("ews_senditem_edited", "three photos of 115 bytes"): "b84923a747e969e753b30411",
+    ("ews_senditem_edited", "three photos of 116736 bytes"): "c579fdeefbb76004b71bf762",
+    ("ews_senditem_edited", "three photos of 1823 bytes"): "74d525e8d7d7155e5dc8700b",
+    ("ews_senditem_edited", "three photos of 1824 bytes"): "6e30f9d4e352a71365507e9d",
+    ("ews_senditem_edited", "three photos of 1825 bytes"): "96406ea3d8fb0d5ee33eb875",
+    ("ews_senditem_edited", "three photos of 2 bytes"): "c1da4b101bba96f2c02a6feb",
+    ("ews_senditem_edited", "three photos of 3 bytes"): "a06f74d53b8649e44bf67a89",
+    ("ews_senditem_edited", "three photos of 56 bytes"): "3bf6884c0022c5f9a89b6082",
+    ("ews_senditem_edited", "three photos of 57 bytes"): "254b6723fb1ba1b02e182da4",
+    ("ews_senditem_edited", "three photos of 58 bytes"): "70acfd84f08094e09db1740c",
+    ("ews_senditem_edited", "three photos of 58367 bytes"): "be02cb7ac8f6311856ca1e06",
+    ("ews_senditem_edited", "three photos of 58368 bytes"): "3aab31ee7287a6768e32291d",
+    ("ews_senditem_edited", "three photos of 58369 bytes"): "4e1a5a6b6d10b9c672bbc019",
     ("inbound", "a bare LF message with a winmail.dat"): "07d8d2ebd82ef66c6d92e2d1",
     ("inbound", "a message that is one winmail.dat"): "62a6ca42e453badd9758fc19",
     ("inbound", "a message that is one winmail.dat of several files"): "1a6110f0670c6ce5299c8309",
@@ -1546,9 +1548,9 @@ async def test_nothing_else_holds_the_message_the_web_hands_to_its_finalizer(
     counts: list[int] = []
     real = drafts.finalize_held
 
-    def watched(held: list[bytes], message_id: str, skeleton: Any) -> Any:
+    def watched(held: list[bytes], message_id: str, skeleton: Any, **kw: Any) -> Any:
         counts.append(sys.getrefcount(held[0]))
-        return real(held, message_id, skeleton)
+        return real(held, message_id, skeleton, **kw)
 
     monkeypatch.setattr(drafts, "finalize_held", watched)
     rig = await rig_for("web_send", 1)

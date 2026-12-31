@@ -1536,16 +1536,21 @@ def test_a_prepared_draft_is_let_go_of_whole_and_the_draft_of_a_session_is_not(
 
 def test_the_snapshot_of_a_relayed_draft_holds_no_message_once_its_send_is_prepared(
     world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """EWS ``prepare_draft`` of an LF draft that is relayed as it is stored: when it returns, the
     snapshot (which the request's facts hold until the end) and the item made of it hold no MIME,
-    and the wire copy in what it made is the stored one made CRLF. The stored MIME was 1.0 x the
-    message alive beside the wire copy, for the length of the request. (Fails on 3cd90d2.)"""
+    and the wire copy in what it made is the stored one made CRLF, with the time it is sent for its
+    Date. The stored MIME was 1.0 x the message alive beside the wire copy, for the length of the
+    request. (Fails on 3cd90d2.)"""
     from pyexchangeserver import outgoing
     from pyexchangeserver.ews.access import read_send_identity
     from pyexchangeserver.ews.operations.sending import prepare_draft
     from sending.test_untested_paths import update_context
 
+    monkeypatch.setattr(
+        submission, "format_datetime", lambda _now: "Thu, 15 Oct 2026 08:00:00 +0000"
+    )
     raw = lf_message(400 * KIB)
     draft = store(world, raw, SpecialFolder.DRAFTS)
     with session_scope(world.factory) as session:
@@ -1565,7 +1570,11 @@ def test_the_snapshot_of_a_relayed_draft_holds_no_message_once_its_send_is_prepa
             mailbox=ctx.mailbox,
         )
     assert prepared.refusal is None and prepared.submission is not None
-    assert prepared.submission.wire_mime == raw.replace(b"\n", b"\r\n")
+    head, blank, body = raw.replace(b"\n", b"\r\n").partition(b"\r\n\r\n")
+    kept = [line for line in head.split(b"\r\n") if not line.startswith(b"Date:")]
+    assert len(kept) == head.count(b"\r\n"), "the draft had one Date"
+    dated = b"\r\n".join([*kept, b"Date: Thu, 15 Oct 2026 08:00:00 +0000"])
+    assert prepared.submission.wire_mime == dated + blank + body
     assert prepared.submission.wire_reading is not None
     assert snapshot.mime_blob is None, "the snapshot still holds the stored MIME"
 
@@ -1670,70 +1679,72 @@ def _slug(text: str) -> str:
 
 
 #: (path, shape) -> the digest of the dump of 3cd90d2 (recorded twice, on a ``git archive`` of it:
-#: the two recordings are the same digests).
+#: the two recordings are the same digests). Those of the paths that send a draft over EWS were
+#: recorded again when it got the time it is sent for its Date: that field of the message (and
+#: ``date_sent``) is all that differs in the dumps.
 GOLDEN20: dict[tuple[str, str], str] = {
-    ("senditem_saved", "8-bit headers"): "3091d9e9f3f7a7187d8e2b0b",
+    ("senditem_saved", "8-bit headers"): "393ec999119027e552ba4d30",
     ("senditem_saved", "From someone else"): "c4cea189e5d4041637956be6",
-    ("senditem_saved", "a calendar request"): "5386137217e2c0da1a374ccc",
+    ("senditem_saved", "a calendar request"): "cee91bc539e33c954dba5b11",
     ("senditem_saved", "a header block over the limit"): "b0459e890fdc848ca3d4531d",
-    ("senditem_saved", "a note with a Bcc header"): "7d5db5c616913102091bcd6e",
-    ("senditem_saved", "a note with a Bcc header and a Bcc row"): "185475fe4583fdb463344d43",
+    ("senditem_saved", "a note with a Bcc header"): "694a619e26f83c2eab337bad",
+    ("senditem_saved", "a note with a Bcc header and a Bcc row"): "d8e4d0da586083ebf48146ad",
     ("senditem_saved", "a note with no Date or Message-ID"): "acaaf4800cf950c4b686a3da",
-    ("senditem_saved", "a plain note"): "15d840b4d8d0ef3a138ac5d3",
-    ("senditem_saved", "a signed message"): "7b3199886454e8d16609561e",
-    ("senditem_saved", "a winmail.dat"): "b7978721c83d3f35948ee881",
-    ("senditem_saved", "a word that decodes to a line break"): "a83e96b4de06fbbff9bff609",
-    ("senditem_saved", "an alias From and Bcc rows"): "a7305861b74d988274a77d24",
-    ("senditem_saved", "an alias From and a large message"): "068152c1ceee94c075a71d03",
-    ("senditem_saved", "html with inline images"): "3847c4b19811a21bdb5c205d",
-    ("senditem_saved", "lone CR line ends"): "5292ddb253317eb5b7631b97",
-    ("senditem_saved", "long folded headers"): "96367f40f5e60a3f26797e67",
-    ("senditem_saved", "nine large photos with a Bcc header"): "41a1b2eed71b696a000d20d3",
-    ("senditem_saved", "nine large photos with a Bcc row"): "d37c46ee5f007e1e86403608",
+    ("senditem_saved", "a plain note"): "72aecf2fbd7e0289e478adc0",
+    ("senditem_saved", "a signed message"): "f53972bf50e59b5125078831",
+    ("senditem_saved", "a winmail.dat"): "d1edc535dd3b9c2b9310a1aa",
+    ("senditem_saved", "a word that decodes to a line break"): "d45326f8d54e495ae2f47bef",
+    ("senditem_saved", "an alias From and Bcc rows"): "a6b45820af25ff63713f2d20",
+    ("senditem_saved", "an alias From and a large message"): "a2622d920221384c2c47011e",
+    ("senditem_saved", "html with inline images"): "d088613c2a35c87d6da38d67",
+    ("senditem_saved", "lone CR line ends"): "3fae96f0739ad5561c22a58f",
+    ("senditem_saved", "long folded headers"): "3ec15ee8720d756c61ab548e",
+    ("senditem_saved", "nine large photos with a Bcc header"): "f701cd5364728f960f4d130f",
+    ("senditem_saved", "nine large photos with a Bcc row"): "4f5e12d73d4acd87105575d7",
     ("senditem_saved", "nine large photos, no Date or Message-ID"): "d006ee2f42852cb10d472239",
-    ("senditem_saved", "nine small photos with a Bcc header"): "394ecf987f491bf5ea8fcea6",
+    ("senditem_saved", "nine small photos with a Bcc header"): "b466510096dee9efeaca06c3",
     ("senditem_saved", "nobody to send to"): "713cc887059d85181ac205d4",
-    ("senditem_saved", "three photos of 0 bytes"): "0d11c515870f15079fe11f71",
-    ("senditem_saved", "three photos of 1 bytes"): "046d1b7b50c93f0e09e4fd51",
-    ("senditem_saved", "three photos of 1824 bytes"): "2b2529a6bfaf4c5e690a464c",
-    ("senditem_saved", "three photos of 56 bytes"): "e398d2158a10698add5c09c8",
-    ("senditem_saved", "three photos of 57 bytes"): "74ce0730d61e8716ef35633f",
-    ("senditem_saved", "three photos of 58 bytes"): "c7e45b426f916b05f5935ba8",
-    ("senditem_saved", "three photos of 58368 bytes"): "d24e5ea0dc928d324be4b063",
-    ("senditem_saved", "three photos of 58369 bytes"): "c591cadb88bf8dcf61c2077f",
+    ("senditem_saved", "three photos of 0 bytes"): "ba5f6ef6cabef646460fdd7c",
+    ("senditem_saved", "three photos of 1 bytes"): "90571bda63422e66c9c4b7f2",
+    ("senditem_saved", "three photos of 1824 bytes"): "8f08de38112552232285f9ac",
+    ("senditem_saved", "three photos of 56 bytes"): "ba49f46736e93527ab702780",
+    ("senditem_saved", "three photos of 57 bytes"): "2482b275cdbfee24d767edb5",
+    ("senditem_saved", "three photos of 58 bytes"): "823dc8273a7cbace8f908eee",
+    ("senditem_saved", "three photos of 58368 bytes"): "69a0785fe8c01e51ce9af39c",
+    ("senditem_saved", "three photos of 58369 bytes"): "998495ed3e7f115bda763e1a",
     ("senditem_sendonly", "From someone else"): "c4cea189e5d4041637956be6",
-    ("senditem_sendonly", "a note with a Bcc header and a Bcc row"): "981df9dcd9854f9fddb66deb",
-    ("senditem_sendonly", "a plain note"): "3302fa2d0bf3a00d6ff6384a",
-    ("senditem_sendonly", "an alias From and Bcc rows"): "725a95b49e281e53e58763cd",
-    ("senditem_sendonly", "an alias From and a large message"): "6160173520abbecab390582f",
-    ("senditem_sendonly", "html with inline images"): "5a133508b967820914ffff7b",
-    ("senditem_sendonly", "nine large photos with a Bcc header"): "3b90d8330ac6d51bc5a52038",
-    ("senditem_sendonly", "three photos of 57 bytes"): "6a81a10493cdd0590daece0d",
-    ("senditem_sendonly", "three photos of 58368 bytes"): "79adc3f719ac03a2cfbdb130",
-    ("update_flag_saved", "8-bit headers"): "4936a18d9fec3d89cd37d127",
+    ("senditem_sendonly", "a note with a Bcc header and a Bcc row"): "ba13adbc44ce28881e26ea87",
+    ("senditem_sendonly", "a plain note"): "9fe5dbb5f25f61cb59eeeb5b",
+    ("senditem_sendonly", "an alias From and Bcc rows"): "7af8b263bedebf76f72832f4",
+    ("senditem_sendonly", "an alias From and a large message"): "3eefd1b0536e37ece04ce59a",
+    ("senditem_sendonly", "html with inline images"): "19f9738f163ff9e5dccb3241",
+    ("senditem_sendonly", "nine large photos with a Bcc header"): "aaa0c22780c421f1614dcd22",
+    ("senditem_sendonly", "three photos of 57 bytes"): "8d212e6c1286b275dea7a1bf",
+    ("senditem_sendonly", "three photos of 58368 bytes"): "65a95077cd0722ceb8c565e9",
+    ("update_flag_saved", "8-bit headers"): "dadbd2a562926da9d4df0db8",
     ("update_flag_saved", "From someone else"): "e481a9cf74fdcc7a06db2950",
-    ("update_flag_saved", "a calendar request"): "92d13902c35700317e322dfa",
-    ("update_flag_saved", "a note with a Bcc header and a Bcc row"): "10c02781a70c1cf3a044b84b",
-    ("update_flag_saved", "a plain note"): "8f23e3eca1fa029fed477388",
-    ("update_flag_saved", "a signed message"): "81ae5db51996030247121ebf",
-    ("update_flag_saved", "a winmail.dat"): "fb786369d7d32c42eff44c29",
-    ("update_flag_saved", "a word that decodes to a line break"): "d6c2ccbacd43a794547c81e9",
-    ("update_flag_saved", "an alias From and Bcc rows"): "dcadb5671aa601ba1d387463",
-    ("update_flag_saved", "an alias From and a large message"): "faec456a4cc4e2990ad3adfa",
-    ("update_flag_saved", "html with inline images"): "b14d3de09830bd698ecc77bd",
-    ("update_flag_saved", "long folded headers"): "a9c9b258d21361a3fd362fdc",
-    ("update_flag_saved", "nine large photos with a Bcc header"): "dbd8614455117865b45cff55",
-    ("update_flag_saved", "three photos of 57 bytes"): "0cbc4708e434f35cf51f2693",
-    ("update_flag_saved", "three photos of 58368 bytes"): "b15394325fe247b032c9db1f",
+    ("update_flag_saved", "a calendar request"): "386c7cf25640f136f1b2607d",
+    ("update_flag_saved", "a note with a Bcc header and a Bcc row"): "e97d991f904c870f64b978eb",
+    ("update_flag_saved", "a plain note"): "1f2b88dea869066d436b2b2b",
+    ("update_flag_saved", "a signed message"): "e0a4e51ed6d6e7751a32b586",
+    ("update_flag_saved", "a winmail.dat"): "da4f890456296108df344de2",
+    ("update_flag_saved", "a word that decodes to a line break"): "b1b4959a479be156922d5abc",
+    ("update_flag_saved", "an alias From and Bcc rows"): "9f8b1cc848669d4393914fea",
+    ("update_flag_saved", "an alias From and a large message"): "257611951c86430606cf575e",
+    ("update_flag_saved", "html with inline images"): "6e5b8816df3bad14223d6921",
+    ("update_flag_saved", "long folded headers"): "1cb5af14e50086e12678ed0c",
+    ("update_flag_saved", "nine large photos with a Bcc header"): "6999aa9edd73f1f9bc3e88c9",
+    ("update_flag_saved", "three photos of 57 bytes"): "d14c097ed45bb53d9ea2175b",
+    ("update_flag_saved", "three photos of 58368 bytes"): "b4bf534b1940e5c78f323c0f",
     ("update_flag_sendonly", "From someone else"): "e481a9cf74fdcc7a06db2950",
-    ("update_flag_sendonly", "a note with a Bcc header and a Bcc row"): "c944f03658e48482f6db7fef",
-    ("update_flag_sendonly", "a plain note"): "ae51393a653e13a086ad1458",
-    ("update_flag_sendonly", "an alias From and Bcc rows"): "5345f1ede61117d06d064f8c",
-    ("update_flag_sendonly", "an alias From and a large message"): "6093278dd127fd60b9d90004",
-    ("update_flag_sendonly", "html with inline images"): "e01db407653b8f494a1bf6df",
-    ("update_flag_sendonly", "nine large photos with a Bcc header"): "d93c732add7dc1a42f5be73c",
-    ("update_flag_sendonly", "three photos of 57 bytes"): "a5a4c0c55c33940eb592eee3",
-    ("update_flag_sendonly", "three photos of 58368 bytes"): "2247e55b6bebf632a875f210",
+    ("update_flag_sendonly", "a note with a Bcc header and a Bcc row"): "8f0f7cf920452c257958238e",
+    ("update_flag_sendonly", "a plain note"): "4f472f7ea1692a3614066c86",
+    ("update_flag_sendonly", "an alias From and Bcc rows"): "41133e9ce5d94f081ee1e84b",
+    ("update_flag_sendonly", "an alias From and a large message"): "27014fe7ea9dcc424bef3a12",
+    ("update_flag_sendonly", "html with inline images"): "bc141771497821e03237628d",
+    ("update_flag_sendonly", "nine large photos with a Bcc header"): "bb7eecab8277d33e430eac4d",
+    ("update_flag_sendonly", "three photos of 57 bytes"): "09c4f09d7eb2b42ce7bf8e8a",
+    ("update_flag_sendonly", "three photos of 58368 bytes"): "e520a97ce8e632433e027366",
 }
 
 

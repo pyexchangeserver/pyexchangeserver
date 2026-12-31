@@ -924,9 +924,9 @@ async def test_a_saved_folder_that_is_not_there_is_told_folder_not_found_without
     prepared: list[int] = []
     original = submission._prepare_for_transmission
 
-    def note(raw: bytes, sender_domain: str) -> Any:
+    def note(raw: bytes, sender_domain: str, **more: Any) -> Any:
         prepared.append(len(raw))
-        return original(raw, sender_domain)
+        return original(raw, sender_domain, **more)
 
     monkeypatch.setattr(submission, "_prepare_for_transmission", note)
     (created,) = await _ews(world).create_folder("inbox", "Receipts")
@@ -975,9 +975,9 @@ async def test_a_large_draft_holds_its_slot_through_the_commit(
     entered: list[bytes] = []
     original_prepare = submission._prepare_for_transmission
 
-    def note(raw: bytes, sender_domain: str) -> Any:
+    def note(raw: bytes, sender_domain: str, **more: Any) -> Any:
         entered.append(raw[:200])
-        return original_prepare(raw, sender_domain)
+        return original_prepare(raw, sender_domain, **more)
 
     monkeypatch.setattr(submission, "_prepare_for_transmission", note)
     committing, resume = threading.Event(), threading.Event()
@@ -1214,9 +1214,9 @@ async def test_a_request_naming_one_big_draft_many_times_prepares_it_once(
     prepared: list[int] = []
     original = submission._prepare_for_transmission
 
-    def note(raw: bytes, sender_domain: str) -> Any:
+    def note(raw: bytes, sender_domain: str, **more: Any) -> Any:
         prepared.append(len(raw))
-        return original(raw, sender_domain)
+        return original(raw, sender_domain, **more)
 
     monkeypatch.setattr(submission, "_prepare_for_transmission", note)
     _mid, ref = _draft(world, _mime(photos=[("IMG_0001.jpg", 50_000)]))
@@ -2285,29 +2285,31 @@ CASES = [
 #: inline path: ``send_stored_item`` in one transaction, which UpdateItem used. Recorded
 #: from a verbatim copy of the old ``send_stored_item``
 #: (since retired), which this file ran beside a SendItem
-#: request on a twin database; the request's answers and ``_outcome`` are the same.
+#: request on a twin database; the request's answers and ``_outcome`` are the same. Those of the
+#: drafts that have a Date and are sent were recorded again when such a draft got the time it is
+#: sent for its Date.
 GOLDEN_INLINE: dict[str, str] = {
-    "a Mac draft with a blind recipient": "6e48811de296a765e84446f4",
+    "a Mac draft with a blind recipient": "3e058035f1d4c700c5afccd3",
     "the same without a stamp": "0213c5ea8ac111ae3e43e6d4",
-    "no copy asked for": "24f2ad9ea91b640d2f9bd9d0",
-    "local recipients only": "a128630bc1e607fd1205b28f",
-    "local recipients only, no copy": "14930fb6c2f7fcc9d858ef05",
-    "a Bcc header only in the stored MIME": "ea4ef6b015c3dad66e66cb3f",
-    "edited since (a stale MIME)": "3b509fc50643e88c07d20ccc",
+    "no copy asked for": "f5937e6df3c89f9e840d0c97",
+    "local recipients only": "defda4e64c78170541521363",
+    "local recipients only, no copy": "102171741dd29ce6ccb76853",
+    "a Bcc header only in the stored MIME": "4ec75f7959747f63b2f89b7a",
+    "edited since (a stale MIME)": "5d2edd9e9752d4229d3ae3c6",
     "no MIME at all": "ec5323d28f4fe61b1d80f07a",
-    "a file added after the MIME": "fd98bc5ee97908934b3e3bd2",
-    "a meeting request, relayed as it is": "22e7d064aa5fcf8f82c4cf22",
+    "a file added after the MIME": "a40254b2478dd01da7af98e3",
+    "a meeting request, relayed as it is": "84d21429d4d90cee38a8b7c2",
     "a meeting request From someone else": "7cef9c7faf03406092960596",
     "a signed message": "1cfcf280e5937956d1cf1596",
-    "From an alias": "18068ded5957fb64e4e0be30",  # (the alias address changed in the input)
+    "From an alias": "55718537277689157f10bfee",  # (the alias address changed in the input)
     "From someone else": "c132941dcf929edfe7c080ee",
     "nobody to send to": "6abf049f81b6fb4032c51845",
     "a contact": "c18ad10a43cbcf950fb03942",
     "a header block over the limit": "fef1d1c2d67bb2cc5b1cc1ea",
-    "on behalf of the boss": "4266e051686500189d75b270",
-    "as the boss": "eefbad5f6af47aea52107932",
-    "the copy in a named folder": "a791189f817199583289f0a3",
-    "a batch": "c85a970e40820e6c47d6f730",
+    "on behalf of the boss": "8aa24e0aa5217936a9169577",
+    "as the boss": "014537c3d9399c4847b2be8f",
+    "the copy in a named folder": "375da53089c3cf4a37045650",
+    "a batch": "9837d2d23ba7af12cbfda699",
 }
 
 

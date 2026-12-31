@@ -782,6 +782,7 @@ def outgoing_mime(
     files_read: bool = True,
     decision: Decision | None = None,
     crlf: bool = False,
+    date: str | None = None,
 ) -> bytes | None:
     """The RFC 5322 bytes to submit for a stored item, or None if it cannot be sent.
 
@@ -803,8 +804,8 @@ def outgoing_mime(
 
     ``crlf``: a message composed from the rows is written with CRLF line ends
     (:func:`~pyexchangeserver.compose.compose_crlf_from_store`), the bytes of ``crlf_endings`` of
-    the one :func:`~pyexchangeserver.compose.compose_from_store` composes. The stored MIME that is
-    relayed is returned as it is stored.
+    the one :func:`~pyexchangeserver.compose.compose_from_store` composes, with ``date`` in the
+    place of its Date. The stored MIME that is relayed is returned as it is stored.
     """
     raw = item.mime_blob
     if relay_meetings and item.message_class.startswith(MEETING_CLASS_PREFIX):
@@ -820,7 +821,7 @@ def outgoing_mime(
     if not files_read:  # pragma: no cover - the snapshot's reader reads the files of such a draft
         raise RuntimeError("a draft read without its files cannot be composed from its rows")
     if crlf:
-        return compose_crlf_from_store(mailbox, item, previous=raw, bcc_header=False)
+        return compose_crlf_from_store(mailbox, item, previous=raw, bcc_header=False, date=date)
     return compose_from_store(mailbox, item, previous=raw, bcc_header=False)
 
 
@@ -891,6 +892,7 @@ def prepare_send(
     files_read: bool = True,
     decision: Decision | None = None,
     keep_skeleton: bool = False,
+    date: str | None = None,
     spend: Callable[[], None] | None = None,
 ) -> PreparedSend:
     """Steps 1-4 of a send: the bytes, the header limits, the identity gate, the envelope.
@@ -925,6 +927,10 @@ def prepare_send(
     and the reading of them that it made from the skeleton, so that neither the draft nor the wire
     message is read again.
 
+    ``date`` takes the place of the Date of a message that is composed from the rows (so that no
+    other copy of it is made for that: ``prepare_submission`` writes it into a stored MIME that is
+    relayed).
+
     ``spend`` is called once, as soon as the draft's own bytes are not read again: right after the
     message is composed from the rows (the files are in it), or, before ``finalize`` is given a
     skeleton, for a stored MIME that is rewritten (what is read of it has been read: its reading and
@@ -943,6 +949,7 @@ def prepare_send(
         files_read=files_read,
         decision=decision,
         crlf=True,
+        date=date,
     )
     if raw is None:
         raise SendRefused("not_sendable")

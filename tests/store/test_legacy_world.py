@@ -37,7 +37,8 @@ OPERATION_DIGESTS = {
     "flag": {"rows": "bf6df4fe", "served": "04b4f6ba"},
     "move": {"rows": "d1eefd75", "served": "4ea3c362"},
     "delete": {"rows": "0a8cf9ad", "served": "65460135"},
-    "senditem": {"rows": "dd7bb701", "served": "a4745bc6", "wire": "0c5f0d7f"},
+    # (recorded again when a draft got the time it is sent for its Date: nothing else differs)
+    "senditem": {"rows": "177b3c35", "served": "dedaed9d", "wire": "7ab35322"},
 }
 
 #: How many rows are in each form: items (old, new), files (old, new), queued rows (old, new), and

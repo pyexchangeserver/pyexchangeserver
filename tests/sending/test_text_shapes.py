@@ -2043,13 +2043,14 @@ PATH_CASES_22B: list[tuple[str, str]] = [
 #: (path, shape) -> the digest of what 6bfbeea stored and sent (``sc.dump_world``: the wire message
 #: and the queue, the rows of every copy, the answer, the refusals logged: the attachment row of a
 #: forward is the embedded message written out), recorded on a ``git archive`` of it.
+#: (``ews_senditem`` was recorded again when a draft got the time it is sent for its Date.)
 GOLDEN22B_PATHS: dict[tuple[str, str], str] = {
     ("eas_sendmail", "a forward"): "cccbb604f2b13477727cdee1",
     ("eas_sendmail", "blank lines"): "1831665619091520bb2a06a2",
     ("ews_sendandsave", "a forward"): "36c5e25b8cce22c67cb84d2f",
     ("ews_sendonly", "a forward"): "39cbba812708844298d06559",
     ("ews_sendonly", "a preamble"): "5600838382d9836347236599",
-    ("ews_senditem", "a forward of a page, with a preamble"): "c7277cf3adf6601ea05812c5",
+    ("ews_senditem", "a forward of a page, with a preamble"): "581a8edf1af9d14ae9d77963",
     ("inbound", "a forward"): "322e6134ad4857ab9b65daa3",
     ("inbound", "a forward of a page, with a preamble"): "40ef8d09fe8f255d5641bab4",
     ("inbound", "a preamble"): "61212cfe4afaead5a29ed398",

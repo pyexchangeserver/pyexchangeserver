@@ -656,6 +656,7 @@ def compose_crlf_from_store(
     *,
     previous: bytes | None = None,
     bcc_header: bool = True,
+    date: str | None = None,
 ) -> bytes:
     """:func:`compose_from_store` with CRLF line ends: the bytes of ``crlf_endings`` of the message
     it composes (a CRLF, a bare LF and a lone CR each end a line, and are written as CRLF), written
@@ -666,9 +667,12 @@ def compose_crlf_from_store(
     the message would not be these bytes: the generator encodes a body of base64 or quoted-printable
     from text it has joined with the policy's line separator.
 
+    ``date`` takes the place of the Date that ``previous`` has: a draft is dated when it is sent.
+    (One that has none is given it with the other stamps, in the edit that the message needs then.)
+
     A separate function, so that :func:`compose_from_store` keeps its signature for the callers
     that compose a draft to store it (the web's uploads, an EAS draft Change)."""
-    return _compose_from_store(mailbox, item, previous, bcc_header, crlf=True)
+    return _compose_from_store(mailbox, item, previous, bcc_header, crlf=True, date=date)
 
 
 def _compose_from_store(
@@ -679,6 +683,7 @@ def _compose_from_store(
     *,
     crlf: bool,
     rewrite: Callable[[bytes], bytes] | None = None,
+    date: str | None = None,
 ) -> bytes:
     composed = EmailMessage(policy=DEFAULT_POLICY)
     old = _previous_headers(previous)
@@ -731,6 +736,9 @@ def _compose_from_store(
     _write_stated_headers(composed, item, old)
     if old is not None:
         _carry_over_headers(composed, old)
+    if date is not None and composed["Date"] is not None:
+        del composed["Date"]
+        composed["Date"] = date
     fit_addresses(composed)
     subtype = "html" if item.native_body_type == 2 else "plain"
     composed.set_content(item.body or "", subtype=subtype)

@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from email.message import Message
 from email.utils import format_datetime, make_msgid
 from functools import lru_cache
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -653,7 +653,15 @@ def missing_date(head: Message) -> list[tuple[str, str]]:
     headeredit.has_content`, and the edit that adds the Date replaces it). For a writer that sets
     its own Message-ID and writes the Date with it, so that the message needs no copy for the stamp
     :func:`_missing_stamps` is this and the Message-ID."""
-    return [] if has_content(head, "date") else [("Date", format_datetime(datetime.now(UTC)))]
+    return [] if has_content(head, "date") else [("Date", date_of_sending())]
+
+
+def date_of_sending() -> str:
+    """The Date of a message that is sent now: "the date and time at which the creator of the
+    message indicated that the message was complete" (RFC 5322 section 3.6.1), such as the press of
+    Send. A draft can have one already, the time it was begun on a phone or a Mac, and gets this in
+    its place when it is sent. A message that a client hands in finished keeps its Date."""
+    return format_datetime(datetime.now(UTC))
 
 
 def _missing_stamps(head: Message, sender_domain: str) -> list[tuple[str, str]]:
@@ -712,12 +720,17 @@ def stamp_for_sender(raw_mime: bytes, sender: str) -> bytes:
 
 
 def _transmission_edit(
-    head: Message, sender_domain: str
+    head: Message, sender_domain: str, date: str | None = None
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """What the wire message changes in the header block ``head`` (read under the SMTP policy): the
-    Bcc and Resent-Bcc fields to strip, and the Date and Message-ID it lacks, as fields to add."""
+    Bcc and Resent-Bcc fields to strip, and the Date and Message-ID it lacks, as fields to add.
+    With a ``date`` that is its Date, whatever it has."""
     strip = [name for name in ("Bcc", "Resent-Bcc") if has_header(head, name)]
-    return strip, _missing_stamps(head, sender_domain)
+    stamps = _missing_stamps(head, sender_domain)
+    if date is not None and str(head.get("Date") or "") != date:
+        strip.append("Date")
+        stamps = [("Date", date), *(stamp for stamp in stamps if stamp[0] != "Date")]
+    return strip, stamps
 
 
 def _threaded(raw: bytes, thread: Sequence[tuple[str, str]]) -> bytes:
@@ -741,7 +754,11 @@ def _stamped_in_one_pass(raw: bytes, thread: Sequence[tuple[str, str]]) -> bool:
 
 
 def _edit_for_transmission(
-    raw: bytes, sender_domain: str, *, thread: Sequence[tuple[str, str]] = ()
+    raw: bytes,
+    sender_domain: str,
+    *,
+    thread: Sequence[tuple[str, str]] = (),
+    date: str | None = None,
 ) -> bytes:
     """The wire message of ``raw``: the Bcc and Resent-Bcc fields gone, a missing Date and
     Message-ID written last in the header block, the line ends CRLF, and every other field and the
@@ -775,21 +792,27 @@ def _edit_for_transmission(
     message with it, 2.8 x without). Where the one pass cannot be shown to give the same bytes, the
     two edits are made one after the other, the first as ``_thread_from_source`` made it: a failure
     leaves the message unthreaded.
+
+    ``date`` is the Date of a message that was a draft: the time it is sent.
     """
     if thread:
         done = edit_headers_in_one_copy(
-            raw, ((), thread), lambda head: _transmission_edit(head, sender_domain)
+            raw, ((), thread), lambda head: _transmission_edit(head, sender_domain, date)
         )
         if done is not None:
             return done
         raw = _threaded(raw, thread)
     head = parse_bytes(header_section(raw), SMTP_POLICY)
-    strip, stamps = _transmission_edit(head, sender_domain)
+    strip, stamps = _transmission_edit(head, sender_domain, date)
     return edit_headers(raw, remove=strip, add=stamps)
 
 
 def _prepare_for_transmission(
-    raw: bytes, sender_domain: str, *, thread: Sequence[tuple[str, str]] = ()
+    raw: bytes,
+    sender_domain: str,
+    *,
+    thread: Sequence[tuple[str, str]] = (),
+    date: str | None = None,
 ) -> tuple[bytes, list[str]]:
     """Return (wire MIME, envelope recipients).
 
@@ -809,7 +832,7 @@ def _prepare_for_transmission(
     raw = defang_headers(raw)  # a no-op (same bytes) unless a header word decodes to a line break
     parsed = parse_header_block(raw)
     recipients = [addr.address for addr in (parsed.to + parsed.cc + parsed.bcc)]
-    return _edit_for_transmission(raw, sender_domain, thread=thread), recipients
+    return _edit_for_transmission(raw, sender_domain, thread=thread, date=date), recipients
 
 
 def _legacy_header_block(raw: bytes) -> bool:
@@ -1269,6 +1292,7 @@ def prepare_submission(
     read_wire_copy: bool = True,
     reading: MessageReading | None = None,
     thread: Sequence[tuple[str, str]] = (),
+    date: str | None = None,
     spend: Callable[[], None] | None = None,
     fingerprint: MessageFingerprint | None = None,
 ) -> PreparedSubmission:
@@ -1304,6 +1328,9 @@ def prepare_submission(
     Bcc rows and the reading are of ``raw_mime``, which differs from the threaded message in fields
     that name no one.
 
+    ``date``: ``raw_mime`` was a stored draft, and this is its Date, the time it is sent
+    (:func:`date_of_sending`), in place of the one it has from the time it was begun.
+
     ``sender`` is the envelope sender, already resolved (:func:`resolve_envelope_sender`: it needs
     the database); the keywords are :func:`submit`'s. The reading is made of the wire bytes
     because every copy stored here is made of them, local recipients' and the Sent copy alike. A
@@ -1337,8 +1364,10 @@ def prepare_submission(
     if thread and not _stamped_in_one_pass(raw_mime, thread):
         raw_mime = _threaded(raw_mime, thread)  # (as the caller threaded it before: two edits)
         thread = ()
-    # (the stamp is passed only when there is one: whoever watches the two steps sees them as ever)
-    threading_stamp = {"thread": thread} if thread else {}
+    # (each is passed only when there is one: whoever watches the two steps sees them as ever)
+    edits: dict[str, Any] = {"thread": thread} if thread else {}
+    if date is not None:
+        edits["date"] = date
     # What is read of the first reading comes first: the Bcc rows, and the addresses of a block the
     # text's charset reads (the reading is what saves a whole parse of the message for them). Then
     # the reading goes where it cannot be shared with the wire copy, which is made CRLF.
@@ -1353,12 +1382,10 @@ def prepare_submission(
     if had_reading and not _body_is_crlf(raw_mime):
         reading = None
     if legacy_recipients is not None:
-        wire_mime = _edit_for_transmission(defang_headers(raw_mime), domain, **threading_stamp)
+        wire_mime = _edit_for_transmission(defang_headers(raw_mime), domain, **edits)
         header_recipients = legacy_recipients
     else:
-        wire_mime, header_recipients = _prepare_for_transmission(
-            raw_mime, domain, **threading_stamp
-        )
+        wire_mime, header_recipients = _prepare_for_transmission(raw_mime, domain, **edits)
     # One recipient per mailbox however many spellings the headers or the envelope used: a case-
     # duplicate was relayed twice (the local fan-out in commit_submission already delivers once per
     # mailbox).

@@ -8,6 +8,10 @@ end-to-end body tests.
 from __future__ import annotations
 
 import base64
+import re
+from datetime import UTC, datetime, timedelta
+from email import message_from_bytes
+from email.utils import parsedate_to_datetime
 from itertools import count
 
 _PNG = base64.b64decode(
@@ -65,3 +69,14 @@ def message(top: str, *, headers: str = HEAD) -> bytes:
 
 def rows(parsed) -> list[tuple[str, str, str | None, bool]]:
     return [(a.name, a.content_type, a.content_id, a.is_inline) for a in parsed.attachments]
+
+
+def sent_now(stored: bytes, wire: bytes) -> bytes:
+    """The draft ``stored`` as it goes out unchanged: every byte is its own but for its Date, which
+    is the time it is sent (what ``wire`` says, if that is now), last in the header block."""
+    date = str(message_from_bytes(wire)["Date"])
+    assert abs(parsedate_to_datetime(date) - datetime.now(UTC)) < timedelta(minutes=2), date
+    head, blank, body = stored.partition(b"\r\n\r\n")
+    rest, dates = re.subn(rb"\r\nDate: [^\r\n]+", b"", head)
+    assert dates == 1
+    return rest + b"\r\nDate: " + date.encode() + blank + body

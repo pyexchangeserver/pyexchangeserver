@@ -2053,6 +2053,8 @@ def _slug(text: str) -> str:
 
 
 #: (path, shape) -> the digest of the dump of the code before the item (ae00a0f), recorded twice.
+#: Those of the drafts that ``ews_update_25`` sends were recorded again when a draft got the time it
+#: is sent for its Date: that field (and ``date_sent``) is all that differs in the dumps.
 GOLDEN25: dict[tuple[str, str], str] = {
     ("ews_respond_25", "a batch of everything"): "583ec50df5ae1c0cfa447c49",
     ("ews_respond_25", "a forward of photos to a local and a remote address"): (
@@ -2074,16 +2076,16 @@ GOLDEN25: dict[tuple[str, str], str] = {
     ("ews_respond_25", "a reply under impersonation"): "a100b668f820c710b2ed32a5",
     ("ews_respond_25", "a reply with every field"): "aae5e3890e9b4021d225c206",
     ("ews_respond_25", "refused replies and forwards"): "7708bf0ed5aa827d53cc8872",
-    ("ews_update_25", "a draft in the Outbox"): "f362490532e047199d72eee2",
-    ("ews_update_25", "a draft sent on behalf of another"): "5bf897fd9a54d59449acac65",
-    ("ews_update_25", "a draft sent under impersonation"): "91e66c927daa73f9028eeda9",
-    ("ews_update_25", "a draft that is not there and one that is"): "01b9096977a468a8dc269dd1",
-    ("ews_update_25", "a draft with inline images given a new body"): "35bfa36d1f7b260b16922a4b",
-    ("ews_update_25", "a large draft saved in Sent Items"): "7e649ed1951fa35cb5e4451e",
+    ("ews_update_25", "a draft in the Outbox"): "a9e2971c06f6f8ec4477e8f2",
+    ("ews_update_25", "a draft sent on behalf of another"): "81a89cafcc8e3460ba8147f8",
+    ("ews_update_25", "a draft sent under impersonation"): "7d71ec0e4c7eb546b6354d39",
+    ("ews_update_25", "a draft that is not there and one that is"): "9ff8b21fec976e919a52234d",
+    ("ews_update_25", "a draft with inline images given a new body"): "173217e42ec8a1bd4bb33e57",
+    ("ews_update_25", "a large draft saved in Sent Items"): "83d0651f1519a95b66adde94",
     ("ews_update_25", "a received message marked read and sent"): "f60ba01d251a44405810efab",
-    ("ews_update_25", "a signed draft given a new subject"): "6526711b2670bc696db4950c",
-    ("ews_update_25", "the same draft twice"): "b31670abd4e8379638fc6273",
-    ("ews_update_25", "two drafts and a contact"): "955e98a6b8ebd587e1e3f68f",
+    ("ews_update_25", "a signed draft given a new subject"): "9fb2ab5c4000d7fcc7b49d10",
+    ("ews_update_25", "the same draft twice"): "1cd5709e858f4a642786d3f9",
+    ("ews_update_25", "two drafts and a contact"): "c0baa92639017ca6d0e32c34",
 }
 
 

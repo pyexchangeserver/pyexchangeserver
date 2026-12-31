@@ -104,7 +104,8 @@ Start with `smtp/submission.py` and its `submit` function. It serves EAS `SendMa
 1. `enforce_send_identity` checks that the sender may use the From address. `sendidentity.py` handles the
    account and its aliases.
 2. `compose.py` builds the message from a stored draft where appropriate. Submission normalises Date and
-   Message-ID and applies header limits.
+   Message-ID and applies header limits. A stored draft gets the time it is sent as its Date; a finished
+   message keeps the one it came with.
 3. Local recipients go through delivery. Remote recipients enter the durable `outbound_message` queue.
    The server files a Sent Items copy when requested. A scheduled message waits in the Outbox until its
    send time. [Scheduling rules](send-later.md)

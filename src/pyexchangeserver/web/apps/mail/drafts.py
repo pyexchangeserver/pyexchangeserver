@@ -160,6 +160,7 @@ from ....smtp.submission import (
     LargeMessageSlot,
     PreparedSubmission,
     commit_submission,
+    date_of_sending,
     large_message_slot,
     missing_date,
     prepare_submission,
@@ -2316,7 +2317,7 @@ def _release_bodies(session: Session, item: Item) -> None:
         Attachment.content.forget(attachment)
 
 
-def finalize_for_send(raw: bytes, message_id: str) -> bytes:
+def finalize_for_send(raw: bytes, message_id: str, *, date: str | None = None) -> bytes:
     """The message as it goes on the wire: the compose Message-ID, and a plain-text part before the
     HTML one (``multipart/alternative``) when the body is HTML.
 
@@ -2329,6 +2330,9 @@ def finalize_for_send(raw: bytes, message_id: str) -> bytes:
 
     The Date a send stamps on a message that has none is written with the Message-ID: the wire
     message is then not copied for the stamp (a copy of the message beside the one just made).
+    So is ``date``, the time a draft is sent, in place of the time it was begun on a phone or a Mac
+    (:func:`~pyexchangeserver.smtp.submission.date_of_sending`). The release of a scheduled message
+    has dated it already.
 
     The tree does not hold the attachments' base64: the runs of lines
     in a part that is no text are tokens in it (:class:`~pyexchangeserver.content.headerguard.
@@ -2336,21 +2340,25 @@ def finalize_for_send(raw: bytes, message_id: str) -> bytes:
     one allocation, with the line ends the policy writes. The bytes are the bytes of the tree with
     its attachments in it. A large file is not three copies of itself while it is done.
     """
-    return _finalize([raw], message_id, None, lambda: raw)[0]
+    return _finalize([raw], message_id, None, lambda: raw, date=date)[0]
 
 
-def finalize_from_skeleton(raw: bytes, message_id: str, skeleton: Skeleton) -> Finalized:
+def finalize_from_skeleton(
+    raw: bytes, message_id: str, skeleton: Skeleton, *, date: str | None = None
+) -> Finalized:
     """:func:`finalize_for_send` of a message whose ``skeleton`` is at hand (the load step's reading
     of it kept it): the message is not parsed at all. The tree is made of the skeleton, the wire
     message is written from it, and the reading of the wire message that every copy is stored from
     is made of the skeleton as it was written (:class:`~pyexchangeserver.outgoing.Finalized`; no
     reading where it cannot be shown to be the reading of those bytes). The attachments are read
     once, by the one parse of the draft."""
-    wire, reading = _finalize([raw], message_id, skeleton, lambda: raw)
+    wire, reading = _finalize([raw], message_id, skeleton, lambda: raw, date=date)
     return Finalized(wire, reading)
 
 
-def finalize_held(held: list[bytes], message_id: str, skeleton: Skeleton) -> Finalized:
+def finalize_held(
+    held: list[bytes], message_id: str, skeleton: Skeleton, *, date: str | None = None
+) -> Finalized:
     """:func:`finalize_from_skeleton` of a message that is handed over in a list
     (:func:`~pyexchangeserver.outgoing.prepare_send`'s hand-over): the Send holds it nowhere else,
     and it is not alive while the wire message is written (the stored
@@ -2358,7 +2366,7 @@ def finalize_held(held: list[bytes], message_id: str, skeleton: Skeleton) -> Fin
     and the decoded files, 3.06 x together). What the rewrite reads of the message is its header
     block, once, and then the skeleton; if the attachments cannot be put back (it cannot happen)
     the draft is rewritten whole from the message the skeleton is the text of."""
-    wire, reading = _finalize(held, message_id, skeleton, lambda: _message_of(skeleton))
+    wire, reading = _finalize(held, message_id, skeleton, lambda: _message_of(skeleton), date=date)
     return Finalized(wire, reading)
 
 
@@ -2371,24 +2379,32 @@ def _message_of(skeleton: Skeleton) -> bytes:
 
 
 def _finalize(
-    held: list[bytes], message_id: str, skeleton: Skeleton | None, whole: Callable[[], bytes]
+    held: list[bytes],
+    message_id: str,
+    skeleton: Skeleton | None,
+    whole: Callable[[], bytes],
+    *,
+    date: str | None,
 ) -> tuple[bytes, MessageReading | None]:
     """The wire message of the message in ``held`` and the reading of it (None where it cannot be
     shown). The HTML way empties ``held``: nothing of the message is read once its skeleton is. If
     the attachments cannot be put back the draft is rewritten whole from ``whole()``."""
     try:
-        return _finalize_with(held, message_id, skeleton, tokens=True)
+        return _finalize_with(held, message_id, skeleton, tokens=True, date=date)
     except RunsError:
         # the attachments could not be put back (it cannot happen): the draft is rewritten whole
         logger.warning("a draft's attachments could not be put back; the draft is rewritten whole")
-        return _finalize_with([whole()], message_id, None, tokens=False)
+        return _finalize_with([whole()], message_id, None, tokens=False, date=date)
 
 
 def _finalize_with(
-    held: list[bytes], message_id: str, skeleton: Skeleton | None, *, tokens: bool
+    held: list[bytes], message_id: str, skeleton: Skeleton | None, *, tokens: bool, date: str | None
 ) -> tuple[bytes, MessageReading | None]:
     raw = held[0]
     head = parse_bytes(header_section(raw), SMTP_POLICY)
+    dated = missing_date(head) if date is None else [("Date", date)]
+    ids = _ids_to_write_plain(head)
+    stamps = [("Message-ID", message_id), *ids, *dated]
     message = html_part = runs = None
     if head.get_content_type() == "text/html" or head.get_content_maintype() == "multipart":
         # (any other top-level type has no HTML body part to be found)
@@ -2402,11 +2418,8 @@ def _finalize_with(
             message, runs = parse_skeleton(raw, SMTP_POLICY, factory=SkeletonMessage)
         assert isinstance(message, EmailMessage)
         html_part = message.get_body(preferencelist=("html",))
-    ids = _ids_to_write_plain(head)
     if message is None or html_part is None or html_part.get_content_type() != "text/html":
-        stamps = [("Message-ID", message_id), *ids]
-        replaced = [name for name, _ in stamps]
-        return edit_headers(raw, remove=replaced, add=[*stamps, *missing_date(head)]), None
+        return edit_headers(raw, remove=[name for name, _ in stamps], add=stamps), None
     # (the tree holds the message now, or its skeleton does: the message is read no more)
     held.clear()
     del raw
@@ -2421,8 +2434,8 @@ def _finalize_with(
     html_part.add_alternative(markup, subtype="html")
     # (last: a single-part message becomes the multipart, and its MIME-Version and Content-Type
     # are written again after the fields it had; the stamp of the send is the last field)
-    for name, value in missing_date(message):
-        del message[name]  # (a Date with nothing in it is no Date)
+    for name, value in dated:
+        del message[name]  # (the one it had, or a Date with nothing in it, which is no Date)
         message[name] = value
     written = message.as_bytes()
     if runs is None:
@@ -2623,6 +2636,7 @@ def _prepare_send(
     header limits, the send-identity gate, the plain-text part and the compose Message-ID, the
     envelope (the rows and the headers), then the wire message and the reading of it."""
     draft = outgoing.draft_from_snapshot(snapshot)
+    date = date_of_sending()
     try:
         prepared = outgoing.prepare_send(
             draft.folder.mailbox,
@@ -2633,9 +2647,9 @@ def _prepare_send(
             relay_meetings=False,
             header_only=True,
             finalize=lambda raw, skeleton=None: (
-                finalize_for_send(raw, message_id)
+                finalize_for_send(raw, message_id, date=date)
                 if skeleton is None
-                else finalize_held(raw, message_id, skeleton)
+                else finalize_held(raw, message_id, skeleton, date=date)
             ),
             files_read=snapshot.files_read,
             decision=snapshot.decision,

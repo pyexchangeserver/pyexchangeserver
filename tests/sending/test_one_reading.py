@@ -904,7 +904,10 @@ import one_reading_scenarios as sc  # noqa: E402
 #: version, it gives the dumps to compare when a digest differs.
 GOLDEN_DIR = os.environ.get("PYX_GOLDEN_DIR")
 
-#: (path, shape) -> the digest of the dump of the code before the change.
+#: (path, shape) -> the digest of the dump of the code before the change. Those of ``ews_senditem``
+#: were recorded again when a draft got the time it is sent for its Date: that field (and
+#: ``date_sent``, and the blank line after the headers of a message that had none) is all that
+#: differs in the dumps.
 GOLDEN: dict[tuple[str, str], str] = {
     ("eas_sendmail", "499 parts (500 entities)"): "ae8809b62801e805c51cbd53",
     ("eas_sendmail", "500 parts (501 entities)"): "b342ce25901634b7d30cdc25",
@@ -943,14 +946,14 @@ GOLDEN: dict[tuple[str, str], str] = {
     ("ews_sendandsave", "lone CR line ends"): "514d47d4e8ddb7bc994f1cd5",
     ("ews_sendandsave", "nine photos"): "d5b6f2246cc63a60b6b42fa1",
     ("ews_sendandsave", "nine photos, no Date or Message-ID"): "9ad3f026bb309a16cd3176ff",
-    ("ews_senditem", "a calendar request"): "43172cb22eb7bf5cbdfaad1e",
-    ("ews_senditem", "a note with a Bcc"): "0bdd386743b8d9a7521d2374",
-    ("ews_senditem", "a winmail.dat"): "f77a285739c2eeda1d6c6fbb",
-    ("ews_senditem", "bare LF line ends"): "42f39bd943f57c5e40b3a759",
-    ("ews_senditem", "html with inline images"): "3df987cf3e25c32031b4557b",
-    ("ews_senditem", "long folded headers"): "64e641303841540bcbd85760",
-    ("ews_senditem", "nine photos"): "9a5a58948e5d3b57ebe9efb0",
-    ("ews_senditem_edited", "nine photos"): "53ba32c6d37a8380c733f538",
+    ("ews_senditem", "a calendar request"): "a677959e5e8340983e557bf8",
+    ("ews_senditem", "a note with a Bcc"): "1a46e6a100dbd7704fada2b9",
+    ("ews_senditem", "a winmail.dat"): "2211eb561ad47b3f6f0eb025",
+    ("ews_senditem", "bare LF line ends"): "8c925181245eec951d74e280",
+    ("ews_senditem", "html with inline images"): "884be1c27a3e7f6f7163ab1f",
+    ("ews_senditem", "long folded headers"): "5637ded6a4c116297a631c2d",
+    ("ews_senditem", "nine photos"): "80546471b0fc7507426a93e8",
+    ("ews_senditem_edited", "nine photos"): "f31287f905a0effe18911202",
     ("ews_sendonly", "499 parts (500 entities)"): "b696198cfbe73f6a200b7ae3",
     ("ews_sendonly", "500 parts (501 entities)"): "d551792f33bfc04fa22291ec",
     ("ews_sendonly", "8-bit headers"): "21a7fe764b3c1f659d38f57a",

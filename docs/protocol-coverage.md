@@ -96,6 +96,9 @@ and a subset of Advanced Query Syntax (AQS). Delegate access, folder permissions
 `ResponseClass="Error"` and `ErrorInvalidRequest`. This keeps clients from repeatedly trying the
 same request.
 
+**Sending a stored draft.** `SendItem`, and `UpdateItem` with `SendOnly` or `SendAndSaveCopy`, give the
+message the time it is sent as its `Date`. A finished message passed to `CreateItem` keeps its own.
+
 `UpdateInboxRules` changes the same [rules](rules-editor.md) you see in webmail. Both check and
 limit forward, redirect and reply destinations. Adding or enabling one sends the account and
 the admins a notice.

@@ -1298,9 +1298,11 @@ def test_no_skeleton_is_kept_of_a_draft_whose_header_words_were_defanged() -> No
 
 #: (length, SHA-256 prefix) of the wire message ``finalize_for_send`` of c7ece7f made of the
 #: defanged draft, as it is (``WRITTEN_WHOLE``) and after the identity gate defanged it
-#: (``WRITTEN_DEFANGED``); recorded 2026-11-07 when ``one_reading_before.py`` was retired.
+#: (``WRITTEN_DEFANGED``); recorded 2026-11-07 when ``one_reading_before.py`` was retired. (The
+#: second is what a Send makes, and was recorded again when that began to give a draft the time it
+#: is sent for its Date: the same bytes but for that field.)
 WRITTEN_WHOLE = (137587, "6d21e3ddfe5119726eab0242")
-WRITTEN_DEFANGED = (137586, "ba10c8e90f1c8f1fc79074ab")
+WRITTEN_DEFANGED = (137586, "0d28a7ba45f0788dd689e8be")
 
 
 def _sha(data: bytes) -> str:
@@ -1350,7 +1352,8 @@ def test_the_web_send_hands_the_submission_what_it_handed_it_before(
 ) -> None:
     """The web's Send, from the stored draft to the message it hands the submission, with a defanged
     draft: the identity gate defangs the bytes first (it always did, and a gated message keeps no
-    skeleton), ``finalize`` makes the rest, and the bytes are c7ece7f's. With the runs on or off."""
+    skeleton), ``finalize`` makes the rest, and the bytes are c7ece7f's but for the Date. With the
+    runs on or off."""
     from pyexchangeserver import outgoing
     from pyexchangeserver.content import headerguard
     from pyexchangeserver.content.headerguard import DEFAULT_LIMITS
@@ -1381,7 +1384,7 @@ def test_the_web_send_hands_the_submission_what_it_handed_it_before(
         prepared = drafts._prepare_send(snapshot, identity, "<id@x>", DEFAULT_LIMITS)
     assert prepared.refusal is None and prepared.submission is not None
     expected = prepared.submission.wire_mime
-    assert (len(expected), _sha(expected)) == WRITTEN_DEFANGED, "c7ece7f's bytes (recorded)"
+    assert (len(expected), _sha(expected)) == WRITTEN_DEFANGED, "the bytes that were recorded"
     assert handed == [expected]
     assert b"X-Note: =?utf-8?b?YSBi?=" in expected
 

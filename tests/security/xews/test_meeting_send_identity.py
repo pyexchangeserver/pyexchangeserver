@@ -36,6 +36,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from mime_fixtures import sent_now
 from pyexchangeserver import outgoing
 from pyexchangeserver.content.headerguard import DEFAULT_LIMITS
 from pyexchangeserver.delivery import deliver
@@ -382,7 +383,8 @@ async def test_an_attendees_reply_or_counter_proposal_is_relayed_unchanged(
     world: World, path: str, method: str, partstat: str, expected_class: str
 ) -> None:
     """The attendee's answer names ANOTHER person as ORGANIZER; its From is the caller's. The gate
-    looks at the From, so the stored bytes go out untouched and the copy is the caller's own."""
+    looks at the From, so the stored bytes go out untouched, but for the time they are sent, and the
+    copy is the caller's own."""
     mime = _imip(
         method,
         from_header=f"Mallory <{MALLORY}>",
@@ -398,7 +400,7 @@ async def test_an_attendees_reply_or_counter_proposal_is_relayed_unchanged(
     assert await _send(client, path, item_id) == "NoError"
 
     (row,) = _queued(world.factory)
-    assert row.blob == mime
+    assert row.blob == sent_now(mime, row.blob)
     assert row.envelope_from == MALLORY
     assert row.envelope_to == [OUTSIDER]
     wanted_copy = path.endswith(("+copy", "SendAndSaveCopy"))
@@ -450,7 +452,7 @@ async def test_a_delegates_meeting_that_already_names_the_delegate_is_relayed_un
     world: World,
 ) -> None:
     """From the boss with ``Sender:`` the assistant is what the gate would write: nothing to change,
-    so not one byte is."""
+    so not one byte is (the Date is the time it is sent, as for every draft)."""
     mime = _owners_meeting(extra_headers=f"\r\nSender: {ASST}")
     client = world.client(ASST)
     saved, item_id = await _save_draft(client, mime)
@@ -459,7 +461,7 @@ async def test_a_delegates_meeting_that_already_names_the_delegate_is_relayed_un
     assert await _send(client, "SendItem", item_id) == "NoError"
 
     (row,) = _queued(world.factory)
-    assert row.blob == mime
+    assert row.blob == sent_now(mime, row.blob)
     assert (row.sent_from, row.sender) == (BOSS, ASST)
 
 
@@ -492,7 +494,7 @@ async def test_an_impersonating_account_sends_the_owners_meeting_as_the_owner(
     assert await _send(client, path, item_id, impersonate=BOSS) == "NoError"
 
     (row,) = _queued(world.factory)
-    assert row.blob == mime
+    assert row.blob == sent_now(mime, row.blob)
     assert row.envelope_from == BOSS
     wanted_copy = path.endswith(("+copy", "SendAndSaveCopy"))
     assert list(_sent_items(world.factory)) == ([BOSS] if wanted_copy else [])

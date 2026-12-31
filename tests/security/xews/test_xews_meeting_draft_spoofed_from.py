@@ -39,6 +39,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from mime_fixtures import sent_now
 from pyexchangeserver.__main__ import _dkim_signer
 from pyexchangeserver.config import Config
 from pyexchangeserver.ews.client import EwsClient
@@ -349,16 +350,18 @@ async def test_xews_1_control_the_genuine_organizers_meeting_draft_is_still_rela
     world: World, path: str
 ) -> None:
     """What a fix must keep: Mallory organizing her OWN meeting. The stored invitation (From and
-    ORGANIZER are hers) is queued byte-for-byte as stored, with the SMTP envelope read from its
-    headers; a Sent copy, when asked for, is filed in HER Sent Items; nobody else's mailbox is
-    touched. (tests/ews/test_ews_search_att_oof.py pins the same through a stubbed ``submit``.)"""
+    ORGANIZER are hers) is queued byte-for-byte as stored, but for the time it is sent
+    (:func:`mime_fixtures.sent_now`), with the SMTP envelope read from its headers; a Sent copy,
+    when asked for, is filed in HER Sent Items; nobody else's mailbox is touched.
+    (tests/ews/test_ews_search_att_oof.py pins the same through a stubbed ``submit``.)"""
     mime = _invitation(f"Mallory <{MALLORY}>", MALLORY, OUTSIDER, stamped=True)
     saved, item_id = await _save_draft(world, mime)
     assert saved == "NoError" and item_id is not None
     assert await _send(world, path, item_id) == "NoError"
 
     (row,) = _queued(world.factory)
-    assert row["blob"] == mime
+    wire = row["blob"]
+    assert isinstance(wire, bytes) and wire == sent_now(mime, wire)
     assert row["envelope_from"] == MALLORY
     assert row["envelope_to"] == [OUTSIDER]
     mine = _items_in_mailbox_of(world.factory, MALLORY)
