@@ -457,6 +457,37 @@ def test_a_forwarded_message_is_renamed_in_place(
     assert "~ attachment #0 'attachment': name 'attachment' -> 'Budget.eml'" in out
 
 
+@pytest.mark.parametrize("name", ["Budget.eml", "attachment"])
+def test_a_forwarded_message_an_earlier_version_stored_is_not_added_beside_itself(
+    env: Env, name: str
+) -> None:
+    """The bytes of a forwarded message are the server's own writing of it, and versions up to
+    0.1.7 wrote a long id in it as encoded words (these are the bytes 0.1.7 stored for ``raw``):
+    they are not the bytes of today's reading."""
+    ident = f"<{'a' * 70}@b.example>"
+    raw = message(
+        multipart(
+            "mixed",
+            multipart(
+                "mixed",
+                text("plain", "see below"),
+                "Content-Type: message/rfc822\r\n\r\n"
+                f"Subject: Budget\r\nFrom: a@b.example\r\nIn-Reply-To: {ident}\r\n\r\nhi\r\n",
+            ),
+        )
+    )
+    encoded = f"=?utf-8?q?=3C{'a' * 50}?=\n =?utf-8?q?{'a' * 20}=40b=2Eexample=3E?="
+    content = f"Subject: Budget\nFrom: a@b.example\nIn-Reply-To: {encoded}\n\nhi"
+    mid = put(env, raw, old_rows=[OldRow(name, "message/rfc822", content.encode())])
+    (before,) = read(env, mid).rows
+
+    assert reparse("--apply") == 0
+
+    (after,) = read(env, mid).rows
+    assert (after[0], after[1], after[6]) == (before[0], before[1], before[6])  # the same row
+    assert after[2] == "Budget.eml"
+
+
 def test_the_phantom_container_row_is_kept_unless_pruning(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:

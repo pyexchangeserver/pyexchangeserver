@@ -39,6 +39,7 @@ from pyexchangeserver.store import (
     init_schema,
     session_scope,
 )
+from raw_fields import MICROSOFT_365_ID, raw_fields
 
 Fixture = tuple[sessionmaker[Session], TestClient]
 
@@ -375,6 +376,31 @@ async def test_a_mime_draft_is_stored_as_the_message_it_is(eas: Fixture) -> None
     assert people["REPLY_TO"] == ["team@corp.example"]
     assert message["Bcc"] is None  # a stored draft carries its Bcc as rows only
     assert "From the MIME body." in message.get_content()
+
+
+async def test_a_mime_draft_of_an_answer_keeps_the_ids_it_names(eas: Fixture) -> None:
+    """The draft is written again as it is stored, and a Mac or webmail may go on with it: the ids
+    stand in its bytes as the phone wrote them, however long they are."""
+    factory, http = eas
+    client = EasClient(http, username=ALICE, password="pw")
+    mime = (
+        "From: alice@example.com\r\nTo: carol@corp.example\r\nSubject: Re: Offer\r\n"
+        f"References: <first@corp.example>\r\n {MICROSOFT_365_ID}\r\n"
+        f"In-Reply-To: {MICROSOFT_365_ID}\r\n\r\nyes\r\n"
+    ).encode()
+    app = Element("AirSync", "ApplicationData")
+    holder = app.add(Element("AirSyncBase", "Body"))
+    holder.add(Element("AirSyncBase", "Type", text="4"))
+    holder.add(Element("AirSyncBase", "Data", data=mime))
+    app.add(Element("Email", "Importance", text="2"))
+    add, _key = await _add(client, _drafts(factory), app)
+    with session_scope(factory) as session:
+        item = session.scalar(select(Item).where(Item.mid == int(_text(add, "ServerId"))))
+        assert item is not None and item.mime_blob is not None
+        assert raw_fields(item.mime_blob, "In-Reply-To") == [MICROSOFT_365_ID]
+        assert raw_fields(item.mime_blob, "References") == [
+            f"<first@corp.example> {MICROSOFT_365_ID}"
+        ]
 
 
 async def test_a_mime_draft_cannot_be_written_from_somebody_elses_address(eas: Fixture) -> None:

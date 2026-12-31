@@ -31,6 +31,7 @@ from pyexchangeserver.store import (
     Attachment,
     Item,
     Mailbox,
+    OutboundMessage,
     SpecialFolder,
     User,
     create_db_engine,
@@ -40,6 +41,7 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.store.service import folder_by_role
+from raw_fields import MICROSOFT_365_ID, raw_fields
 
 Fixture = tuple[sessionmaker[Session], TestClient]
 
@@ -153,6 +155,13 @@ def _folder_item(
         return item.mime_blob, item.conversation_id
 
 
+def _queued(factory: sessionmaker[Session]) -> bytes:
+    """The one message queued for another server, as it is."""
+    with session_scope(factory) as session:
+        (row,) = session.scalars(select(OutboundMessage)).all()
+        return bytes(row.mime_blob)
+
+
 # --- handler-level: the two inherit cases ----------------
 
 
@@ -191,6 +200,41 @@ async def test_smartreply_with_references_relayed_unmodified(eas: Fixture) -> No
     assert parsed.references == "<client@x>"  # client's header kept
     assert parsed.in_reply_to is None  # nothing stamped
     assert _SOURCE_MSGID not in bob_mime.decode("latin-1")
+
+
+@pytest.mark.parametrize("command", ["SmartReply", "SmartForward"])
+@pytest.mark.parametrize("ident", [pytest.param(MICROSOFT_365_ID, id="Microsoft 365")])
+async def test_the_stamp_is_the_very_id_of_the_source(
+    eas: Fixture, ident: str, command: str
+) -> None:
+    """What goes to another server, compared as it stands in the bytes: an id that is too long for
+    a line went as encoded words."""
+    factory, client = eas
+    source = _source_mime().replace(_SOURCE_MSGID.encode(), ident.encode())
+    with session_scope(factory) as session:
+        item = deliver(session, _mailbox(session, "alice@example.com"), source)
+        mid, conversation = item.mid, item.conversation_id
+    mime = _reply_mime().replace(b"bob@example.com", b"carol@remote.example")
+    assert await _smart(_eas_client(client), command, str(mid), mime) is None
+    wire = _queued(factory)
+    assert raw_fields(wire, "In-Reply-To") == [ident]
+    assert raw_fields(wire, "References") == [ident]
+    assert _folder_item(factory, "alice@example.com", SpecialFolder.SENT) == (wire, conversation)
+
+
+async def test_a_forward_with_the_originals_files_keeps_the_phones_own_ids(eas: Fixture) -> None:
+    """The phone writes the fields itself, each on one line. To add the files of the original the
+    server writes the whole message again."""
+    factory, client = eas
+    mid = _seed_source_with_attachment(factory)
+    thread = f"<first@remote.example> {MICROSOFT_365_ID}"
+    mime = _reply_mime(references=thread, in_reply_to=MICROSOFT_365_ID)
+    mime = mime.replace(b"bob@example.com", b"carol@remote.example")
+    assert await _smart(_eas_client(client), "SmartForward", str(mid), mime) is None
+    wire = _queued(factory)
+    assert [a.name for a in parse_message(wire).attachments] == [_ATTACHMENT_NAME]
+    assert raw_fields(wire, "In-Reply-To") == [MICROSOFT_365_ID]
+    assert raw_fields(wire, "References") == [thread]
 
 
 # --- SmartForward server-side attachment inclusion (COVERAGE.md:114/289) ------

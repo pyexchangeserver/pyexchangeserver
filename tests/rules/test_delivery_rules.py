@@ -96,6 +96,7 @@ from pyexchangeserver.store import (
 from pyexchangeserver.store.constants import CATEGORIES_KEY, PT_UNICODE
 from pyexchangeserver.store.service import create_folder, folder_by_role, set_categories
 from pyexchangeserver.store.sync import ChangeKind, sync_folder_items
+from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, raw_fields
 from rule_sends import settle_rule_sends
 
 
@@ -1407,6 +1408,49 @@ def test_rule_replywithmessage_threads_in_reply_to_original(factory: sessionmake
         sent = message_from_bytes(outbound.mime_blob)
         assert sent["In-Reply-To"] == "<original-123@remote.example>"
         assert sent["References"] == "<original-123@remote.example>"
+
+
+def test_rule_replywithmessage_names_a_long_id_as_it_is(factory: sessionmaker[Session]) -> None:
+    """Compared as it stands in the bytes: an id of 78 characters or more went as encoded words."""
+    with session_scope(factory) as session:
+        mailbox = _mailbox(session)
+        template = _seed_template(session, mailbox, subject="Ack", body="Got it")
+        _add_rule(
+            session,
+            mailbox,
+            actions=[{"replyWithMessage": encode_item_id(mailbox.id, template.mid)}],
+        )
+        raw = f"From: {SENDER}\r\nTo: {OWNER}\r\nMessage-ID: {MICROSOFT_365_ID}\r\n\r\nhi\r\n"
+        deliver(session, mailbox, raw.encode())
+        settle_rule_sends(session, factory)
+
+        (outbound,) = session.scalars(select(OutboundMessage)).all()
+        assert raw_fields(outbound.mime_blob, "In-Reply-To") == [MICROSOFT_365_ID]
+        assert raw_fields(outbound.mime_blob, "References") == [MICROSOFT_365_ID]
+
+
+def test_rule_forward_as_attachment_keeps_the_ids_of_the_original(
+    factory: sessionmaker[Session],
+) -> None:
+    """The original is written again inside the forward: whoever answers it from there names the
+    messages it names."""
+    with session_scope(factory) as session:
+        mailbox = _mailbox(session)
+        _add_rule(session, mailbox, actions=[{"forwardAsAttachment": [EXTERNAL_TARGET]}])
+        raw = (
+            f"From: {SENDER}\r\nTo: {OWNER}\r\nSubject: Offer\r\nMessage-ID: {AMAZON_SES_ID}\r\n"
+            f"In-Reply-To: {MICROSOFT_365_ID}\r\nReferences: <first@remote.example>\r\n"
+            f" {MICROSOFT_365_ID}\r\n\r\nhi\r\n"
+        )
+        deliver(session, mailbox, raw.encode())
+        settle_rule_sends(session, factory)
+
+        (outbound,) = session.scalars(select(OutboundMessage)).all()
+        inside = outbound.mime_blob.partition(b"Content-Type: message/rfc822")[2]
+        inside = inside.partition(b"\r\n\r\n")[2]
+        assert raw_fields(inside, "Message-ID") == [AMAZON_SES_ID]
+        assert raw_fields(inside, "In-Reply-To") == [MICROSOFT_365_ID]
+        assert raw_fields(inside, "References") == [f"<first@remote.example> {MICROSOFT_365_ID}"]
 
 
 def test_rule_replywithmessage_skips_bulk_precedence_message(

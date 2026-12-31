@@ -350,7 +350,11 @@ def _metadata_changes(row: RowSnap, want: ParsedAttachment) -> list[str]:
 
 def _pair_rows(rows: list[RowSnap], expected: list[ParsedAttachment]) -> list[int | None]:
     """For each expected attachment, the index of the stored row with the same content that stands
-    for it (a row of the same name and type first, then any), each row once."""
+    for it (a row of the same name and type first, then any), each row once.
+
+    An embedded message is stored as the server writes it, and versions up to 0.1.7 wrote the long
+    ids in its header as encoded words. A row left over that has its type and its name, or the one
+    the old parser gave it, stands for it: it would be added beside itself otherwise."""
     taken: set[int] = set()
     chosen: list[int | None] = [None] * len(expected)
     digests = [_digest(e.content) for e in expected]
@@ -363,6 +367,16 @@ def _pair_rows(rows: list[RowSnap], expected: list[ParsedAttachment]) -> list[in
                     continue
                 if exact and (row.name, row.content_type) != (want.name, want.content_type):
                     continue
+                chosen[i] = j
+                taken.add(j)
+                break
+    for i, want in enumerate(expected):
+        if chosen[i] is not None or not want.content_type.startswith("message/"):
+            continue
+        for j, row in enumerate(rows):
+            if j in taken or row.content_type != want.content_type:
+                continue
+            if row.name in (want.name, "attachment"):
                 chosen[i] = j
                 taken.add(j)
                 break

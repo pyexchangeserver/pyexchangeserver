@@ -23,7 +23,9 @@ import hashlib
 import re
 from datetime import datetime
 
-_MSGID_TOKEN = re.compile(r"<[^<>\s]+>")
+#: One identifier, with its angle brackets. One of more than 997 characters is none: a line of a
+#: message holds 998 at most (RFC 5322 section 2.1.1), and one that is folded begins with a blank.
+_MSGID_TOKEN = re.compile(r"<[^<>\s]{1,995}>")
 
 
 def conversation_guid(seed: str) -> bytes:

@@ -28,6 +28,7 @@ from pyexchangeserver.store import (
     delete_item,
 )
 from pyexchangeserver.store.service import folder_by_role
+from raw_fields import MICROSOFT_365_ID
 
 FIXED = datetime(2026, 7, 17, 12, 0, tzinfo=UTC)
 
@@ -152,6 +153,19 @@ def test_deleted_parent_siblings_converge(session) -> None:
     reply3 = _deliver(session, box, _mail("<r3@x>", in_reply_to="<p@x>", references="<p@x>"))
     # reply3 falls to tier 2 (root token <p@x>) and lands on reply2's id.
     assert reply3.conversation_id == reply2.conversation_id
+
+
+def test_an_answer_that_quotes_an_encoded_id_finds_the_message(session) -> None:
+    """Versions up to 0.1.7 sent long ids as encoded words, and the answers to those mails quote
+    them as they were."""
+    box = _mailbox(session, "alice@example.com")
+    parent = _deliver(session, box, _mail(MICROSOFT_365_ID))
+    encoded = (
+        "=?utf-8?q?=3CDB9PR08MB6732C1D2E3F405162738495A6B7C2=40DB9PR08MB6?=\r\n"
+        " =?utf-8?q?732=2Eeurprd08=2Eprod=2Eoutlook=2Eexample=3E?= <web.1@example.com>"
+    )
+    answer = _deliver(session, box, _mail("<r@x>", references=encoded))
+    assert answer.conversation_id == parent.conversation_id
 
 
 def test_trailing_whitespace_message_id_is_accepted_miss(session) -> None:

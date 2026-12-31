@@ -95,7 +95,7 @@ import secrets
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
 from email.utils import getaddresses
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -2168,18 +2168,18 @@ def _finalize_with(
             message, runs = parse_skeleton(raw, SMTP_POLICY, factory=SkeletonMessage)
         assert isinstance(message, EmailMessage)
         html_part = message.get_body(preferencelist=("html",))
+    ids = _ids_to_write_plain(head)
     if message is None or html_part is None or html_part.get_content_type() != "text/html":
-        return (
-            edit_headers(
-                raw, remove=["Message-ID"], add=[("Message-ID", message_id), *missing_date(head)]
-            ),
-            None,
-        )
+        stamps = [("Message-ID", message_id), *ids]
+        replaced = [name for name, _ in stamps]
+        return edit_headers(raw, remove=replaced, add=[*stamps, *missing_date(head)]), None
     # (the tree holds the message now, or its skeleton does: the message is read no more)
     held.clear()
     del raw
     del message["Message-ID"]
     message["Message-ID"] = message_id
+    for name, value in ids:
+        message.replace_header(name, value)
     markup = part_text(html_part)
     plain = html_to_text(markup)
     html_part.clear_content()
@@ -2197,6 +2197,19 @@ def _finalize_with(
     if skeleton is None:
         return wire, None
     return wire, MessageReading.of_skeleton(skeleton, written, wire)
+
+
+def _ids_to_write_plain(head: Message) -> list[tuple[str, str]]:
+    """The ids in the header block ``head`` that are encoded words, as they are read. A version up
+    to 0.1.7 wrote the long ones so when it composed a draft, and nobody else's mail program looks
+    for an id in those. (Only those of the message itself: what is attached to it stays as it came,
+    under the signature it may have.)"""
+    written = [(name.lower(), text) for name, text in head.raw_items()]
+    return [
+        (name, str(head[name]))
+        for name in ("In-Reply-To", "References")
+        if any(found == name.lower() and "=?" in text for found, text in written)
+    ]
 
 
 #: What each :class:`outgoing.SendRefused` reason says on the page. ``send_as_denied`` cannot happen

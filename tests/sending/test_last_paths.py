@@ -382,7 +382,9 @@ async def test_a_forward_never_holds_more_than_three_times_its_message_at_once(
 #: differs.
 GOLDEN_DIR = os.environ.get("PYX_GOLDEN_DIR")
 
-#: (path, shape) -> the digest of the dump of the code before this change (db8affc).
+#: (path, shape) -> the digest of the dump of the code before this change (db8affc). The reply to a
+#: source whose Message-ID holds what looks like an encoded word was recorded again on 2026-12-30:
+#: its In-Reply-To and References are that id to the letter, where the word in it was decoded.
 GOLDEN18: dict[tuple[str, str], str] = {
     ("eas_sendmail", "a message that is one winmail.dat that stays"): "338ba495c34329edb9772a62",
     ("eas_sendmail", "a winmail.dat among other parts"): "d23ac7fcce22b97d9279ffd5",
@@ -400,7 +402,7 @@ GOLDEN18: dict[tuple[str, str], str] = {
     (
         "eas_smartreply",
         "a reply to a source whose Message-ID holds an encoded word",
-    ): "bcf264d781826f8e4f41991a",
+    ): "7d756287a68e038bcf48ff0d",
     ("eas_smartreply", "a reply to a source with no Message-ID"): "8adc6324d8281443bf39f786",
     ("eas_smartreply", "a reply with 8-bit headers"): "10351552ff519e381351773b",
     ("eas_smartreply", "a reply with In-Reply-To already"): "4322752d5840f8c944f0ffa0",

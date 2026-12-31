@@ -44,6 +44,7 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.store.service import folder_by_role
+from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, raw_fields, raw_part_fields
 
 Fixture = tuple[sessionmaker[Session], TestClient]
 
@@ -1311,6 +1312,121 @@ async def test_k30_reply_to_item_saved_is_a_draft_answering_the_sender(ews: Fixt
     assert "Please review the attached numbers." in text
     assert attachment_names(served) == []  # a reply does not carry the original's files
     assert queued(factory) == []  # SaveOnly sends nothing
+
+
+def letter(*lines: str) -> bytes:
+    """A mail given by its header lines, as they came."""
+    return "\r\n".join(["Subject: Offer", *lines, "", "Is Monday fine?", ""]).encode()
+
+
+def queued_bytes(factory: sessionmaker[Session]) -> bytes:
+    """The one message queued for relay, as it is."""
+    with session_scope(factory) as session:
+        (row,) = session.scalars(select(OutboundMessage)).all()
+        return bytes(row.mime_blob)
+
+
+async def raw_mime_of(c: EwsClient, item_id: str) -> bytes:
+    (got,) = await c.get_item(item_id, shape="IdOnly", include_mime=True)
+    return base64.b64decode(got.findtext(f".//{_t('MimeContent')}") or "")
+
+
+@pytest.mark.parametrize("element", ["ReplyToItem", "ReplyAllToItem"])
+@pytest.mark.parametrize("ident", [pytest.param(MICROSOFT_365_ID, id="Microsoft 365")])
+async def test_an_answer_names_the_very_id_of_the_message(
+    ews: Fixture, element: str, ident: str
+) -> None:
+    """Compared as it stands in the bytes: an id in encoded words reads well here and names nothing
+    in the other person's mail program. The draft is asked too: a Mac that goes on with it takes
+    the fields from its MIME."""
+    factory, client = ews
+    c = make_client(client)
+    mail = letter(
+        "From: Carol <carol@example.net>",
+        f"To: {OWNER}, dan@example.net",
+        f"Message-ID: {ident}",
+        f"References: <first@example.net> {AMAZON_SES_ID}",
+    )
+    original_id = deliver_raw(factory, mail)
+
+    draft = await respond(c, element, original_id)
+    assert code_of(draft) == "NoError"
+    sent = await respond(c, element, original_id, disposition="SendAndSaveCopy")
+    assert code_of(sent) == "NoError"
+
+    for raw in (await raw_mime_of(c, item_id_of(draft)), queued_bytes(factory)):
+        assert raw_fields(raw, "In-Reply-To") == [ident]
+        assert raw_fields(raw, "References") == [f"<first@example.net> {AMAZON_SES_ID} {ident}"]
+
+
+async def test_the_threading_a_client_states_goes_out_as_it_states_it(ews: Fixture) -> None:
+    """A message made from fields: t:References and t:InReplyTo, sent at once and as a draft that
+    is changed and sent later (its MIME is composed again from the stored values)."""
+    factory, client = ews
+    c = make_client(client)
+    fields = (
+        f"<t:Subject>Re: Offer</t:Subject><t:ToRecipients>{mailboxes('bob@example.net')}"
+        f"</t:ToRecipients><t:InReplyTo>{escape(MICROSOFT_365_ID)}</t:InReplyTo>"
+        f"<t:References>{escape(f'{AMAZON_SES_ID} {MICROSOFT_365_ID}')}</t:References>"
+    )
+
+    async def create(disposition: str) -> Element:
+        response = await c.call(
+            f'<m:CreateItem MessageDisposition="{disposition}"><m:Items><t:Message>{fields}'
+            "</t:Message></m:Items></m:CreateItem>"
+        )
+        (message,) = response.findall(f"{_m('ResponseMessages')}/{_m('CreateItemResponseMessage')}")
+        assert code_of(message) == "NoError"
+        return message
+
+    def assert_threaded(raw: bytes) -> None:
+        assert raw_fields(raw, "In-Reply-To") == [MICROSOFT_365_ID]
+        assert raw_fields(raw, "References") == [f"{AMAZON_SES_ID} {MICROSOFT_365_ID}"]
+
+    draft_id = item_id_of(await create("SaveOnly"))
+    assert_threaded(await raw_mime_of(c, draft_id))
+    await update(c, draft_id, subject_field("Re: Offer, once more"))
+    assert_threaded(await raw_mime_of(c, draft_id))
+    (sent,) = await c.send_item(draft_id)
+    assert code_of(sent) == "NoError"
+    assert_threaded(queued_bytes(factory))
+    with session_scope(factory) as session:
+        for row in session.scalars(select(OutboundMessage)):
+            session.delete(row)
+    await create("SendOnly")
+    assert_threaded(queued_bytes(factory))
+
+
+async def test_a_clients_draft_keeps_its_own_ids_when_it_is_edited(ews: Fixture) -> None:
+    """The draft's MIME is the client's. Editing it over EWS composes it again, and what the
+    fields do not say is taken over from it: the id of the draft, the threading, the id of a
+    picture, and Outlook's Thread-Index, which grows with every answer."""
+    factory, client = ews
+    c = make_client(client)
+    thread_index = base64.b64encode(bytes(range(62))).decode()  # the ninth message of a thread
+    cid = f"{'picture-' * 10}1@example.com"
+    mime = (
+        f"From: {OWNER}\r\nTo: bob@example.net\r\nSubject: Re: Offer\r\n"
+        f"Message-ID: {AMAZON_SES_ID}\r\nIn-Reply-To: {MICROSOFT_365_ID}\r\n"
+        f"References: {AMAZON_SES_ID}\r\n {MICROSOFT_365_ID}\r\nThread-Index: {thread_index}\r\n"
+        'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="R"\r\n\r\n'
+        f'--R\r\nContent-Type: text/html\r\n\r\n<img src="cid:{cid}">\r\n--R\r\n'
+        f"Content-Type: image/png\r\nContent-ID: <{cid}>\r\nContent-Disposition: inline\r\n"
+        "Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--R--\r\n"
+    ).encode()
+    draft_id = await save_draft(c, mime)
+
+    await update(c, draft_id, subject_field("Re: Offer, once more"))
+    (sent,) = await c.send_item(draft_id)
+    assert code_of(sent) == "NoError"
+
+    wire = queued_bytes(factory)
+    assert b"once more" in wire
+    assert raw_fields(wire, "Message-ID") == [AMAZON_SES_ID]
+    assert raw_fields(wire, "In-Reply-To") == [MICROSOFT_365_ID]
+    assert raw_fields(wire, "References") == [f"{AMAZON_SES_ID} {MICROSOFT_365_ID}"]
+    assert raw_fields(wire, "Thread-Index") == [thread_index]
+    assert raw_part_fields(wire, "Content-ID") == [f"<{cid}>"]
 
 
 async def test_k30_reply_all_to_item_answers_everyone_but_the_caller(ews: Fixture) -> None:

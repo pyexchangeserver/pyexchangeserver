@@ -51,6 +51,7 @@ from pyexchangeserver.store import (
     user_by_address,
 )
 from pyexchangeserver.store.service import folder_by_role
+from raw_fields import MICROSOFT_365_ID, raw_fields
 
 ALICE = "alice@example.com"
 
@@ -370,6 +371,17 @@ def test_the_dsn_is_a_three_part_multipart_report() -> None:
     assert dsn["Auto-Submitted"] == "auto-replied" and dsn["Return-Path"] == "<>"
     assert dsn["To"] == ALICE and "MAILER-DAEMON@example.com" in dsn["From"]
     assert dsn["In-Reply-To"] == "<orig@example.com>"
+
+
+def test_the_dsn_names_the_very_id_of_the_message() -> None:
+    """Compared as it stands in the bytes: the report is in the conversation of the mail it is
+    about, and its last part returns the header block of that mail."""
+    original = _ORIGINAL.replace(b"<orig@example.com>", MICROSOFT_365_ID.encode())
+    raw = build_dsn(original, sender=ALICE, failed=[("x@remote.example", "refused")])
+    assert raw is not None
+    assert raw_fields(raw, "In-Reply-To") == [MICROSOFT_365_ID]
+    returned = raw.partition(b"Content-Type: text/rfc822-headers")[2]
+    assert f"\nMessage-ID: {MICROSOFT_365_ID}\n".encode() in returned
 
 
 def test_the_human_part_says_what_failed_to_whom_and_why() -> None:

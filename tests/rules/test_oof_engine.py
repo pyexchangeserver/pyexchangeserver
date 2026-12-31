@@ -39,6 +39,7 @@ from pyexchangeserver.store import (
     user_by_address,
 )
 from pyexchangeserver.store.service import folder_by_role
+from raw_fields import MICROSOFT_365_ID, raw_fields
 
 OWNER = "alice@example.com"
 OWNER_ALIAS = "ali@example.com"
@@ -424,6 +425,18 @@ def test_reply_headers_text_body(session: Session) -> None:
     assert reply["References"] == "<thread-42@remote.example>"
     assert reply.get("Return-Path") is None  # never a null reverse-path here
     assert reply.get_content_type() == "text/plain"
+
+
+def test_the_reply_names_the_very_id_of_the_message(session: Session) -> None:
+    """Compared as it stands in the bytes, where a long id was encoded words that no other mail
+    program takes for one."""
+    _setup(session)
+    _enable(session)
+    raw = _mail(message_id="<stand-in@remote.example>")
+    _run(session, raw.replace(b"<stand-in@remote.example>", MICROSOFT_365_ID.encode()))
+    reply = _outbound(session)[0].mime_blob
+    assert raw_fields(reply, "In-Reply-To") == [MICROSOFT_365_ID]
+    assert raw_fields(reply, "References") == [MICROSOFT_365_ID]
 
 
 def test_reply_html_body_type(session: Session) -> None:

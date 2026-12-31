@@ -49,6 +49,10 @@ GIL held, the whole process -- for minutes. This module is the fix, in two layer
    ``getaddresses``, ``a@x.t`` to main; ``\\Alice <a@x.test>`` is a recipient here and not there).
    Identity is the other way round: only a plain list is vouched for.
 
+   The fields of identifiers (:data:`IDENTIFIER_FIELDS`: ``References``, ``Content-ID``, ...) are
+   the linear reader's at every length, and are written by it: the stdlib encodes an identifier
+   that is too long for a line (:class:`_LinearIdentifiers`).
+
    The cost: the stdlib reads at most :data:`STDLIB_READ_BUDGET` characters of header values per
    message (about 13 microseconds per character when idle, so at most ~0.4 s idle and a few
    seconds on a loaded machine, whatever the message holds), the linear reader at most
@@ -92,6 +96,8 @@ from email.utils import getaddresses
 from itertools import accumulate
 from types import MappingProxyType
 from typing import Any, ClassVar
+
+from .conversation import message_id_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -1356,6 +1362,52 @@ def fold_text(
     return linesep.join(lines) + linesep
 
 
+#: The most characters a line of a message may have, its line end aside (RFC 5322 section 2.1.1).
+_MAX_LINE = 998
+#: A word that no line can hold, behind the blank that a folded line begins with.
+_OVERLONG_WORD = re.compile(rf"(?<![^ \t])[^ \t]{{{_MAX_LINE},}}+")
+#: A word with characters outside ASCII, and an identifier that has none.
+_WORD_BEYOND_ASCII = re.compile(r"(?<![^ \t])[!-~]*+[^ \t!-~][^ \t]*+")
+_ASCII_IDENTIFIER = re.compile(r"(<[!-;=?-~]+>)")
+
+
+def fold_identifiers(
+    name: str, text: str, *, max_line_length: int, linesep: str, utf8: bool
+) -> str:
+    """``name: text`` for a field of identifiers, ending in ``linesep``: wrapped at white space
+    alone, as the standard library wraps identifiers that fit on a line of ``max_line_length``. One
+    that is longer has a line to itself.
+
+    Of a word that no line can hold (:data:`_OVERLONG_WORD`: identifiers with commas and no blanks
+    between them, or one made to break a line) what is written is the identifiers in it that a
+    line can: a server that holds to the limit would refuse the whole mail for the others. A word
+    with characters outside ASCII is no identifier (RFC 5322 section 3.6.4) and is written as in
+    any other field (:func:`_fold_pieces`), but not what is an identifier beside it."""
+    text = _OVERLONG_WORD.sub(lambda word: " ".join(message_id_tokens(word.group())), text)
+    if not utf8:
+        text = _WORD_BEYOND_ASCII.sub(
+            lambda word: " ".join(filter(None, _ASCII_IDENTIFIER.split(word.group()))), text
+        )
+    limit = max_line_length if max_line_length and max_line_length > 0 else sys.maxsize
+    label = f"{name}:"
+    pieces = _fold_pieces(text, utf8=utf8, first_room=limit - len(label))
+    whole = "".join(space + word for space, word in pieces)
+    if len(whole) <= limit:  # (all of it goes to one line, this one or the next)
+        pieces = [(" ", whole[1:])]
+    lines: list[str] = []
+    line = label
+    for space, word in pieces:
+        size = len(line) + len(space) + len(word)
+        # (a first word that is too long for the next line as well stays behind the name)
+        if size > limit and (line != label or len(word) < limit or size > _MAX_LINE):
+            lines.append(line + space[:-1])
+            line = space[-1] + word
+        else:
+            line += space + word
+    lines.append(line)
+    return linesep.join(lines) + linesep
+
+
 def _address_wire(pairs: list[tuple[str, str]], *, utf8: bool) -> str:
     """An address list as it goes on the wire when it has non-ASCII text in it: the display NAME
     is encoded (or quoted), never the quotes or the address -- folding the whole value as text
@@ -1441,7 +1493,7 @@ class _LinearHeader:
 
 
 class _LinearUnstructured(_LinearHeader):
-    """Any header with free text (``Subject``, ``References``, ``X-*``): encoded words decoded."""
+    """Any header with free text (``Subject``, ``Comments``, ``X-*``): encoded words decoded."""
 
     _wrap_long = True
 
@@ -1597,6 +1649,46 @@ class _LinearMessageId(_LinearHeader):
     @classmethod
     def decode(cls, value: str) -> str:
         return value.strip()
+
+
+class _LinearIdentifiers(_LinearHeader):
+    """A field of identifiers (:data:`IDENTIFIER_FIELDS`), whatever its length. Whoever reads one
+    compares it with the ids of the messages or files they have, so it must come and go as it is.
+
+    **Read** as the text of the field, a word that is an encoded word decoded. They have no place
+    here (RFC 2047 section 5), but this server used to write long ids that way, and so do others:
+    the drafts and Sent copies it stored hold them, and the answers to those mails quote them. What
+    looks like one inside an identifier is its text.
+
+    **Written** folded at white space alone (:func:`fold_identifiers`). A word that is too long
+    for a line of 78 characters is made into encoded words by the standard library
+    (python/cpython#79986) and, in free text, by :func:`fold_text`. The ids of Microsoft 365,
+    Outlook.com and Amazon SES are all that long, so an answer to such a mail named nothing, and
+    started a conversation of its own at the other side."""
+
+    @classmethod
+    def decode(cls, value: str) -> str:
+        return _NOT_WIRE.sub(" ", decode_unstructured(value, at_word_start=True)).strip()
+
+    def fold(self, *, policy: EmailPolicy) -> str:
+        return fold_identifiers(
+            self.name,  # ty: ignore[unresolved-attribute]
+            self.decode(self._raw),
+            max_line_length=policy.max_line_length or 0,
+            linesep=policy.linesep,
+            utf8=policy.utf8,
+        )
+
+
+class _LinearContentId(_LinearIdentifiers):
+    """The ``Content-ID`` of a part: the text of the mail shows a picture by it. PHPMailer (many
+    shops and contact forms) encodes one that is long or beyond ASCII, inside the brackets and in
+    several words if it must, ``<=?us-ascii?Q?first?= =?us-ascii?Q?second?=>``, and writes the plain
+    one into the text. So every encoded word is decoded, wherever it is."""
+
+    @classmethod
+    def decode(cls, value: str) -> str:
+        return _NOT_WIRE.sub(" ", decode_unstructured(value)).strip()
 
 
 class _LinearAddresses(_LinearHeader):
@@ -1809,13 +1901,21 @@ _STDLIB_HEADERS = _DATE_HEADERS
 #: limited to 32 KB): above this many characters they are read by the linear reader.
 SHORT_HEADER_CHARS = 64
 _SHORT_HEADERS = frozenset({"mime-version", "content-transfer-encoding"})
+#: The fields that hold identifiers: of a message (RFC 5322 sections 3.6.4 and 3.6.6, RFC 8098
+#: section 3.2.5), of a part (RFC 2045 section 7) and Exchange's of a conversation ([MS-OXCMAIL]
+#: 2.2.3.2.8). Read and written by :class:`_LinearIdentifiers` at every length.
+IDENTIFIER_FIELDS = frozenset(
+    {"in-reply-to", "references", "resent-message-id", "original-message-id", "content-id"}
+    | {"thread-index"}
+)
 
 
 class BoundedHeaderRegistry(HeaderRegistry):
     """``HeaderRegistry`` that reads a long value with the linear reader (see the module doc).
 
     A value of at most :data:`LINEAR_READ_CHARS` characters -- every ordinary header -- goes
-    through exactly the stdlib class it always did. With a ``budget`` (what :func:`parse_bytes`
+    through exactly the stdlib class it always did, but for the fields of identifiers
+    (:data:`IDENTIFIER_FIELDS`). With a ``budget`` (what :func:`parse_bytes`
     gives each message it parses) the registry also remembers every header it has built (up to
     :data:`_MEMO_ENTRIES` of them: :attr:`forgot` says it ran out of room), so a header read
     twenty times is parsed once, and stops handing values to the stdlib parser once ``budget``
@@ -1873,6 +1973,8 @@ class BoundedHeaderRegistry(HeaderRegistry):
             kind = _LinearParameters
         elif lowered == "message-id":
             kind = _LinearMessageId
+        elif lowered in IDENTIFIER_FIELDS:
+            kind = _LinearContentId if lowered == "content-id" else _LinearIdentifiers
         elif lowered in _DATE_HEADERS:
             kind = _LinearDate
         elif lowered == "mime-version":
@@ -1909,6 +2011,8 @@ class BoundedHeaderRegistry(HeaderRegistry):
         threshold = LINEAR_READ_CHARS
         if name.lower() in _SHORT_HEADERS:
             threshold = min(threshold, SHORT_HEADER_CHARS)
+        elif name.lower() in IDENTIFIER_FIELDS:
+            threshold = -1
         if made is not None and (
             size > threshold or (self._budget is not None and size > self._budget)
         ):
