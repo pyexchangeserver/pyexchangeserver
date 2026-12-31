@@ -1001,10 +1001,10 @@
           data.append(name, value);
         }
         // The header of the file's own part does not carry a name faithfully (a quote in it goes
-        // as %22), so the part has a fixed one.
+        // as %22), so the name goes up in a field of its own.
         data.append("file_name", file.name);
         data.append("file_type", file.type);
-        data.append("file", file, "file");
+        data.append("file", file);
         const request = new XMLHttpRequest();
         let timer = null;
         const end = (answer) => {

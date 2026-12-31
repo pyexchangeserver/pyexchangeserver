@@ -172,7 +172,7 @@ class Composer:
                     data.add_field(
                         name,
                         self.contents[value["token"]],
-                        filename=value["name"],
+                        filename=value["name"].replace('"', "%22"),  # (as the browsers do)
                         content_type=value["type"] or "application/octet-stream",
                     )
                 else:

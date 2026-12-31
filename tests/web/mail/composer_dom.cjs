@@ -365,7 +365,7 @@ class FormData {
   append(name, value, filename) {
     this.fields.push(
       value instanceof File
-        ? [name, { token: value.token, name: filename, type: value.type }]
+        ? [name, { token: value.token, name: filename ?? value.name, type: value.type }]
         : [name, String(value)],
     );
   }

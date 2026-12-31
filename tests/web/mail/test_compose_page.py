@@ -103,14 +103,15 @@ async def test_a_mail_with_a_file_is_written_saved_and_sent(mail_web) -> None:
 
 
 async def test_the_name_and_the_type_of_a_file_go_up_in_fields_of_their_own(mail_web) -> None:
-    """What a browser does to a name in the header of the file's part cannot be undone."""
+    """What a browser does to a name in the header of the file's part cannot be undone. (It is there
+    as well: a server that was set back to the version before reads it nowhere else.)"""
     harness, mail = mail_web
     name = '24" monitor; new; "best".pdf'
     async with composer(harness) as page:
         await page.to(FAR)
         await page.attach((name, b"%PDF"), kind="application/pdf")
         (upload,) = page.posted(ATTACH)
-        assert upload.parts[-1][0] == "file" and upload.parts[-1][1]["name"] == "file"
+        assert upload.parts[-1][0] == "file" and upload.parts[-1][1]["name"] == name
         assert (upload.fields["file_name"], upload.fields["file_type"]) == (name, "application/pdf")
         assert page.attached == [name]
     assert stored(mail)[0]["files"] == [name]
