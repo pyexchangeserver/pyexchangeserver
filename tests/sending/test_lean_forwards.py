@@ -482,7 +482,10 @@ def original_message(kind: str) -> tuple[bytes, list[F]]:
 
 #: key -> the digest of the bytes (or the bytes and envelope) a composer makes for a case, recorded
 #: 2026-11-07 from the output of the code before the lean composers, which they were
-#: proven byte-equal to (the verbatim copies of that code are retired).
+#: proven byte-equal to (the verbatim copies of that code are retired). The ``response:`` lines and
+#: ``forward blob io`` were recorded again on 2026-12-30, when the lines above the quoted text
+#: began to name people as people read them: ``From: Alice A. <...>`` and ``Cc: Erin, E. <...>``,
+#: which had the quotes a header needs. Nothing else in those messages changed.
 GOLDEN: dict[str, str] = {
     "compose: no files": "321b1454b9fe9119620c00ad",
     "compose: one file": "efa11381a4979b2751da4d9a",
@@ -532,25 +535,25 @@ GOLDEN: dict[str, str] = {
     "inline S: no attachments": "9e872b16b6c93a456b1a4bd2",
     "inline S: 3 MiB": "fa5008cff004287eb6f8e4bc",
     "from reading alone": "85531dd4ec51027ca002df5f",
-    "response: forward, no files": "069e3543136a2bd21e7753a9",
-    "response: forward, one file": "37185b7aaac6f025211ccc07",
-    "response: forward, nine files": "1ec61788d9c4ec42699214a6",
-    "response: forward, an empty file": "4ef58b86c0690e1eb961a168",
-    "response: forward, the edges of a line": "e5a510ef1ae4cc48a8ea82e9",
-    "response: forward, the edges of a piece": "2551f6173820fd2387d04c89",
-    "response: forward, 3 MiB": "f4e809a2b25b3adcc7188265",
-    "response: forward, inline parts": "0568baa603d04501edd842e6",
-    "response: forward, names": "7d89545733f0a7e0425e9c5e",
-    "response: forward, types": "d53da5d5034cac2580cb2971",
-    "response: forward, types the generator writes as they stand": "4291d0176ad28914ab950d08",
-    "response: forward, nine files, an HTML original": "bb32463bd1fee64b321b6c37",
-    "response: forward, inline parts, an HTML original and HTML new text": "916d79958ab751df5356e7d3",  # noqa: E501
-    "response: forward, nine files, plain new text, Cc, Bcc and a receipt": "9e5f99a9ad6a892c181d9346",  # noqa: E501
+    "response: forward, no files": "0e2df19fc238c7545fb52c19",
+    "response: forward, one file": "a6b5658e33e6dfa256b20b64",
+    "response: forward, nine files": "768409746dfa9930de5009f4",
+    "response: forward, an empty file": "9e7b392960fb5c823c5908b7",
+    "response: forward, the edges of a line": "62722d8c82f29814142dd393",
+    "response: forward, the edges of a piece": "22e6a0d52d16b0086e264a05",
+    "response: forward, 3 MiB": "87c70e3fc37221a239715b39",
+    "response: forward, inline parts": "72a4c663b4396a2ad89ac366",
+    "response: forward, names": "6a17f65ad26c258687224ae7",
+    "response: forward, types": "b56adc36ce3a13c675fa73b0",
+    "response: forward, types the generator writes as they stand": "a7ed54064d62b4c5192d1b2e",
+    "response: forward, nine files, an HTML original": "dea06bba73b12d4b6097d422",
+    "response: forward, inline parts, an HTML original and HTML new text": "6b80d78c902993847dd8dd17",  # noqa: E501
+    "response: forward, nine files, plain new text, Cc, Bcc and a receipt": "ab39ccf4cf0bd63bb03eae61",  # noqa: E501
     "response: forward, one file, a whole body and a subject": "d9172b38cc4b752f7020d782",
-    "response: forward, nine files, ordinals against the order of the rows": "61c37a7c73c8978235b12fae",  # noqa: E501
-    "response: reply, nine files (a reply carries none)": "0922cd6dd2992efde387c6f5",
-    "response: reply all, inline parts (a reply carries none)": "b48b6f1b96862e8cd2d70129",
-    "forward blob io": "c3cbc965b1b8f92a2adf0841",
+    "response: forward, nine files, ordinals against the order of the rows": "ee9fa5b7ec601616e04a14fc",  # noqa: E501
+    "response: reply, nine files (a reply carries none)": "96a34ab73f88d5a6f3b91478",
+    "response: reply all, inline parts (a reply carries none)": "f1fbf3ab0a397cfdb2db2137",
+    "forward blob io": "561a865bd5d29d1e84ef4a27",
     "createitem: no files": "8b6340b2c66d19e8cecccab2",
     "createitem: one file": "c5679efe2f327d503a587c81",
     "createitem: nine files": "0887819879b5fa3b3cf0c31b",

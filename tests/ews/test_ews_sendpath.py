@@ -1435,6 +1435,48 @@ async def test_a_clients_draft_keeps_its_own_ids_when_it_is_edited(ews: Fixture)
     assert raw_part_fields(wire, "Content-ID") == [f"<{cid}>"]
 
 
+@pytest.mark.parametrize("element", ["ReplyToItem", "ForwardItem"])
+@pytest.mark.parametrize("new_text", ["Text", "HTML"])
+async def test_the_lines_above_the_quoted_text_name_people_as_people_read_them(
+    ews: Fixture, element: str, new_text: str
+) -> None:
+    """They held the names in the way of a header, ``=?utf-8?b?...?=`` for one with an accent. A
+    line break in a name makes no line of its own."""
+    factory, client = ews
+    c = make_client(client)
+    mail = letter(
+        "From: =?utf-8?q?Zo=C3=AB_Doe?= <far@example.net>",
+        f'To: {OWNER}, "Doe, Jane" <jane@example.net>',
+        "Cc: =?utf-8?b?5p2O5piO?= <li@example.net>,",
+        " =?utf-8?q?Eve=0D=0AFrom=3A_Ren=C3=A9?= <eve@example.net>",
+        "Message-ID: <names@example.net>",
+    )
+    original_id = deliver_raw(factory, mail)
+
+    message = await respond(
+        c,
+        element,
+        original_id,
+        f"<t:ToRecipients>{mailboxes('ann@example.net')}</t:ToRecipients>"
+        f'<t:NewBodyContent BodyType="{new_text}">see</t:NewBodyContent>',
+    )
+
+    assert code_of(message) == "NoError"
+    text = body_text(await mime_of(c, item_id_of(message)))
+    shown = {
+        "From": "Zoë Doe <far@example.net>",
+        "To": f"{OWNER}; Doe, Jane <jane@example.net>",
+        "Cc": "李明 <li@example.net>; Eve From: René <eve@example.net>",
+    }
+    for label, people in shown.items():
+        line = (
+            f"<b>{label}:</b> {escape(people)}<br>"
+            if new_text == "HTML"
+            else f"{label}: {people}\n"
+        )
+        assert line in text, label
+
+
 async def test_k30_reply_all_to_item_answers_everyone_but_the_caller(ews: Fixture) -> None:
     factory, client = ews
     c = make_client(client)

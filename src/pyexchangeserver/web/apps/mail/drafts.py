@@ -136,6 +136,7 @@ from ....content.mime import (
     format_address,
     header_section,
     part_text,
+    readable_address,
 )
 from ....content.reading import MessageReading
 from ....content.textconv import html_to_text, text_to_html
@@ -235,7 +236,13 @@ class Person:
 
     @property
     def formatted(self) -> str:
+        """The person in a header field: a name beyond ASCII is encoded, one with a comma quoted."""
         return format_address(header_safe(self.name), self.address) if self.name else self.address
+
+    @property
+    def text(self) -> str:
+        """The person as people read it, in the text of a mail and on the page."""
+        return readable_address(header_safe(self.name), self.address)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +256,10 @@ class Identity:
     @property
     def formatted(self) -> str:
         return Person(self.name, self.address).formatted
+
+    @property
+    def text(self) -> str:
+        return Person(self.name, self.address).text
 
 
 def identities(session: Session, user_id: int) -> tuple[Identity, ...]:
@@ -414,11 +425,11 @@ def _prefix(subject: str, *words: str) -> str:
 
 
 def _person_line(person: Person) -> str:
-    return html_lib.escape(person.formatted)
+    return html_lib.escape(person.text)
 
 
 def _address_list(people: Sequence[Person]) -> str:
-    return html_lib.escape(", ".join(p.formatted for p in people))
+    return html_lib.escape(", ".join(p.text for p in people))
 
 
 def _original(session: Session, mailbox_id: int, mid: int) -> Item | None:

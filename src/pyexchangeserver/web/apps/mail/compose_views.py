@@ -193,7 +193,7 @@ def _chosen_identity(seed: ComposeSeed) -> str:
     )
     if chosen is None and seed.identities:
         chosen = seed.identities[0]
-    return chosen.formatted if chosen is not None else ""
+    return chosen.text if chosen is not None else ""
 
 
 def compose_panel(
@@ -206,9 +206,7 @@ def compose_panel(
     is the user's time zone, which Send later asks the time in."""
     has_extra = bool(seed.cc or seed.bcc)
     from_options = [
-        option(value=i.address, selected=i.address.casefold() == seed.sender.casefold())[
-            i.formatted
-        ]
+        option(value=i.address, selected=i.address.casefold() == seed.sender.casefold())[i.text]
         for i in seed.identities
     ]
     files = [_attachment(seed.mid, a_.number, a_.name, a_.size) for a_ in seed.attachments]

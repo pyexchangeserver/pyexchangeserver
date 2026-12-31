@@ -84,7 +84,7 @@ class ParsedAddress:
     address: str
 
     def formatted(self) -> str:
-        return f"{self.name} <{self.address}>" if self.name else self.address
+        return readable_address(self.name, self.address)
 
 
 @dataclass(slots=True)
@@ -188,9 +188,15 @@ def header_safe(value: str) -> str:
     return HEADER_CONTROLS.sub("", text).strip()
 
 
+def readable_address(name: str, address: str) -> str:
+    """``Name <address>`` as people read it, for the text of a mail or a page. A header field takes
+    :func:`format_address`, which writes a name beyond ASCII in the code of a header."""
+    return f"{name} <{address}>" if name else address
+
+
 def format_address(name: str, address: str) -> str:
-    """``Name <address>`` as ``email.utils.formataddr`` writes it, and the address as it is when
-    that is not ASCII.
+    """``Name <address>`` for a header field, as ``email.utils.formataddr`` writes it, and the
+    address as it is when that is not ASCII. (In a text it is :func:`readable_address`.)
 
     ``formataddr`` quotes a display name holding specials and RFC 2047-encodes a non-ASCII one, but
     it refuses a non-ASCII address with a ``UnicodeEncodeError``. Such an address is no fault of a

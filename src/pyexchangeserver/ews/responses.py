@@ -42,7 +42,7 @@ from ..compose import (
 )
 from ..content.conversation import message_id_tokens, thread_topic
 from ..content.headerguard import DEFAULT_POLICY
-from ..content.mime import fit_addresses
+from ..content.mime import fit_addresses, readable_address
 from ..content.textconv import html_to_text, text_to_html
 from ..meetings import own_addresses
 from ..outgoing import DraftSizes, DraftSnapshot, draft_from_snapshot, read_draft_snapshot
@@ -121,7 +121,7 @@ def _header_block(original: Item) -> list[tuple[str, str]]:
 
     def joined(kind: RecipientType) -> str:
         return "; ".join(
-            format_address(name, address) if name else address
+            readable_address(header_safe(name), address)
             for name, address in _addresses(_rows(original, kind))
         )
 

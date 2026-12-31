@@ -195,7 +195,10 @@ def ormloads(seen: list[str]) -> list[str]:
 #: differs.
 GOLDEN_DIR = os.environ.get("PYX_GOLDEN_DIR")
 
-#: (path, shape) -> the digest of the dump of the code before the item (080f1e0).
+#: (path, shape) -> the digest of the dump of the code before the item (080f1e0). The four of a
+#: reply or a forward of the message with 8-bit headers were recorded again on 2026-12-31, when the
+#: line above the quoted text began to say ``From: José <...>``, where it had said
+#: ``From: =?utf-8?b?Sm9zw6k=?= <...>``. Nothing else in those dumps changed.
 GOLDEN19: dict[tuple[str, str], str] = {
     ("eas_forwardees", "a body of another type"): "e61871a6b3318b1cbb919caa",
     ("eas_forwardees", "a comment of 300 KiB"): "43af0e90172944c53d584689",
@@ -223,7 +226,7 @@ GOLDEN19: dict[tuple[str, str], str] = {
     ("ews_forward_local_saved", "a plain note"): "af312c428a2d08b5b694c649",
     ("ews_forward_local_saved", "html with inline images"): "bbab7e15cb0f794a2175ba2a",
     ("ews_forward_local_saved", "nine large photos with References"): "897c607d881f156f5792fde9",
-    ("ews_forward_saved", "8-bit headers"): "36ba318d772bbbb3d9c8e9f4",
+    ("ews_forward_saved", "8-bit headers"): "767af9d3fcd8550894e0e7bc",
     ("ews_forward_saved", "a calendar request"): "c568295262ecb9216ca171d3",
     ("ews_forward_saved", "a header block of 140000 bytes"): "2da4e9967c3961c5b71fe4b2",
     ("ews_forward_saved", "a header block of 65536 bytes"): "14d9fd85c886ab18aa7f30c2",
@@ -249,7 +252,7 @@ GOLDEN19: dict[tuple[str, str], str] = {
     ("ews_forward_saveonly", "a plain note"): "95b7e2c8e5a1d9bde81cc0a1",
     ("ews_forward_saveonly", "html with inline images"): "2fe629da49f09ff1368bc9b4",
     ("ews_forward_saveonly", "nine large photos with References"): "733cffd6c9e87718a1c30db0",
-    ("ews_forward_sendonly", "8-bit headers"): "b44d1af24dcacc71c9146cc0",
+    ("ews_forward_sendonly", "8-bit headers"): "59c75ce7d2738b78e52dbfcc",
     ("ews_forward_sendonly", "a calendar request"): "0553f47033ad56ed674c0fde",
     ("ews_forward_sendonly", "a header block of 140000 bytes"): "7e37c6e8c74a62210401b854",
     ("ews_forward_sendonly", "a header block of 65536 bytes"): "78623061851f8acfcdaad408",
@@ -273,7 +276,7 @@ GOLDEN19: dict[tuple[str, str], str] = {
     ("ews_forward_sendonly", "nine large photos"): "3c8617e6deaaa27ac84c6014",
     ("ews_forward_sendonly", "nine large photos with References"): "33188023f6799b25f62f6a0d",
     ("ews_forward_sendonly", "nine small photos"): "9d1408c3451fdaa98062d722",
-    ("ews_reply_saved", "8-bit headers"): "d044288541578061a31d0913",
+    ("ews_reply_saved", "8-bit headers"): "df684f3d5ffa28ca1e7163e4",
     ("ews_reply_saved", "a calendar request"): "fd9cb184e1f4ebcb8cb2a4a1",
     ("ews_reply_saved", "a header block of 140000 bytes"): "02543672b83d7ca079e0ae16",
     ("ews_reply_saved", "a header block of 65536 bytes"): "1fb33889c9069c7cb4fd1acb",
@@ -304,7 +307,7 @@ GOLDEN19: dict[tuple[str, str], str] = {
     ("ews_reply_saveonly", "a plain note"): "d6dfd5f55ce3f3fe2b4612b4",
     ("ews_reply_saveonly", "html with inline images"): "999e32e5ef863c76cc69ac00",
     ("ews_reply_saveonly", "nine large photos with References"): "e03be28aebd86ddafb5f3369",
-    ("ews_reply_sendonly", "8-bit headers"): "f0e3e4681f35c933070fd5ee",
+    ("ews_reply_sendonly", "8-bit headers"): "26a33653623365540bb8bde7",
     ("ews_reply_sendonly", "a calendar request"): "3731e74c97d91308a1cb848e",
     ("ews_reply_sendonly", "a header block of 140000 bytes"): "4d6fea06430fc735f54f5342",
     ("ews_reply_sendonly", "a header block of 65536 bytes"): "daad62d090e628b0e8b57c22",

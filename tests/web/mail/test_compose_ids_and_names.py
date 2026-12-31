@@ -1,5 +1,5 @@
 """What an answer written in webmail says of the mail it answers: the ids that join it to its
-conversation in the other person's mail program.
+conversation in the other person's mail program, and the names of the people as people read them.
 
 The ids are compared as they stand in the message that is sent (``raw_fields``: nothing decoded).
 The page is asked for and its form posted, as ``compose.js`` does.
@@ -20,6 +20,7 @@ from pyexchangeserver.store import (
     OutboundMessage,
     SpecialFolder,
     session_scope,
+    user_by_address,
 )
 from pyexchangeserver.web.apps.mail import drafts
 from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, OUTLOOK_ID, raw_fields
@@ -30,11 +31,11 @@ from .test_compose import form, post, stored_draft
 FAR = "far@example.net"
 
 
-def letter(message_id: str, *, references: str = "") -> bytes:
+def letter(message_id: str, *, sender: str = f"Carol <{FAR}>", references: str = "") -> bytes:
     """A mail as it came, its id on one line however long it is."""
     thread = f"References: {references}\r\n" if references else ""
     return (
-        f"From: Carol <{FAR}>\r\nTo: alice@example.invalid\r\nSubject: Offer\r\n"
+        f"From: {sender}\r\nTo: alice@example.invalid\r\nSubject: Offer\r\n"
         f"Date: Mon, 21 Dec 2026 10:00:00 +0000\r\nMessage-ID: {message_id}\r\n{thread}\r\n"
         "Is Monday fine?\r\n"
     ).encode()
@@ -74,6 +75,11 @@ def conversation_of(mail: Mail, mid: int) -> str | None:
         return session.scalar(
             select(Item.conversation_id).where(Item.mailbox_id == mail.mailbox_id, Item.mid == mid)
         )
+
+
+# --------------------------------------------------------------------------- #
+# The ids
+# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -215,3 +221,83 @@ async def test_a_reopened_reply_keeps_its_ids(mail_web) -> None:
     assert "Tuesday" in after["body"]
     assert raw_fields(after["mime"], "In-Reply-To") == [MICROSOFT_365_ID]
     assert raw_fields(after["mime"], "References") == [MICROSOFT_365_ID]
+
+
+# --------------------------------------------------------------------------- #
+# The names
+# --------------------------------------------------------------------------- #
+
+#: A name as it is in the store, and as the header of the mail that brought it writes it.
+NAMES = {
+    "Zoë Doe": "=?utf-8?q?Zo=C3=AB_Doe?=",
+    "李明": "=?utf-8?b?5p2O5piO?=",
+    "Doe, Jane": '"Doe, Jane"',
+    "Carol Example": "Carol Example",
+}
+
+
+@pytest.mark.parametrize("name", list(NAMES))
+async def test_the_text_of_an_answer_names_people_as_people_read_them(mail_web, name: str) -> None:
+    """The line above the quoted text said ``=?utf-8?b?...?= <far@example.net> wrote:``, on the
+    page and in the mail that went out, for every name beyond ASCII."""
+    harness, mail = mail_web
+    mid = mail.deliver(letter("<n1@remote.example>", sender=f"{NAMES[name]} <{FAR}>"))
+    page = await panel(harness, f"reply={mid}")
+    quoted = lxml_html.fromstring(page.xpath('//textarea[@id="compose-initial"]')[0].text)
+    assert f", {name} <{FAR}> wrote:" in quoted.text_content()
+    recipient = f"{name} <{FAR}>" if "," not in name else FAR
+    sent = await post(harness, "/mail/compose/send", answer_form(page, to=[recipient]))
+    assert (await sent.json())["sent"]
+    wire = went_out(harness)
+    assert wire.count(b"wrote:") == 2  # the plain text and the HTML
+    body = wire.partition(b"\r\n\r\n")[2]
+    assert b"=?utf-8?" not in body
+    # ... and in the header the name goes on being written in the way of a header
+    (to,) = raw_fields(wire, "To")
+    assert to.isascii() and FAR in to and (name.isascii() or "=?utf-8?" in to)
+
+
+async def test_a_forward_names_people_as_people_read_them(mail_web) -> None:
+    harness, mail = mail_web
+    zoe, li, jane, carol = NAMES
+    raw = (
+        f"From: {NAMES[zoe]} <{FAR}>\r\nTo: {NAMES[li]} <li@example.net>,\r\n"
+        f" {NAMES[jane]} <jane@example.net>, alice@example.invalid\r\n"
+        f"Cc: {NAMES[carol]} <carol@example.net>, {NAMES[li]} <two@example.net>\r\n"
+        "Subject: Offer\r\nMessage-ID: <n2@remote.example>\r\n\r\nhello\r\n"
+    ).encode()
+    page = await panel(harness, f"forward={mail.deliver(raw)}")
+    text = page.xpath('//textarea[@id="compose-initial"]')[0].text
+    lines = [div.text_content() for div in lxml_html.fromstring(text).xpath("//blockquote/div")]
+    assert f"From: {zoe} <{FAR}>" in lines
+    assert f"To: {li} <li@example.net>, {jane} <jane@example.net>, alice@example.invalid" in lines
+    assert f"Cc: {carol} <carol@example.net>, {li} <two@example.net>" in lines
+
+
+async def test_the_from_menu_shows_the_users_own_name(mail_web) -> None:
+    harness, _mail = mail_web
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, "alice@example.invalid")
+        assert user is not None
+        user.display_name = "Zoë Doe"
+    page = await panel(harness, "to=bob@example.net")
+    shown = "Zoë Doe <alice@example.invalid>"
+    assert page.xpath('//select[@id="compose-from"]/option/text()') == [shown]
+    (more,) = page.xpath('//button[contains(@class, "compose-more")]')
+    assert more.text_content() == f"Cc/Bcc, From: {shown}"
+    # ... and the mail is from that name, written in the way of a header
+    sent = await post(harness, "/mail/compose/send", answer_form(page, to=["bob@example.net"]))
+    assert (await sent.json())["sent"]
+    (sender,) = raw_fields(went_out(harness), "From")
+    assert sender.startswith("=?utf-8?") and sender.endswith("<alice@example.invalid>")
+
+
+async def test_a_name_cannot_put_markup_into_the_quote(mail_web) -> None:
+    harness, mail = mail_web
+    sender = f'"<img src=x onerror=a()> &amp; Co" <{FAR}>'
+    page = await panel(
+        harness, f"reply={mail.deliver(letter('<n3@remote.example>', sender=sender))}"
+    )
+    text = page.xpath('//textarea[@id="compose-initial"]')[0].text
+    assert "&lt;img src=x onerror=a()&gt; &amp;amp; Co &lt;far@example.net&gt; wrote:" in text
+    assert not lxml_html.fromstring(text).xpath("//img")
