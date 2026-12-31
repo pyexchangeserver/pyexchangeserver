@@ -169,6 +169,11 @@ class Mail:
             return self.item(session, mid).is_read
 
 
+def tomorrow() -> str:
+    """A time for Send later, as its dialog gives it."""
+    return (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M")
+
+
 def mids_in(mail: Mail, role) -> list[int]:  # noqa: ANN001
     """The ``mid`` of every message in a role folder, oldest first."""
     with session_scope(mail.harness.factory) as session:

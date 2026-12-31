@@ -1232,12 +1232,12 @@ def _stored(item: Item, key: str) -> str | None:
 def _resolve(
     session: Session,
     mailbox_id: int,
-    data: DraftData,
+    compose_id: str,
     mid: int | None,
 ) -> tuple[Item | None, DraftOutcome | None]:
     """The draft this save is for, or the outcome that says why there is none."""
     domain = primary_domain(session, mailbox_id)
-    message_id = web_message_id(data.compose_id, domain)
+    message_id = web_message_id(compose_id, domain)
     if mid is not None:
         item = find_draft(session, mailbox_id, mid)
         if item is not None:
@@ -1368,7 +1368,7 @@ def read_save(
     ``snapshot`` False is how the routes read: the draft is not read, only weighed
     (``SaveFacts.size``), because it is read by :func:`plan_saved` once the save holds its
     large-message slot, and a save waiting for one holds nothing."""
-    item, early = _resolve(session, mailbox_id, data, mid)
+    item, early = _resolve(session, mailbox_id, data.compose_id, mid)
     if early is not None:
         return SaveFacts(outcome=early)
     identity = _identity_for(identities(session, user_id), data.sender)
@@ -1569,7 +1569,7 @@ def write_save(
     the plan for the draft as it is now. Anything that moved since the read is dealt with as it
     always was, in this transaction: the MIME is composed here, a forward's files are copied from
     the original as it is now."""
-    item, early = _resolve(session, mailbox_id, data, mid)
+    item, early = _resolve(session, mailbox_id, data.compose_id, mid)
     if early is not None:
         return early
     identity = _identity_for(identities(session, user_id), data.sender)
@@ -1668,10 +1668,29 @@ def _over_cap(count: int, cap: int) -> str:
     return f"{files} not fit: a message can carry {megabytes} MB of attachments."
 
 
-def discard_draft(session: Session, mailbox_id: int, mid: int) -> bool:
-    """Delete a draft for good ("Don't Save" on a message that was only ever a draft here)."""
-    item = find_draft(session, mailbox_id, mid)
+def draft_state(
+    session: Session, mailbox_id: int, compose_id: str, mid: int | None, change_number: int | None
+) -> DraftOutcome:
+    """The draft as it is, for a request that changes nothing: ``ok`` with its files, ``conflict``
+    when it has changed since ``change_number``, ``sent`` or ``gone``."""
+    item, early = _resolve(session, mailbox_id, compose_id, mid)
+    if early is not None:
+        return early
     if item is None:
+        return DraftOutcome("gone")
+    return _stale(item, change_number) or DraftOutcome(
+        "ok", item.mid, item.change_number, attachments=_attachment_infos(item)
+    )
+
+
+def discard_draft(
+    session: Session, mailbox_id: int, mid: int, change_number: int | None = None
+) -> bool:
+    """Delete a draft for good ("Don't Save" on a message that was only ever a draft here). False
+    when there is none, or when it has changed since ``change_number``: what was written on
+    another device meanwhile stays."""
+    item = find_draft(session, mailbox_id, mid)
+    if item is None or _stale(item, change_number) is not None:
         return False
     delete_item(session, item)
     return True
@@ -2244,6 +2263,9 @@ class SendOutcome:
     #: session, so they come out here, for :func:`compose_recorded_sends`. Not part of the answer:
     #: neither compared nor shown (each holds the message).
     recorded: tuple[PendingSend, ...] = field(default=(), compare=False, repr=False)
+    #: The draft as the save before the Send left it. A refusal hands it to the page, which would
+    #: take its own save for somebody else's otherwise.
+    saved: DraftOutcome | None = field(default=None, compare=False, repr=False)
 
 
 def _limits(config: Config | None) -> HeaderLimits:

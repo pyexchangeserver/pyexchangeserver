@@ -14,7 +14,8 @@
                                 ``file_type``, then ``file`` last), streamed with a byte counter;
                                 JSON
 ``POST /mail/compose/attach/remove``  ``mid``, ``number``, ``cn``; JSON
-``POST /mail/compose/discard``  ``mid``: delete a draft made in this compose (Don't Save); ``204``
+``POST /mail/compose/discard``  ``mid``, ``cn``: delete a draft made in this compose (Don't Save);
+                                ``204``, or ``409`` when it changed elsewhere and so was kept
 
 Save and send take: ``compose_id`` (the page's, 16-64 hex), ``mid`` and ``cn`` (the draft and its
 change number once it exists; ``cn`` is checked: ``409`` and the current ``cn`` when the draft
@@ -22,11 +23,19 @@ changed elsewhere, unless ``force=1``), ``from``, ``to`` / ``cc`` / ``bcc`` (rep
 ``body`` (the editor's HTML), ``in_reply_to``, ``references``, ``source`` (``102|103|104:<mid>``),
 ``forward`` (the original's mid) and ``forward_keep`` (its attachment numbers to take along).
 
+Every request also says whose it is: ``page``, a random name that one open panel gives itself (two
+windows can have one draft open, with one ``compose_id``), and ``step``, the number of the request,
+counting up. With them the server knows a page's own writes from somebody else's (:class:`_Turn`):
+a page whose last answer was lost comes with the change number from before its own write, and that
+is no conflict; a request that a later one has overtaken changes nothing. A page that was open
+before the server was updated sends neither, and is judged by ``cn`` alone.
+
 JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"sent": true`` when the message went, or
 had gone before; ``"note"`` when something the user should read came with the save), ``409
-{"conflict", "cn"}``, ``410 {"gone"}`` (the draft was deleted elsewhere: it is never made again
-from a request that names it, the page offers "Save as New Draft"), ``422 {"error"}``, ``413
-{"error"}`` (an upload over the cap).
+{"conflict", "cn"}`` (and ``"mid"``, when the request named no draft), ``410 {"gone"}`` (the draft
+was deleted elsewhere: it is never made again from a request that names it, the page offers "Save
+as New Draft"), ``422 {"error"}``, ``413 {"error"}`` (an upload over the cap). What is refused
+after a save has stored the draft has ``mid``, ``cn`` and ``attachments`` beside its ``error``.
 
 The recipients are bounded BEFORE they are parsed (``drafts.MAX_RECIPIENT_CHARS``) and parsed off
 the event loop, and so is the decoding of the urlencoded form itself (``MAX_FORM_BYTES``,
@@ -40,7 +49,7 @@ that checks again what the compute step relied on (``drafts`` has the three step
 browser's in-flight limit). The answers are those of the single transaction they replace. So do an
 upload and the removal of a file: the draft's new MIME is composed before the
 write, which used to compose it, from every file, under the write lock (``_attach`` and
-``post_remove_attachment``).
+``_remove``).
 
 A Send has a fourth step, after its write has returned. A local
 recipient's rule that forwards or replies is only RECORDED by the commit's delivery; the sends it
@@ -58,6 +67,9 @@ import mimetypes
 import re
 import tempfile
 import weakref
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
@@ -92,9 +104,9 @@ _FILE_PART = re.compile(r'form-data; name="file"; filename="([^"]*)"\Z')
 #: Uploads in flight across the server.
 MAX_UPLOADS = 2
 CHUNK = 64 * 1024
-#: Parts of one upload (``compose_id``, ``mid``, ``cn``, the file's name and type, ``file``): more
-#: is not our page. Every part is an insert into a dict and a read, so the count is bounded as well
-#: as the bytes.
+#: Parts of one upload (``compose_id``, ``page``, ``step``, ``mid``, ``cn``, the file's name and
+#: type, ``file``): more is not our page. Every part is an insert into a dict and a read, so the
+#: count is bounded as well as the bytes.
 MAX_PARTS = 12
 #: The longest value read from a form field of an upload (compose id, draft id, change number).
 FIELD_MAX = 200
@@ -106,6 +118,9 @@ NAME_FIELD_MAX = 1024
 MAX_FORM_BYTES = 8 * 1024 * 1024
 #: The most fields it may hold (a recipient per chip, and about a dozen others).
 MAX_FORM_FIELDS = 1000
+#: The open panels whose last write is remembered. The one that wrote longest ago is forgotten
+#: first, and is then judged by its change number alone, as every page is after a restart.
+MAX_PAGES = 1000
 
 
 @dataclass(slots=True)
@@ -151,6 +166,72 @@ def _stated_type(text: str) -> str:
     return text.split(";", 1)[0].strip().lower()
 
 
+@dataclass(frozen=True, slots=True)
+class _Step:
+    """Which request this is: the ``number`` it has among those of the open panel ``page`` (0: the
+    page is from before the server was updated, and does not say)."""
+
+    page: str
+    number: int
+
+    @classmethod
+    def of(cls, fields: Mapping[str, Any]) -> _Step:
+        page, number = str(fields.get("page", "")), parse_id(fields.get("step"))
+        return cls(page, number) if number and drafts.COMPOSE_ID.match(page) else cls("", 0)
+
+
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """What a page did last: the number of the request, the draft, and the change number the draft
+    had after it (``None``: the draft is gone, sent or thrown away)."""
+
+    number: int
+    mid: int | None
+    change_number: int | None
+
+
+class _Turn:
+    """One request of a page, while no other request of that page runs
+    (:meth:`ComposeRoutes._turn`)."""
+
+    def __init__(
+        self,
+        step: _Step,
+        key: tuple[int, str] | None = None,
+        pages: OrderedDict[tuple[int, str], _Written] | None = None,
+    ) -> None:
+        self._step, self._key, self._pages = step, key, pages
+        self.last = pages.get(key) if pages is not None and key is not None else None
+
+    @property
+    def late(self) -> bool:
+        """The draft has this request already (a browser repeats one when a connection breaks), or a
+        later one of the same page. It changes nothing: the user has gone on since."""
+        return self.last is not None and self._step.number <= self.last.number
+
+    @property
+    def repeated(self) -> bool:
+        return self.last is not None and self._step.number == self.last.number
+
+    def change_number(self, mid: int | None, posted: int | None) -> int | None:
+        """The change number the draft must still have. The page's own last write counts as known to
+        it, also when the answer that said so was lost, or when the page does not even know that
+        the draft was made."""
+        last = self.last
+        if last is None or last.change_number is None or mid not in (None, last.mid):
+            return posted
+        return max(posted or 0, last.change_number)
+
+    def wrote(self, mid: int | None, change_number: int | None) -> None:
+        """The draft has this request now."""
+        if self._pages is None or self._key is None:
+            return
+        self._pages[self._key] = _Written(self._step.number, mid, change_number)
+        self._pages.move_to_end(self._key)
+        while len(self._pages) > MAX_PAGES:
+            self._pages.popitem(last=False)
+
+
 def _json(payload: object, status: int = 200) -> web.Response:
     return web.json_response(payload, status=status)
 
@@ -162,21 +243,37 @@ def _attachments(outcome: DraftOutcome) -> list[dict[str, object]]:
     ]
 
 
-def _answer(outcome: DraftOutcome) -> web.Response:
+def _draft(outcome: DraftOutcome) -> dict[str, object]:
+    """The draft as the page has to know it for its next request."""
+    return {
+        "mid": outcome.mid,
+        "cn": outcome.change_number,
+        "attachments": _attachments(outcome),
+    }
+
+
+def _refusal(error: str, saved: DraftOutcome | None) -> web.Response:
+    """The answer to what was refused although the draft was ``saved`` before."""
+    known = _draft(saved) if saved is not None and saved.status == "ok" else {}
+    return _json({"error": error or "That did not work.", **known}, 422)
+
+
+def _answer(outcome: DraftOutcome, *, unnamed: bool = False) -> web.Response:
+    """``unnamed``: the request named no draft, so a conflict has to say which one there is (the
+    answer to the page's first save was lost)."""
     if outcome.status == "ok":
         return _json(
             {
                 "ok": True,
-                "mid": outcome.mid,
-                "cn": outcome.change_number,
-                "attachments": _attachments(outcome),
+                **_draft(outcome),
                 **({"note": outcome.note} if outcome.note else {}),
             }
         )
     if outcome.status == "sent":
         return _json({"ok": True, "sent": True})
     if outcome.status == "conflict":
-        return _json({"conflict": True, "cn": outcome.change_number}, 409)
+        which = {"mid": outcome.mid} if unnamed else {}
+        return _json({"conflict": True, "cn": outcome.change_number, **which}, 409)
     if outcome.status == "gone":
         return _json({"gone": True}, 410)
     return _json({"error": outcome.error or "That did not work."}, 422)
@@ -213,6 +310,37 @@ class ComposeRoutes:
         # Held weakly, like DbWork's semaphores: a compose nobody is sending takes its lock with it.
         self._send_locks: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = (
             weakref.WeakValueDictionary()
+        )
+        #: What each open panel did last, by mailbox and page; in memory alone, and bounded.
+        self._pages: OrderedDict[tuple[int, str], _Written] = OrderedDict()
+        self._page_locks: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+
+    @asynccontextmanager
+    async def _turn(self, info: SessionInfo, step: _Step) -> AsyncIterator[_Turn]:
+        """The turn of one request of a page. The page sends them one after the other, but what it
+        saves when it is left goes beside what runs, and one it has given up can still be under
+        way: here they wait for each other, so that what a page wrote is known when its next
+        request is judged."""
+        assert info.mailbox_id is not None
+        if not step.number:
+            yield _Turn(step)
+            return
+        key = (info.mailbox_id, step.page)
+        lock = self._page_locks.get(key)
+        if lock is None:
+            lock = self._page_locks[key] = asyncio.Lock()
+        async with lock:
+            yield _Turn(step, key, self._pages)
+
+    async def _present(
+        self, info: SessionInfo, compose_id: str, mid: int | None, turn: _Turn
+    ) -> DraftOutcome:
+        """The answer to a request that changes nothing (:attr:`_Turn.late`): the draft as it is."""
+        known = turn.last.change_number if turn.last is not None else None
+        return await self.dbwork.read(
+            drafts.draft_state, info.mailbox_id, compose_id, mid, known, key=info.id_hash
         )
 
     # -- the panel ------------------------------------------------------------------------------
@@ -271,7 +399,7 @@ class ComposeRoutes:
 
     async def _data(
         self, request: web.Request
-    ) -> tuple[DraftData, int | None, int | None, bool, list[str]] | web.Response:
+    ) -> tuple[DraftData, int | None, int | None, bool, list[str], _Step] | web.Response:
         info = session_of(request)
         form = await self._form(request, info.id_hash)
         if isinstance(form, web.Response):
@@ -317,30 +445,39 @@ class ComposeRoutes:
             parse_id(form.get("cn")),
             form.get("force") == "1",
             [*bad_to, *bad_cc, *bad_bcc],
+            _Step.of(form),
         )
 
     async def post_save(self, request: web.Request) -> web.Response:
         parsed = await self._data(request)
         if isinstance(parsed, web.Response):
             return parsed
-        data, mid, cn, force, _bad = parsed
+        data, mid, cn, force, _bad, step = parsed
         info = session_of(request)
-        assert info.mailbox_id is not None
-        return _answer(await self._save(info, data, mid=mid, cn=cn, force=force))
+        async with self._turn(info, step) as turn:
+            if turn.late:
+                outcome = await self._present(info, data.compose_id, mid, turn)
+            else:
+                outcome = await self._save_in_turn(info, data, turn, mid=mid, cn=cn, force=force)
+        return _answer(outcome, unnamed=mid is None)
 
     async def post_send(self, request: web.Request) -> web.Response:
         parsed = await self._data(request)
         if isinstance(parsed, web.Response):
             return parsed
-        data, mid, cn, force, bad = parsed
+        data, mid, cn, force, bad, step = parsed
         if bad:
             return _json({"error": f"“{bad[0]}” is not an e-mail address."}, 422)
         info = session_of(request)
-        assert info.mailbox_id is not None
-        outcome = await self._send(info, data, mid=mid, cn=cn, force=force)
+        async with self._turn(info, step) as turn:
+            outcome = await self._send(info, data, turn, mid=mid, cn=cn, force=force)
         if outcome.status in ("sent", "already"):
             return _json({"ok": True, "sent": True})
-        return _answer(DraftOutcome(outcome.status, None, outcome.change_number, outcome.error))
+        if outcome.status == "invalid":
+            return _refusal(outcome.error, outcome.saved)
+        which = outcome.saved.mid if outcome.saved is not None else None
+        left = DraftOutcome(outcome.status, which, outcome.change_number, outcome.error)
+        return _answer(left, unnamed=mid is None)
 
     async def post_schedule(self, request: web.Request) -> web.Response:
         """Send later: save what the page holds, check that it can be sent, and hold it until the
@@ -348,7 +485,7 @@ class ComposeRoutes:
         parsed = await self._data(request)
         if isinstance(parsed, web.Response):
             return parsed
-        data, mid, cn, force, bad = parsed
+        data, mid, cn, force, bad, step = parsed
         if bad:
             return _json({"error": f"“{bad[0]}” is not an e-mail address."}, 422)
         zone = request_zone(request)
@@ -367,7 +504,8 @@ class ComposeRoutes:
         lock = self._send_locks.get((info.mailbox_id, data.compose_id))
         if lock is None:
             lock = self._send_locks[(info.mailbox_id, data.compose_id)] = asyncio.Lock()
-        async with lock:  # (one at a time per compose, as a Send is)
+        # (one at a time per compose, as a Send is)
+        async with self._turn(info, step) as turn, lock:
             held_at = await self.dbwork.read(
                 already_scheduled, info.mailbox_id, data.compose_id, key=key
             )
@@ -383,12 +521,17 @@ class ComposeRoutes:
                 drafts.already_sent, info.mailbox_id, data.compose_id, key=key
             ):
                 return _json({"error": "This message was sent already."}, 422)
-            saved = await self._save(info, data, mid=mid, cn=cn, force=force, sending=True)
+            if turn.late:
+                draft = await self._present(info, data.compose_id, mid, turn)
+                return _refusal("This message was not scheduled. Try again.", draft)
+            saved = await self._save_in_turn(
+                info, data, turn, mid=mid, cn=cn, force=force, sending=True
+            )
             stop = drafts.after_save(saved)
             if stop is not None:
                 if stop.status in ("sent", "already"):
                     return _json({"error": "This message was sent already."}, 422)
-                return _answer(DraftOutcome(stop.status, None, stop.change_number, stop.error))
+                return _answer(saved, unnamed=mid is None)
             assert saved.mid is not None
             slot = LargeMessageSlot()
             # (the message is prepared as a Send prepares it, and dropped: to know it can go)
@@ -397,6 +540,8 @@ class ComposeRoutes:
             finally:
                 slot.release()
             if isinstance(checked, drafts.SendOutcome):
+                if checked.status == "invalid":
+                    return _refusal(checked.error, saved)
                 return _answer(
                     DraftOutcome(checked.status, None, checked.change_number, checked.error)
                 )
@@ -404,6 +549,10 @@ class ComposeRoutes:
             held = await self.dbwork.write(
                 schedule_draft, info.mailbox_id, saved.mid, due, config=self.config, key=key
             )
+            if held.status == "ok":
+                turn.wrote(None, None)
+        if held.status == "invalid":
+            return _refusal(held.error, saved)
         if held.status != "ok":
             return _answer(DraftOutcome(held.status, None, None, held.error))
         return _json(
@@ -413,6 +562,25 @@ class ComposeRoutes:
                 "when": long_date(due, zone, clock=request_prefs(request).clock),
             }
         )
+
+    async def _save_in_turn(
+        self,
+        info: SessionInfo,
+        data: DraftData,
+        turn: _Turn,
+        *,
+        mid: int | None,
+        cn: int | None,
+        force: bool,
+        sending: bool = False,
+    ) -> DraftOutcome:
+        """:meth:`_save` for a request that has its ``turn``: the page's own last write is no
+        conflict, and what is stored now is its last write."""
+        known = turn.change_number(mid, cn)
+        saved = await self._save(info, data, mid=mid, cn=known, force=force, sending=sending)
+        if saved.status == "ok":
+            turn.wrote(saved.mid, saved.change_number)
+        return saved
 
     async def _save(
         self,
@@ -505,7 +673,14 @@ class ComposeRoutes:
         return prepared
 
     async def _send(
-        self, info: SessionInfo, data: DraftData, *, mid: int | None, cn: int | None, force: bool
+        self,
+        info: SessionInfo,
+        data: DraftData,
+        turn: _Turn,
+        *,
+        mid: int | None,
+        cn: int | None,
+        force: bool,
     ) -> drafts.SendOutcome:
         """Save what the page holds, then send the draft as it is now: ``drafts.send_draft``'s
         steps, in the same order and with the same answers, each of the heavy ones before the
@@ -525,12 +700,13 @@ class ComposeRoutes:
         if lock is None:
             lock = self._send_locks[(info.mailbox_id, data.compose_id)] = asyncio.Lock()
         async with lock:
-            return await self._send_alone(info, data, mid=mid, cn=cn, force=force, key=key)
+            return await self._send_alone(info, data, turn, mid=mid, cn=cn, force=force, key=key)
 
     async def _send_alone(
         self,
         info: SessionInfo,
         data: DraftData,
+        turn: _Turn,
         *,
         mid: int | None,
         cn: int | None,
@@ -544,18 +720,24 @@ class ComposeRoutes:
         assert info.mailbox_id is not None
         if await self.dbwork.read(drafts.already_sent, info.mailbox_id, data.compose_id, key=key):
             return drafts.SendOutcome("already")
+        if turn.late:
+            draft = await self._present(info, data.compose_id, mid, turn)
+            error = "This message was not sent. Press Send again."
+            return drafts.SendOutcome("invalid", error, saved=draft)
         if not data.recipients:
             return drafts.SendOutcome("invalid", "Add at least one recipient.")
-        saved = await self._save(info, data, mid=mid, cn=cn, force=force, sending=True)
+        saved = await self._save_in_turn(
+            info, data, turn, mid=mid, cn=cn, force=force, sending=True
+        )
         stop = drafts.after_save(saved)
         if stop is not None:
-            return stop
+            return replace(stop, saved=saved)
         assert saved.mid is not None
         slot = LargeMessageSlot()
         try:
             prepared = await self._prepare(info, data, saved.mid, slot)
             if isinstance(prepared, drafts.SendOutcome):
-                return prepared
+                return replace(prepared, saved=saved)
             outcome = await self.dbwork.write(
                 drafts.commit_web_send,
                 info.mailbox_id,
@@ -571,13 +753,15 @@ class ComposeRoutes:
             # the slot, beside which it would otherwise stand until this request ended.
             # The sends hold the bytes THEY need.
             del prepared
+            if outcome.status in ("sent", "already"):
+                turn.wrote(None, None)
             if outcome.recorded:
                 await self._compose_recorded(outcome, slot, key=key)
                 # The sends it recorded are composed: what they held (the message and its files)
                 # goes with them, and the outcome that is returned (and that this frame holds when
                 # the slot is given back) is the answer and no more.
                 outcome = replace(outcome, recorded=())
-            return outcome
+            return replace(outcome, saved=saved)
         finally:
             slot.release()
 
@@ -631,15 +815,24 @@ class ComposeRoutes:
             content_type = upload.content_type
             if not _TYPE.match(content_type):
                 content_type = mimetypes.guess_type(upload.name)[0] or "application/octet-stream"
-            outcome = await self._attach(
-                info,
-                mid,
-                name=upload.name,
-                content_type=content_type,
-                content=upload.content,
-                change_number=parse_id(upload.fields.get("cn")),
-                cap=cap,
-            )
+            async with self._turn(info, _Step.of(upload.fields)) as turn:
+                if turn.late:
+                    compose_id = upload.fields.get("compose_id", "")
+                    draft = await self._present(info, compose_id, mid, turn)
+                    if draft.status == "ok" and not turn.repeated:
+                        return _refusal("That file came too late. Attach it again.", draft)
+                    return _answer(draft)
+                outcome = await self._attach(
+                    info,
+                    mid,
+                    name=upload.name,
+                    content_type=content_type,
+                    content=upload.content,
+                    change_number=turn.change_number(mid, parse_id(upload.fields.get("cn"))),
+                    cap=cap,
+                )
+                if outcome.status == "ok":
+                    turn.wrote(outcome.mid, outcome.change_number)
         return _answer(outcome)
 
     async def _attach(
@@ -757,8 +950,22 @@ class ComposeRoutes:
         mid, number = parse_id(form.get("mid")), parse_id(form.get("number"))
         if mid is None or number is None:
             raise web.HTTPNotFound
+        async with self._turn(info, _Step.of(form)) as turn:
+            if turn.late:
+                compose_id = str(form.get("compose_id", ""))
+                return _answer(await self._present(info, compose_id, mid, turn))
+            known = turn.change_number(mid, parse_id(form.get("cn")))
+            outcome = await self._remove(info, mid, number, known)
+            if outcome.status == "ok":
+                turn.wrote(outcome.mid, outcome.change_number)
+        return _answer(outcome)
+
+    async def _remove(
+        self, info: SessionInfo, mid: int, number: int, change_number: int | None
+    ) -> DraftOutcome:
+        """The removal of a file in its three steps, as :meth:`_attach` runs an upload's."""
+        assert info.mailbox_id is not None
         key = info.id_hash
-        change_number = parse_id(form.get("cn"))
         facts = await self.dbwork.read(
             drafts.read_removal,
             info.mailbox_id,
@@ -769,7 +976,7 @@ class ComposeRoutes:
             key=key,
         )
         if facts.outcome is not None:
-            return _answer(facts.outcome)
+            return facts.outcome
         # (the slot of a large draft is waited for here, on the event loop)
         slot = LargeMessageSlot()
         try:
@@ -778,7 +985,7 @@ class ComposeRoutes:
         finally:
             slot.release()
         del facts  # (the snapshot is as big as the draft: let it go before the write)
-        outcome = await self.dbwork.write(
+        return await self.dbwork.write(
             drafts.remove_file,
             info.mailbox_id,
             mid,
@@ -787,16 +994,24 @@ class ComposeRoutes:
             plan=plan,
             key=key,
         )
-        return _answer(outcome)
 
     async def post_discard(self, request: web.Request) -> web.Response:
         info = session_of(request)
         assert info.mailbox_id is not None
-        mid = parse_id((await request.post()).get("mid"))
+        form = await request.post()
+        mid = parse_id(form.get("mid"))
         if mid is None:
             raise web.HTTPNotFound
-        await self.dbwork.write(drafts.discard_draft, info.mailbox_id, mid, key=info.id_hash)
-        return web.Response(status=204)
+        key = info.id_hash
+        async with self._turn(info, _Step.of(form)) as turn:
+            known = turn.change_number(mid, parse_id(form.get("cn")))
+            if await self.dbwork.write(drafts.discard_draft, info.mailbox_id, mid, known, key=key):
+                turn.wrote(mid, None)
+                return web.Response(status=204)
+            left = await self.dbwork.read(
+                drafts.draft_state, info.mailbox_id, "", mid, known, key=key
+            )
+        return _answer(left) if left.status == "conflict" else web.Response(status=204)
 
     def routes(self) -> list[web.RouteDef]:
         return [

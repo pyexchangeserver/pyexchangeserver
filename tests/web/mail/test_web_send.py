@@ -1415,7 +1415,7 @@ def _old_save_draft(
     sending: bool = False,
 ) -> drafts.DraftOutcome:
     """``drafts.save_draft`` as it was before the split."""
-    item, early = drafts._resolve(session, mailbox_id, data, mid)  # noqa: SLF001
+    item, early = drafts._resolve(session, mailbox_id, data.compose_id, mid)  # noqa: SLF001
     if early is not None:
         return early
     identity = drafts._identity_for(drafts.identities(session, user_id), data.sender)  # noqa: SLF001

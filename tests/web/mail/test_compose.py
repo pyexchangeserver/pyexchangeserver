@@ -28,7 +28,7 @@ from pyexchangeserver.web.apps.mail import drafts
 
 from ..harness import ORIGIN
 from ..helpers import assert_clean_markup, assert_cross_mailbox_404
-from .helpers import PNG, Mail, mids_in
+from .helpers import PNG, Mail, mids_in, tomorrow
 
 CID = "0123456789abcdef0123456789abcdef"
 HOSTILE_EDITOR_HTML = (
@@ -305,6 +305,237 @@ async def test_a_draft_changed_elsewhere_is_a_conflict_until_forced(mail_web) ->
         form(mid=saved["mid"], cn=body["cn"], force="1", to=["a@example.net"], subject="Two"),
     )
     assert forced.status == 200 and stored_draft(mail)["subject"] == "Two"
+
+
+PAGE = "a" * 32
+OTHER_PAGE = "b" * 32
+
+
+def _written_elsewhere(mail: Mail, mid: int, body: str = "<p>Written on the phone</p>") -> int:
+    """Another device edits the draft; the change number it has then."""
+    from pyexchangeserver.store import touch_item
+
+    with session_scope(mail.harness.factory) as session:
+        item = mail.item(session, mid)
+        item.body = body
+        touch_item(session, item)
+        return item.change_number
+
+
+async def _begun(harness, page: str = PAGE, cid: str = CID) -> tuple[int, int]:  # noqa: ANN001
+    """The first request of a page: ``(mid, cn)`` of the draft it makes."""
+    first = form(compose_id=cid, page=page, step=1, to=["far@example.invalid"], body="<p>One</p>")
+    answer = await (await post(harness, "/mail/compose/save", first)).json()
+    return answer["mid"], answer["cn"]
+
+
+async def test_a_page_whose_answer_was_lost_is_not_told_of_another_device(mail_web) -> None:
+    """The server had made the save, and the answer never reached the page. Its next request came
+    with the old change number, and the page asked about a change on another device. It was its own,
+    and the "Reload" it offered threw away what had been typed since."""
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    mine = {"mid": mid, "cn": known, "page": PAGE, "to": ["far@example.invalid"]}
+    for step, text in ((2, "Two"), (3, "Three")):
+        answer = await post(
+            harness, "/mail/compose/save", form(step=step, body=f"<p>{text}</p>", **mine)
+        )
+        assert answer.status == 200, (step, await answer.text())
+    assert "Three" in stored_draft(mail)["body"]
+    parts = {"mid": mid, "cn": known, "page": PAGE, "step": 4, "file_name": "a.txt"}
+    fields = [_field_part(name, value) for name, value in parts.items()]
+    up = await _multipart(harness, [*fields, _file_part(b"hello")])
+    assert up.status == 200, await up.text()
+    off = {"mid": mid, "cn": known, "page": PAGE, "step": 5, "number": 0}
+    assert (await post(harness, "/mail/compose/attach/remove", off)).status == 200
+    assert stored_draft(mail)["attachments"] == []
+    sent = await post(harness, "/mail/compose/send", form(step=6, body="<p>Six</p>", **mine))
+    assert sent.status == 200 and (await sent.json())["sent"]
+    (copy,) = mids_in(mail, SpecialFolder.SENT)
+    with session_scope(harness.factory) as session:
+        assert "Six" in mail.item(session, copy).body
+
+
+async def test_what_somebody_else_wrote_stays_a_conflict_for_a_page_that_counts(mail_web) -> None:
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    mine = {"mid": mid, "page": PAGE, "to": ["far@example.invalid"], "body": "<p>Mine</p>"}
+    theirs = _written_elsewhere(mail, mid)
+    # the number the page knows, the one of its own lost write (there is none), and none at all
+    for step, cn in ((2, known), (3, known), (4, None)):
+        refused = await post(harness, "/mail/compose/save", form(step=step, cn=cn, **mine))
+        assert refused.status == 409 and (await refused.json())["cn"] == theirs
+    assert "phone" in stored_draft(mail)["body"]
+    # a page that does not even know that there is a draft is told which one it is
+    unnamed = {name: value for name, value in mine.items() if name != "mid"}
+    when = tomorrow()
+    for path in ("/mail/compose/save", "/mail/compose/send", "/mail/compose/schedule"):
+        late = await post(harness, path, form(step=5, cn=known, when=when, **mine))
+        assert (late.status, await late.json()) == (409, {"conflict": True, "cn": theirs}), path
+        late = await post(harness, path, form(step=5, when=when, **unnamed))
+        assert late.status == 409, path
+        assert await late.json() == {"conflict": True, "cn": theirs, "mid": mid}, path
+    assert not mids_in(mail, SpecialFolder.SENT)
+    # chosen by the user, the page's text goes over it; then its own writes are its own again
+    kept = await post(harness, "/mail/compose/save", form(step=6, cn=known, force="1", **mine))
+    assert kept.status == 200 and "Mine" in stored_draft(mail)["body"]
+    again = await post(
+        harness, "/mail/compose/save", form(step=7, cn=known, **{**mine, "body": "<p>More</p>"})
+    )
+    assert again.status == 200 and "More" in stored_draft(mail)["body"]
+
+
+async def test_a_second_window_on_the_draft_is_somebody_else(mail_web) -> None:
+    """Both windows have the draft's own compose id."""
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    theirs = form(
+        page=OTHER_PAGE, step=1, mid=mid, cn=known, to=["far@example.invalid"], body="<p>Theirs</p>"
+    )
+    assert (await post(harness, "/mail/compose/save", theirs)).status == 200
+    mine = form(
+        page=PAGE, step=2, mid=mid, cn=known, to=["far@example.invalid"], body="<p>Mine</p>"
+    )
+    assert (await post(harness, "/mail/compose/save", mine)).status == 409
+    assert "Theirs" in stored_draft(mail)["body"]
+
+
+async def test_a_request_that_comes_late_changes_nothing(mail_web) -> None:
+    """A request a later one of the same page has overtaken, or one the browser sent twice."""
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    to = ["far@example.invalid"]
+    now = form(page=PAGE, step=6, mid=mid, cn=known, to=to, body="<p>Now</p>")
+    current = (await (await post(harness, "/mail/compose/save", now)).json())["cn"]
+    for step in (1, 5, 6):
+        for draft in ({}, {"mid": mid, "cn": known}):
+            old = form(page=PAGE, step=step, to=to, body="<p>Old</p>", **draft)
+            answer = await post(harness, "/mail/compose/save", old)
+            assert answer.status == 200
+            assert await answer.json() == {
+                "ok": True, "mid": mid, "cn": current, "attachments": []
+            }  # fmt: skip
+    old = form(page=PAGE, step=5, mid=mid, cn=known, to=to, body="<p>Old</p>")
+    unsent = await post(harness, "/mail/compose/send", old)
+    assert unsent.status == 422 and (await unsent.json())["cn"] == current
+    unheld = await post(harness, "/mail/compose/schedule", [*old, ("when", tomorrow())])
+    assert unheld.status == 422 and (await unheld.json())["cn"] == current
+    assert "Now" in stored_draft(mail)["body"] and not mids_in(mail, SpecialFolder.SENT)
+
+    def upload(step: int, name: str) -> list[bytes]:
+        fields = {"page": PAGE, "step": step, "mid": mid, "cn": known, "file_name": name}
+        return [*(_field_part(k, v) for k, v in fields.items()), _file_part(b"hello")]
+
+    late = await _multipart(harness, upload(5, "late.txt"))
+    assert late.status == 422 and (await late.json())["attachments"] == []
+    for _ in range(2):
+        twice = await _multipart(harness, upload(7, "once.txt"))
+        assert [a["name"] for a in (await twice.json())["attachments"]] == ["once.txt"]
+    off = {"page": PAGE, "step": 7, "mid": mid, "number": 0, "cn": known}
+    kept = await post(harness, "/mail/compose/attach/remove", off)
+    assert [a["name"] for a in (await kept.json())["attachments"]] == ["once.txt"]
+    assert [a[1] for a in stored_draft(mail)["attachments"]] == ["once.txt"]
+
+
+async def test_a_late_answer_does_not_hand_on_what_somebody_else_wrote(mail_web) -> None:
+    """With the change number of the phone's text the page would write over it unasked."""
+    harness, mail = mail_web
+    mid, _known = await _begun(harness)
+    _written_elsewhere(mail, mid)
+    late = await post(
+        harness, "/mail/compose/save", form(page=PAGE, step=1, to=["far@example.invalid"])
+    )
+    assert late.status == 409
+
+
+async def test_a_save_that_comes_after_dont_save_does_not_bring_the_draft_back(mail_web) -> None:
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    away = {"page": PAGE, "step": 3, "mid": mid, "cn": known}
+    assert (await post(harness, "/mail/compose/discard", away)).status == 204
+    late = await post(
+        harness, "/mail/compose/save", form(page=PAGE, step=2, to=["far@example.invalid"])
+    )
+    assert late.status == 410 and not mids_in(mail, SpecialFolder.DRAFTS)
+
+
+async def test_the_requests_of_one_page_wait_for_each_other(mail_web, monkeypatch) -> None:
+    """A page that is left saves its text beside the Send that is still under way."""
+    import asyncio
+    import threading
+
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    committing, go = threading.Event(), threading.Event()
+    original = drafts.commit_web_send
+
+    def slow(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        committing.set()
+        assert go.wait(20)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(drafts, "commit_web_send", slow)
+    mine = {"page": PAGE, "mid": mid, "cn": known, "to": ["far@example.invalid"]}
+    send = asyncio.ensure_future(
+        post(harness, "/mail/compose/send", form(step=2, body="<p>Go</p>", **mine))
+    )
+    assert await asyncio.to_thread(committing.wait, 20)
+    save = asyncio.ensure_future(
+        post(harness, "/mail/compose/save", form(step=3, body="<p>Go, and more</p>", **mine))
+    )
+    await asyncio.sleep(0.3)
+    assert not save.done()
+    go.set()
+    assert (await (await send).json())["sent"]
+    assert (await (await save).json()).get("sent") is True
+    assert not mids_in(mail, SpecialFolder.DRAFTS)
+    assert len(mids_in(mail, SpecialFolder.SENT)) == 1
+
+
+async def test_what_a_page_wrote_is_remembered_for_so_many_pages(mail_web, monkeypatch) -> None:
+    """A page that is forgotten is judged by its change number alone, as after a restart."""
+    from pyexchangeserver.web.apps.mail import compose_routes
+
+    harness, _mail = mail_web
+    monkeypatch.setattr(compose_routes, "MAX_PAGES", 2)
+    mid, known = await _begun(harness)
+    mine = {"mid": mid, "cn": known, "page": PAGE}
+    assert (
+        await post(harness, "/mail/compose/save", form(step=2, subject="2", **mine))
+    ).status == 200
+    for page in ("c" * 32, "d" * 32):
+        fields = form(page=page, step=1, compose_id=page)
+        assert (await post(harness, "/mail/compose/save", fields)).status == 200
+    assert (
+        await post(harness, "/mail/compose/save", form(step=3, subject="3", **mine))
+    ).status == 409
+
+
+async def test_a_send_refused_after_its_save_says_what_the_draft_is_now(mail_web) -> None:
+    """Else the page's next Send came with the old change number, and it was told that the draft
+    was changed on another device."""
+    harness, mail = mail_web
+    many = [f"Very long name {n} {'x' * 150} <a{n}@example.invalid>" for n in range(190)]
+    mid = mail.deliver(subject="With a file", attachments=[("a.txt", "text/plain", b"AAA")])
+    fields = {"cc": many, "to": ["far@example.invalid"], "forward": mid, "forward_keep": "0"}
+    when = tomorrow()
+    for path, compose_id in (("send", "3" * 32), ("schedule", "4" * 32)):
+        refused = await post(
+            harness, f"/mail/compose/{path}", form(compose_id=compose_id, when=when, **fields)
+        )
+        answer = await refused.json()
+        assert refused.status == 422 and "headers are too long" in answer["error"]
+        draft = stored_draft(mail, answer["mid"])
+        assert answer["cn"] == draft["cn"]
+        assert [a["name"] for a in answer["attachments"]] == ["a.txt"]
+        again = form(
+            compose_id=compose_id,
+            when=when,
+            mid=answer["mid"],
+            cn=answer["cn"],
+            to=["far@example.invalid"],
+        )
+        assert (await post(harness, f"/mail/compose/{path}", again)).status == 200
 
 
 async def test_a_draft_deleted_elsewhere_is_gone_and_a_bad_page_is_refused(mail_web) -> None:
@@ -698,6 +929,27 @@ async def test_discard_deletes_a_draft_and_leaves_everything_else_alone(mail_web
     assert (await post(harness, "/mail/compose/discard", {"mid": kept})).status == 204
     assert mail.is_read(kept) is False and mids_in(mail, SpecialFolder.INBOX) == [kept]
     assert (await post(harness, "/mail/compose/discard", {"mid": saved["mid"]})).status == 204
+    assert not mids_in(mail, SpecialFolder.DRAFTS)
+
+
+async def test_dont_save_keeps_what_was_written_elsewhere(mail_web) -> None:
+    """ "Don't Save" in an old window deleted everything that had been written on the phone since,
+    for good."""
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+    theirs = _written_elsewhere(mail, mid)
+    for page in ({}, {"page": PAGE, "step": 2}):
+        kept = await post(harness, "/mail/compose/discard", {"mid": mid, "cn": known, **page})
+        assert kept.status == 409 and (await kept.json())["cn"] == theirs
+    assert "phone" in stored_draft(mail)["body"]
+    assert (await post(harness, "/mail/compose/discard", {"mid": mid, "cn": theirs})).status == 204
+    assert not mids_in(mail, SpecialFolder.DRAFTS)
+    # a page whose last answer was lost knows an older number of its own: the draft is still its own
+    mid, known = await _begun(harness, OTHER_PAGE, "5" * 32)
+    mine = form(compose_id="5" * 32, page=OTHER_PAGE, step=2, mid=mid, cn=known, body="<p>Two</p>")
+    assert (await post(harness, "/mail/compose/save", mine)).status == 200
+    away = {"page": OTHER_PAGE, "step": 3, "mid": mid, "cn": known}
+    assert (await post(harness, "/mail/compose/discard", away)).status == 204
     assert not mids_in(mail, SpecialFolder.DRAFTS)
 
 
