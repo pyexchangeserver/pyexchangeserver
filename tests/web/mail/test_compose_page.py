@@ -1218,6 +1218,33 @@ async def test_closing_can_be_taken_back_while_it_waits(mail_web) -> None:
         assert not page.open
 
 
+@pytest.mark.parametrize("closed", [True, False], ids=["Close, Save", "autosave"])
+async def test_somebody_who_has_no_address_yet_is_still_in_the_draft(mail_web, closed) -> None:
+    """ "Draft saved", and the draft opened again was to Ann alone."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await page.to(FAR)
+        await page.to("Ben Moor")
+        await page.write(LETTER)
+        if closed:
+            await page.press("close")
+            await page.choose("save")
+            assert page.toasts == ["Draft saved"]
+        else:
+            await page.tick(6)
+            assert page.status == "Draft saved"
+    (draft,) = stored(mail)
+    async with composer(harness, f"draft={draft['mid']}") as page:
+        assert page.chips["to"] == [FAR, "red Ben Moor"]
+        await page.press("send")
+        assert page.status == "Fix or remove the addresses marked in red."
+        await page.key("Backspace", "#compose-to")
+        await page.to("ben.moor@example.invalid")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["to"] == [FAR, "ben.moor@example.invalid"]
+
+
 @pytest.mark.parametrize("order", ["close, send", "send, close", "close, send, close"])
 async def test_send_goes_before_a_close_that_waits(mail_web, order) -> None:
     """All of them wait for the same file, and one must not wait for the other. The panel closed

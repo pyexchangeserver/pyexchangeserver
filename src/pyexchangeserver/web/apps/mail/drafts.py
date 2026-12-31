@@ -325,11 +325,45 @@ def _addresses_of(value: str) -> list[tuple[str, str]]:
     return pairs
 
 
+#: What has a meaning of its own in a list of addresses or in a header, or is no text.
+_LIST_SYNTAX = re.compile(r"(?:[\s<>,;:\"()\[\]\\\x00-\x1f\x7f]|=\?)+")
+
+
+def _read_entries(value: str) -> list[tuple[str, str]]:
+    """``value`` as ``(name, address)`` pairs. Where it holds anything that is no address it is read
+    entry by entry, and such an entry is kept as it was typed: the parser makes "Ben" of
+    "Ben Moor", and nothing of "ben@"."""
+    found = _addresses_of(value)
+    if all(valid_address(address.strip()) for _name, address in found):
+        return found
+    pairs: list[tuple[str, str]] = []
+    for entry in _split_entries(value):
+        read = _addresses_of(entry)
+        named = _NAME_ANGLE.match(entry)
+        if len(read) == 1 and valid_address(read[0][1].strip()):
+            pairs += read
+        elif named is not None:
+            pairs.append((named.group(1).strip('" '), named.group(2)))
+        else:
+            pairs.append(("", entry))
+    return pairs
+
+
+def _words(text: str) -> str:
+    """An entry that is no address yet as a draft keeps it: its words, without what would break a
+    list of addresses. The phone gets the draft's To as such a list, and so does whoever reads its
+    MIME. (A blank in place of what goes, so that no other address comes of it.)"""
+    return strip_xml_illegal(" ".join(_LIST_SYNTAX.split(text)))[:320].strip()
+
+
 def parse_people(
-    values: Iterable[str], *, limit: int | None = None
+    values: Iterable[str], *, limit: int | None = None, unfinished: bool = False
 ) -> tuple[list[Person], list[str]]:
     """``Name <a@b>`` or ``a@b`` entries (each may hold several, comma separated) as people, and
     the entries that are not addresses (so a send can refuse them). Repeats collapse.
+
+    ``unfinished`` keeps those entries among the people too, each in its place, as a draft does: a
+    name that was typed and is no address yet is not lost with a save.
 
     With ``limit`` it stops once more than ``limit`` people and invalid entries are found (the
     caller refuses a list that long), so a huge list costs no more than a long one. It parses
@@ -337,20 +371,24 @@ def parse_people(
     and runs this off the event loop."""
     people: list[Person] = []
     invalid: list[str] = []
-    seen: set[str] = set()
+    seen: set[object] = set()
     for value in values:
-        for name, address in _addresses_of(value):
+        for name, address in _read_entries(value):
             address = address.strip()
             if not address and not name.strip():
                 continue
+            person = Person(header_safe(strip_xml_illegal(name))[:_NAME_MAX], address)
+            key: object = address.casefold()
             if not valid_address(address):
                 invalid.append((name or address).strip() or value.strip())
-                continue
-            key = address.casefold()
+                words = _words(address)
+                person = key = Person(person.name, words) if words else Person("", _words(name))
+                if not unfinished or not person.address:
+                    continue
             if key not in seen:
                 seen.add(key)
-                people.append(Person(header_safe(strip_xml_illegal(name))[:_NAME_MAX], address))
-            if limit is not None and len(people) + len(invalid) > limit:
+                people.append(person)
+            if limit is not None and len(people) + (0 if unfinished else len(invalid)) > limit:
                 return people, invalid
     return people, invalid
 
@@ -442,11 +480,13 @@ def _original(session: Session, mailbox_id: int, mid: int) -> Item | None:
     )
 
 
-def _people_of(item: Item, kind: RecipientType) -> tuple[Person, ...]:
+def _people_of(item: Item, kind: RecipientType, *, unfinished: bool = False) -> tuple[Person, ...]:
+    """The people of ``item``; with ``unfinished`` also the entries of a draft that are no address
+    yet, from here or from the phone."""
     return tuple(
         Person(r.display_name or "", r.email_address)
         for r in item.recipients
-        if r.recipient_type == kind and valid_address(r.email_address)
+        if r.recipient_type == kind and (unfinished or valid_address(r.email_address))
     )
 
 
@@ -608,10 +648,13 @@ def _open_draft(
     compose_id = _compose_id_of(message_id) or new_compose_id()
     source = next((p.value_text for p in item.properties if p.prop_key == SOURCE_KEY), "") or ""
     headers_reply = _in_reply_to(item)
+    to, cc, bcc = (
+        _people_of(item, kind, unfinished=True)
+        for kind in (RecipientType.TO, RecipientType.CC, RecipientType.BCC)
+    )
     return ComposeSeed(
         compose_id, item.mid, item.change_number, chosen.address, ids,
-        _people_of(item, RecipientType.TO), _people_of(item, RecipientType.CC),
-        _people_of(item, RecipientType.BCC), item.subject or "", html, detail.files,
+        to, cc, bcc, item.subject or "", html, detail.files,
         in_reply_to=headers_reply, references=message_references(item) or "", source=source,
         title=item.subject or "New Message", size_cap=size_cap,
     )  # fmt: skip
@@ -696,6 +739,8 @@ class DraftData:
 
     compose_id: str
     sender: str
+    #: The people, and what was typed for one and is no address yet (:func:`parse_people`): a draft
+    #: keeps it as the phone's drafts do, and a Send is refused for it.
     to: tuple[Person, ...]
     cc: tuple[Person, ...]
     bcc: tuple[Person, ...]
@@ -714,6 +759,11 @@ class DraftData:
     @property
     def recipients(self) -> tuple[Person, ...]:
         return (*self.to, *self.cc, *self.bcc)
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether it names anybody who has no address yet."""
+        return not all(valid_address(p.address) for p in self.recipients)
 
 
 @dataclass(frozen=True, slots=True)
@@ -809,6 +859,14 @@ def _rows(data: DraftData, identity: Identity) -> list[Recipient]:
         )
         for r in _row_records(data, identity)
     ]
+
+
+def _replace_rows(item: Item, rows: Iterable[Recipient]) -> None:
+    """Give a draft the originator, To, Cc and Bcc ``rows``; it keeps the others it has."""
+    for row in list(item.recipients):
+        if row.recipient_type in _EDITED_KINDS:
+            item.recipients.remove(row)
+    item.recipients.extend(rows)
 
 
 def _signature_of(rows: Iterable[Recipient | DraftRecipient]) -> list[tuple[int, str, str]]:
@@ -1009,6 +1067,8 @@ def _create(
                 display_name=header_safe(person.name),
             )
         )
+    if data.unfinished:  # (what the reader of a header makes of "Dr. Ben Moor" is not what it says)
+        _replace_rows(item, _rows(data, identity))
     _threading(item, data)
     if forwarded:
         _copy_forwarded(session, item, forwarded, forwarded_ids)
@@ -1188,11 +1248,7 @@ def _update(
     # large): a flush before it (the lazy load of the property rows makes one) would UPDATE the
     # row for the subject and the body alone, which reads the old MIME back to build the record.
     with session.no_autoflush:
-        keep = [r for r in item.recipients if r.recipient_type not in _EDITED_KINDS]
-        for row in list(item.recipients):
-            if row not in keep:
-                item.recipients.remove(row)
-        item.recipients.extend(rows)
+        _replace_rows(item, rows)
         item.subject = data.subject
         item.body = data.body
         item.native_body_type = 2
@@ -1448,6 +1504,9 @@ def _plan_forwarded(
         rows.append(
             DraftRecipient(int(RecipientType.BCC), person.address, header_safe(person.name))
         )
+    if data.unfinished:
+        rows = [r for r in rows if r.recipient_type not in _EDITED_KINDS]
+        rows += _row_records(data, identity)
     assumed = DraftSnapshot(
         item_id=0,
         mid=0,

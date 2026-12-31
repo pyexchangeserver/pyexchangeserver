@@ -282,9 +282,12 @@ def _answer(outcome: DraftOutcome, *, unnamed: bool = False) -> web.Response:
 def _parse_recipients(
     fields: list[list[str]],
 ) -> list[tuple[list[drafts.Person], list[str]]]:
-    """To, Cc and Bcc as people (and the entries that are no address), each list read no further
-    than one more than the most a message may have."""
-    return [drafts.parse_people(values, limit=drafts.MAX_RECIPIENTS) for values in fields]
+    """To, Cc and Bcc as people, those with no address yet among them (and named beside them), each
+    list read no further than one more than the most a message may have."""
+    return [
+        drafts.parse_people(values, limit=drafts.MAX_RECIPIENTS, unfinished=True)
+        for values in fields
+    ]
 
 
 def _decode_form(raw: bytes) -> MultiDictProxy[Any]:

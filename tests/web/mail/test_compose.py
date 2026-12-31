@@ -618,7 +618,8 @@ async def test_send_checks_recipients_addresses_and_the_draft_it_belongs_to(mail
     none = await post(harness, "/mail/compose/send", form(subject="Nobody"))
     assert none.status == 422 and "recipient" in (await none.json())["error"]
     bad = await post(harness, "/mail/compose/send", form(to=["not an address"], subject="Bad"))
-    assert bad.status == 422 and "not an e-mail address" in (await bad.json())["error"]
+    assert bad.status == 422
+    assert (await bad.json())["error"] == "“not an address” is not an e-mail address."
     assert not mids_in(mail, SpecialFolder.SENT)
     saved = await (await post(harness, "/mail/compose/save", form(to=["a@example.invalid"]))).json()
     from pyexchangeserver.store import touch_item
@@ -1165,7 +1166,9 @@ async def test_parse_people_stops_reading_a_list_past_its_limit() -> None:
 
 
 async def test_an_address_with_a_control_character_is_no_address(mail_web) -> None:
-    """Audit W7: an address with a control character was valid (stored, mailed, put in XML)."""
+    """An address with a control character was valid (stored, mailed, put in XML). A draft keeps
+    the entry like any other that is no address yet, without the character, and no address comes
+    of it."""
     harness, mail = mail_web
     assert not drafts.valid_address("a\x01b@example.invalid")
     assert not drafts.valid_address("a\x7fb@example.invalid")
@@ -1178,8 +1181,10 @@ async def test_an_address_with_a_control_character_is_no_address(mail_web) -> No
     )
     assert saved.status == 200
     assert [r[1] for r in stored_draft(mail)["rows"] if r[0] == int(RecipientType.TO)] == [
-        "ok@example.net"
+        "a b@example.invalid",
+        "ok@example.net",
     ]
+    assert b"\x01" not in stored_draft(mail)["mime"]
 
 
 async def test_a_draft_gone_elsewhere_stays_gone_and_is_never_made_again_from_a_send(

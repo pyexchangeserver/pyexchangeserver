@@ -1199,7 +1199,13 @@ def _valid_addr_spec(address: str) -> bool:
     return bool(sep and local and domain) and "@" not in domain
 
 
-def _parse_addresses(app_data: Element, tag: str) -> list[tuple[str, str]] | None:
+#: The entries of a list of addresses: what stands between its commas, but for those in quotes.
+_ENTRIES = re.compile(r'(?:[^",]|"(?:[^"\\]|\\.)*"?)+')
+
+
+def _parse_addresses(
+    app_data: Element, tag: str, held: Sequence[Recipient] = ()
+) -> list[tuple[str, str]] | None:
     """Parse an EAS formatted-address element (email:To/Cc, email2:Bcc): a
     comma-separated list of formatted addresses ([MS-ASEMAIL] 2.2.2.79 — the
     separator :func:`_populate_email` emits). A ``;`` between addresses is also
@@ -1207,19 +1213,31 @@ def _parse_addresses(app_data: Element, tag: str) -> list[tuple[str, str]] | Non
     a quoted display name holding a comma (``"Doe, John" <j@x>``) survives but
     one holding a ``;`` is cut in two and rejected. Returns the (display_name,
     address) pairs, or ``None`` if any display name carries a header-injection
-    char or any address fails addr-spec sanity."""
+    char or any address fails addr-spec sanity.
+
+    ``held`` are the recipients the draft has. Somebody may have been typed there who has no
+    address yet ("Ben"): the device was given that entry, and may give it back."""
     el = app_data.find(tag)
     if el is None or not el.text:
         return []
+    known = {
+        _formatted(r): (r.display_name, r.email_address)
+        for r in held
+        if not _valid_addr_spec(r.email_address)
+    }
     pairs: list[tuple[str, str]] = []
     for fragment in el.text.split(";"):
         stripped = fragment.strip()
         if not stripped:
             continue
-        for name, address in getaddresses([stripped]):
-            if _has_header_injection(name) or not _valid_addr_spec(address):
-                return None
-            pairs.append((name, address))
+        for entry in _ENTRIES.findall(stripped) if known else [stripped]:
+            if entry.strip() in known:
+                pairs.append(known[entry.strip()])
+                continue
+            for name, address in getaddresses([entry]):
+                if _has_header_injection(name) or not _valid_addr_spec(address):
+                    return None
+                pairs.append((name, address))
     return pairs
 
 
@@ -2263,9 +2281,9 @@ def _edit_by_body(
             work,
             flush,
         )
-    to = _parse_addresses(app_data, "To")
-    cc = _parse_addresses(app_data, "Cc")
-    bcc = _parse_addresses(app_data, "Bcc")
+    to = _parse_addresses(app_data, "To", item.recipients)
+    cc = _parse_addresses(app_data, "Cc", item.recipients)
+    bcc = _parse_addresses(app_data, "Bcc", item.recipients)
     reply_to = _parse_addresses(app_data, "ReplyTo")
     if to is None or cc is None or bcc is None or reply_to is None:
         raise UnsupportedChangeError("header-injection or malformed address")
