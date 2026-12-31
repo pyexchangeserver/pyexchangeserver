@@ -23,12 +23,13 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import URL, Engine, create_engine, event, make_url, select
+from sqlalchemy import URL, Connection, Engine, create_engine, event, make_url, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -171,6 +172,33 @@ def _apply_sqlite_pragmas(engine: Engine) -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
+def _stop_when_the_transaction_is_lost(engine: Engine) -> None:
+    """Once SQLite has taken a transaction back, make every further statement and the commit fail.
+
+    A statement that meets a full disk, an I/O error or no memory can cost the whole transaction and
+    not only itself, one that reads too (it may be the one that has to write a changed page to the
+    log to make room in the cache). Whoever takes its error as no reason to stop, as the look for
+    garbage and the sync window do (one item whose end cannot be worked out is kept in it), would go
+    on without a transaction: what came next was stored statement by statement, the driver's
+    ``commit()`` had nothing to do and said nothing, and the client was told that all of it was
+    stored. About two microseconds a statement.
+    """
+
+    def check(connection: Connection, statement: str) -> None:
+        driver = connection.connection.dbapi_connection
+        if connection.in_transaction() and not getattr(driver, "in_transaction", True):
+            lost = sqlite3.OperationalError("an earlier error has ended this transaction")
+            raise OperationalError(statement, None, lost)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _before_a_statement(connection, _cursor, statement, _parameters, _context, _many):  # noqa: ANN001, ANN202
+        check(connection, statement)
+
+    @event.listens_for(engine, "commit")
+    def _before_the_commit(connection):  # noqa: ANN001, ANN202
+        check(connection, "COMMIT")
+
+
 def _apply_sqlite_read_only_pragmas(engine: Engine) -> None:
     """The pragmas of a connection that must never write (see :func:`create_read_only_engine`).
 
@@ -216,6 +244,7 @@ def create_db_engine(url: str, *, echo: bool = False) -> Engine:
     if engine.dialect.name == "sqlite":
         _keep_database_files_private(engine)
         _apply_sqlite_pragmas(engine)
+        _stop_when_the_transaction_is_lost(engine)
     return engine
 
 
