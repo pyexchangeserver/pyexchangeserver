@@ -1699,8 +1699,9 @@ GOLDEN31: dict[tuple[str, str], str] = {
     ("eas: an Add with files", "sent"): "c2eefc23.cf41f105.7c73fc2e",
     ("eas: everything a header can carry", "edited"): "e6de740e.213d1414.9048f8b4",
     ("eas: everything a header can carry", "sent"): "fd740918.2d26a874.671c4090",
-    ("eas: a draft that is the whole message", "edited"): "01b0c67e.1c1ecc33.92bcd172",
-    ("eas: a draft that is the whole message", "sent"): "82b7b8ac.d4a3b433.378cb116",
+    # (again, since the sender of a draft is who the message that replaces it is from: his name)
+    ("eas: a draft that is the whole message", "edited"): "e5df208b.be9e7476.fdb6dd25",
+    ("eas: a draft that is the whole message", "sent"): "7bb740fa.b45a69fc.4803b326",
     ("eas: Changes that name no body", "edited"): "3bf28a01.f44a8c2a.f98cd962",
     ("eas: Changes that name no body", "sent"): "60a860ab.32a19284.71ae51ed",
     ("eas: a phone that sends again", "edited"): "1e5aafae.5c020610.fecad8ae",

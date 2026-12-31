@@ -1550,6 +1550,26 @@ def _replace_recipients(item: Item, parsed: dict[RecipientType, list[tuple[str, 
             )
 
 
+def _replace_sender(item: Item, stored: bytes) -> None:
+    """The rows say that the draft is from whoever its message ``stored`` names in From and Sender.
+    The From row is changed in its place, as the rows of a message are read in their order."""
+    head = parse_header_block(stored)
+    for kind, found in (
+        (RecipientType.ORIG, head.sender),
+        (RecipientType.SENDER, head.actual_sender),
+    ):
+        rows = [r for r in item.recipients if r.recipient_type == kind]
+        if found is None:
+            for row in rows:
+                item.recipients.remove(row)
+        elif rows:
+            rows[0].email_address, rows[0].display_name = found.address, found.name
+        else:
+            item.recipients.append(
+                Recipient(recipient_type=kind, email_address=found.address, display_name=found.name)
+            )
+
+
 def _parse_importance(app_data: Element) -> int | None:
     """The ``email:Importance`` of a draft ([MS-ASEMAIL] 2.2.2.38): 0, 1 or 2; None when the
     element is absent or empty. Anything else is :class:`ValueError` (a malformed compose value,
@@ -2326,7 +2346,7 @@ def _edit_by_message(
 ) -> _Edited:
     """A draft Change whose Body is MIME (Type 4): the message REPLACES the draft's content.
 
-    The recipients, subject, body and the attachments the message holds are taken from it
+    The sender, recipients, subject, body and the attachments the message holds are taken from it
     (:func:`_mime_draft`), exactly as a draft added that way would have them, and the draft keeps
     its ServerId, its conversation and its place. Attachments the Change adds or deletes besides
     apply after it."""
@@ -2351,6 +2371,7 @@ def _edit_by_message(
     _replace_recipients(
         item, {kind: [(a.name, a.address) for a in people] for kind, people in found.items()}
     )
+    _replace_sender(item, mime.raw)  # (what is stored: the client may have named somebody else)
     item.subject = parsed.subject
     item.body = parsed.native_body
     item.native_body_type = parsed.native_body_type
