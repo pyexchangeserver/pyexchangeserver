@@ -619,9 +619,13 @@ class Twin:
         got = await upload(self.harness, self.mid, cn, name, content, content_type)
         self._agree(got, old, f"after adding {name[:20]!r}")
 
-    async def remove(self, number: int, mode: str) -> None:
+    async def remove(self, number: int, mode: str, frame: str) -> None:
         cn = self.page_cn(mode)
         with session_scope(self.reference) as session:
+            if frame:  # (where the text shows the picture: that goes with it, and nothing else)
+                item = drafts.find_draft(session, self.mail.mailbox_id, self.mid)
+                assert item is not None and item.body is not None and item.body.count(frame) == 1
+                item.body = item.body.replace(frame, "")
             old = _old_remove_file(session, self.mail.mailbox_id, self.mid, number, cn)
         got = await remove(self.harness, self.mid, number, cn)
         self._agree(got, old, f"after removing {number}")
@@ -767,8 +771,8 @@ def add(
     return ("add", name, size, content_type, cn)
 
 
-def drop(number: int, cn: str = "current") -> tuple[Any, ...]:
-    return ("remove", number, cn)
+def drop(number: int, cn: str = "current", frame: str = "") -> tuple[Any, ...]:
+    return ("remove", number, cn, frame)
 
 
 THREE = [add("a.txt", 2_000, "text/plain"), add("b.png", 3_000, "image/png"), add("c.bin", 4_000)]
@@ -809,7 +813,7 @@ SCENARIOS: dict[str, tuple[Callable[[Session, int, int], int], list[tuple[Any, .
     "a plain draft": (delivered_draft(PLAIN), [add("a.pdf", 5_000), add("b.pdf", 5_000)]),
     "a draft that holds an inline image": (
         delivered_draft(INLINE),
-        [add("a.pdf", 5_000), drop(1), drop(0)],
+        [add("a.pdf", 5_000), drop(1), drop(0, frame='<img src="cid:logo">')],
     ),
     "a reply draft with threading headers": (
         web_draft(

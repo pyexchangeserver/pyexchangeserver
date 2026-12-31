@@ -946,7 +946,7 @@ def base_type(content_type: str) -> str:
     return content_type.split(";", 1)[0].strip().lower()
 
 
-def _content_id_of(content_id: str | None) -> str:
+def content_id_of(content_id: str | None) -> str:
     """A Content-ID as the body's ``cid:`` reference spells it: no brackets, lower case."""
     return (content_id or "").strip().strip("<>").strip().lower()
 
@@ -977,7 +977,7 @@ def can_be_shown_in_body(body_type: int | None, attachment: AttachmentInfo) -> b
     return (
         body_type == BODY_HTML
         and attachment.inline
-        and bool(_content_id_of(attachment.content_id))
+        and bool(content_id_of(attachment.content_id))
         and base_type(attachment.content_type) in INLINE_IMAGE_TYPES
     )
 
@@ -1020,7 +1020,7 @@ class MessageDetail:
         Content-ID, of a type the body URL serves, and (when known) referenced by a ``cid:``."""
         return can_be_shown_in_body(self.body_type, attachment) and (
             self.referenced_cids is None
-            or _content_id_of(attachment.content_id) in self.referenced_cids
+            or content_id_of(attachment.content_id) in self.referenced_cids
         )
 
     @property

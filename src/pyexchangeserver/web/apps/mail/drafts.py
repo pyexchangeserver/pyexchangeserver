@@ -104,6 +104,7 @@ from datetime import datetime
 from email.message import EmailMessage, Message, MIMEPart
 from email.utils import getaddresses
 from typing import Any
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
@@ -198,7 +199,7 @@ from ....store.search import gal_users
 from ...core.dates import long_date
 from ...core.textinput import parse_uint, strip_xml_illegal
 from . import model
-from .model import AttachmentInfo, MailPrefs, base_type, clean_name
+from .model import AttachmentInfo, MailPrefs, base_type, clean_name, content_id_of
 from .sanitize import clean_html
 
 logger = logging.getLogger(__name__)
@@ -1083,6 +1084,31 @@ def _as_file(row: DraftAttachment) -> DraftAttachment:
     if not row.is_inline:
         return row
     return replace(row, content_id=None, content_location=None, is_inline=False)
+
+
+#: What shows a file of the message in its text (Apple Mail has an ``<object>`` for a PDF), and the
+#: Content-ID of that file in it.
+_FRAME = re.compile(
+    r"""<(?:img|object)\b(?:[^>"']|"[^"]*"|'[^']*')*+>(?:\s*</object>)?""", re.IGNORECASE
+)
+_SHOWN = re.compile(r"""\s(?:src|data)\s*=\s*["']?\s*cid:([^"'\s>]*)""", re.IGNORECASE)
+
+
+def _without_picture(item: Item | DraftSnapshot, number: int) -> str | None:
+    """The text of the draft ``item`` when the file ``number`` is taken off it. A picture leaves
+    nothing where it stood: whoever got the mail would see an empty frame there. (The page shows no
+    pictures in a text, and its text is not changed by this: it is not saved for it.)"""
+    files = (a for a in item.attachments if a.attach_number == number)
+    name = content_id_of(next((a.content_id for a in files), None))
+    if not name or item.native_body_type != 2:
+        return item.body
+
+    def left(frame: re.Match[str]) -> str:
+        shown = _SHOWN.search(frame[0])
+        address = unquote(html_lib.unescape(shown[1])) if shown is not None else ""
+        return "" if content_id_of(address) == name else frame[0]
+
+    return _FRAME.sub(left, item.body or "")
 
 
 # -- drafts that another program signed or encrypted ------------------------------------------
@@ -2359,7 +2385,8 @@ def plan_removal(facts: AttachmentFacts, number: int, *, wait: bool = True) -> A
     assert facts.snapshot is not None
     snapshot = _ordinary(facts.snapshot)
     left = tuple(a for a in snapshot.attachments if a.attach_number != number)
-    return _plan_attachments(snapshot, replace(snapshot, attachments=left), wait=wait)
+    body = _without_picture(snapshot, number)
+    return _plan_attachments(snapshot, replace(snapshot, attachments=left, body=body), wait=wait)
 
 
 def _read_for_plan(
@@ -2480,13 +2507,17 @@ def _attach_planned(
         _write_item(session, item, mime)
 
 
-def _detach_planned(session: Session, target: Attachment, mime: bytes | Mime | None) -> None:
+def _detach_planned(
+    session: Session, target: Attachment, mime: bytes | Mime | None, body: str | None
+) -> None:
     """``detach_from_draft(touch="always")`` for a draft whose MIME was composed beforehand: the row
-    deleted (``store.remove_attachment``), then :func:`_write_item`."""
+    deleted (``store.remove_attachment``), then :func:`_write_item`, with the ``body`` that is left
+    (:func:`_without_picture`)."""
     with _lean_cache(session, mime):
         item = target.item
         session.delete(target)
         session.flush()
+        item.body = body
         _write_item(session, item, mime)
 
 
@@ -2554,10 +2585,12 @@ def remove_file(
     mailbox = _mailbox(session, mailbox_id)
     planned = _plan_for(plan, item, mailbox, "removal")
     _make_ordinary(item, planned=planned is not None)
+    body = _without_picture(item, number)
     if planned is None:
+        item.body = body
         detach_from_draft(session, mailbox, target, touch="always")
     else:
-        _detach_planned(session, target, as_stored(planned.mime, planned.cut))
+        _detach_planned(session, target, as_stored(planned.mime, planned.cut), body)
     return _as_it_is(item)
 
 

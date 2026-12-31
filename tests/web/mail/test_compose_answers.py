@@ -26,10 +26,11 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.store.service import folder_by_role
+from pyexchangeserver.web.apps.mail import drafts
 
 from ..harness import WebHarness
 from ..jsrunner import NO_RUNTIME, NODE
-from .composer import SEND, Composer, composer
+from .composer import REMOVE, SEND, Composer, composer
 from .helpers import Mail, tomorrow
 from .test_compose import form, post
 from .test_compose_page import FAR, FILES, sent, stored
@@ -307,9 +308,11 @@ def shown_in_text(name: str = "beach.jpeg", kind: str = "image/jpeg") -> bytes:
     )
 
 
-def mail_of(*parts: bytes, html: bool = True, **headers: str) -> bytes:
+TEXT = '<div>The beach:</div><img src="cid:P1@phone.example"><div>Lovely.</div>'
+
+
+def mail_of(*parts: bytes, html: bool = True, text: str = TEXT, **headers: str) -> bytes:
     """A mail with a text that shows the picture ``P1@phone.example``, and ``parts``."""
-    text = '<div>The beach:</div><img src="cid:P1@phone.example"><div>Lovely.</div>'
     fields = {
         "From": "Ann <ann@example.net>",
         "To": "alice@example.invalid",
@@ -446,6 +449,82 @@ async def test_a_picture_in_the_text_of_a_draft_does_not_vanish(mail_web, raw, c
         if part.get_content_maintype() == "image"
     ]
     assert pictures == [PHOTO]
+
+
+TIDE = 'Content-Disposition: inline; filename="tide.png"', "Content-Id: <P2@phone.example>"
+#: How a text shows the picture that is taken off (``P1@phone.example``), and what must stay.
+FRAMES = {
+    "a phone": '<img src="cid:P1@phone.example">',
+    "a Mac": '<img apple-inline="yes" id="x" class="Apple-web-attachment" alt="a > b" '
+    "width='640' src=\"cid:P1@phone.example\">",
+    "with an escaped address": "<IMG width=640 SRC='cid:P1%40PHONE.example' >",
+    "without quotes": "<img src=cid:P1&#64;phone.example>",
+    "a file that is shown": '<object type="application/pdf" data="cid:P1@phone.example" '
+    'height="100%"></object>',
+}
+OTHERS = (
+    '<img alt="cid:P1@phone.example" src="cid:P2@phone.example">'
+    '<img src="cid:P1@phone.example.net"><img src="https://pics.example/P1@phone.example">'
+)
+
+
+@needs_page
+@pytest.mark.parametrize("then", ["send", "close"])
+@pytest.mark.parametrize("frame", FRAMES)
+async def test_a_picture_that_is_taken_off_a_draft_leaves_no_empty_frame(
+    mail_web, frame, then
+) -> None:
+    """The text of the draft, which nobody had changed, was as the phone wrote it."""
+    harness, mail = mail_web
+    text = "<div>The beach:</div>{}<div>Lovely.</div>" + OTHERS
+    raw = mail_of(
+        shown_in_text(),
+        part("image/png", b"the tide", *TIDE),
+        text=text.format(FRAMES[frame]),
+        From="alice@example.invalid",
+        To=FAR,
+    )
+    mid = drafted(mail, raw)
+    async with composer(harness, f"draft={mid}") as page:
+        assert page.attached == ["beach.jpeg", "tide.png"]
+        await page.take_off("beach.jpeg")
+        assert page.attached == ["tide.png"] and page.steps == ["remove"]
+        await page.press(then)
+        assert not page.open
+    if then == "send":
+        (written,) = wires(harness)
+    else:
+        with session_scope(harness.factory) as session:
+            item = mail.item(session, mid)
+            written = item.mime_blob or b""
+            assert item.body is not None and text.format("") in item.body
+    parts = [p for p in message_from_bytes(written).walk() if not p.is_multipart()]
+    (html,) = [p for p in parts if p.get_content_type() == "text/html"]
+    shown = html.get_payload(decode=True)
+    assert isinstance(shown, bytes) and text.format("") in shown.decode()
+    assert [p["Content-ID"] for p in parts if p.get_content_maintype() == "image"] == [
+        "<P2@phone.example>"
+    ]
+
+
+async def test_a_picture_that_two_windows_take_off_at_once_is_gone(mail_web, monkeypatch) -> None:
+    """The file goes while the second window's request is on its way to the draft."""
+    harness, mail = mail_web
+    mid = drafted(mail, DRAFT)
+    read = drafts._read_for_plan  # noqa: SLF001
+
+    def overtaken(factory, facts):
+        with session_scope(harness.factory) as session:
+            assert drafts.remove_file(session, mail.mailbox_id, mid, 0, None).status == "ok"
+        return read(factory, facts)
+
+    monkeypatch.setattr(drafts, "_read_for_plan", overtaken)
+    answer = await post(harness, REMOVE, {"mid": str(mid), "number": "0"})
+    assert answer.status == 200 and (await answer.json())["attachments"] == []
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, mid)
+        assert item.attachments == [] and item.body is not None
+        assert "Lovely." in item.body and "<img" not in item.body
 
 
 async def test_the_picture_of_a_changed_draft_is_a_file_on_every_device(mail_web) -> None:
