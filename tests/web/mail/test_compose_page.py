@@ -1000,6 +1000,58 @@ async def test_a_send_that_was_refused_leaves_the_draft_the_pages_own(mail_web) 
     assert sent(mail)[0]["files"] == ["offer.pdf"]
 
 
+@pytest.mark.parametrize("then", ["send", "later", "close", "by itself"])
+async def test_who_is_taken_off_after_a_send_that_was_refused_is_not_in_the_draft(
+    mail_web, then
+) -> None:
+    """That Send had stored the draft with them. Without them the page had what it had saved before:
+    nothing was changed, it said, and the draft went to them after all."""
+    harness, mail = mail_web
+    many = [f"Very long name {n} {'x' * 150} <a{n}@example.invalid>" for n in range(190)]
+    async with composer(harness) as page:
+        await begin(page)
+        await page.to(", ".join(many))
+        await page.press("send")
+        assert page.status == "The message headers are too long."
+        assert len(stored(mail)[0]["to"]) == 191
+        for _ in many:
+            await page.key("Backspace", "#compose-to")
+        if then == "send":
+            await page.press("send")
+            assert page.toasts == ["Message sent"]
+        elif then == "later":
+            await page.schedule(tomorrow())
+            assert page.toasts[0].startswith("Scheduled for ")
+        elif then == "close":
+            await page.press("close")
+            await page.choose("save")
+            assert page.toasts == ["Draft saved"]
+        else:
+            await page.tick(61)
+    where = {"send": SpecialFolder.SENT, "later": SpecialFolder.OUTBOX}
+    (message,) = stored(mail, where.get(then, SpecialFolder.DRAFTS))
+    assert message["to"] == [FAR]
+
+
+async def test_what_a_save_without_an_answer_stored_can_be_taken_back(mail_web) -> None:
+    """The page was put away while a file went up. The save it made then overtook the file, and its
+    answer was lost; that to the file told the number the draft had by now, and the older text was
+    taken for the draft's."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("a.txt", b"a"))
+        await page.write(MORE)
+        page.lose.append(SAVE)
+        await page.leave()
+        assert "four rooms" in stored(mail)[0]["body"]
+        await page.answer(ATTACH)
+        await page.write(LETTER)
+        await page.tick(61)
+        assert page.status == "Draft saved" and "four rooms" not in stored(mail)[0]["body"]
+
+
 @pytest.mark.parametrize("how", ["send", "later"])
 async def test_saving_by_itself_goes_on_after_a_send_that_failed(mail_web, how) -> None:
     """The timer was stopped and never started again: an hour of writing was on the screen alone."""

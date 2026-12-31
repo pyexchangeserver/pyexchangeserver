@@ -235,6 +235,14 @@
       return JSON.stringify([this.text(), this.lines().filter(goesAlong).map(nameOf)]);
     }
 
+    // What is posted now may be what the draft has afterwards, also when the answer is lost or says
+    // no: the text of an older save is not the draft's any more. (The answer to a save says it.)
+    posting() {
+      if (this.text() !== this.savedText) {
+        this.savedText = null;
+      }
+    }
+
     // Text the draft does not have. The files are no part of it, but for those a forward takes
     // along with its first save. A draft that is gone has nothing.
     unsaved() {
@@ -460,6 +468,7 @@
         return true;
       }
       const text = this.text();
+      this.posting();
       this.say("Saving…");
       try {
         return this.saved(await post("/mail/compose/save", this.body(), keepalive), text);
@@ -933,6 +942,7 @@
       }
       this.posted = true;
       this.postedAs = this.shown();
+      this.posting();
       try {
         return await post(url, this.body(extra), true);
       } catch (error) {
