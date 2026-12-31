@@ -365,7 +365,7 @@ class ComposeRoutes:
             replyall=ids["replyall"],
             forward=ids["forward"],
             draft=ids["draft"],
-            size_cap=self.config.web_max_body_bytes,
+            size_cap=drafts.attachments_cap(self.config),
             key=info.id_hash,
         )
         if seed is None:

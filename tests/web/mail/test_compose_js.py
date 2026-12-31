@@ -1,7 +1,7 @@
 # ruff: noqa: E501 - the node harness below is JavaScript in a string
-"""``compose.js`` under node (skipped without it): the address parsing the recipient chips use. The
-rest of the panel needs a browser (Squire, the DOM); every request it makes is tested through its
-endpoint in ``test_compose.py``."""
+"""``compose.js`` under node (skipped without it): the address parsing the recipient chips use, and
+what the panel does by itself. The panel on the page the server sent, with its requests made on the
+server, is in ``test_compose_page.py``; each endpoint by itself in ``test_compose.py``."""
 
 from __future__ import annotations
 
@@ -231,40 +231,6 @@ const json = (status, body) => Promise.resolve({ status, json: async () => body 
     compose.editor.html = "<div>more</div>";
     compose.requestClose();
     compose.choose("discard");
-  } else if (scenario === "gone") {
-    // a saved draft with a file; elsewhere the draft is deleted; Send answers 410
-    const file = makeEl("li");
-    const list = part(".compose-files");
-    list.children = [file];
-    let step = 0;
-    globalThis.fetch = (url, init) => {
-      log.fetches.push({ url, body: init && init.body });
-      step += 1;
-      if (url === "/mail/compose/save" && step === 1) {
-        return json(200, { ok: true, mid: 42, cn: 7, attachments: [{ number: 0, name: "c.pdf", size: 9 }] });
-      }
-      if (url === "/mail/compose/send") return json(410, { gone: true });
-      return json(200, { ok: true, mid: 77, cn: 1, attachments: [] });
-    };
-    chips.to = [makeEl("chip", { attrs: { "data-name": "", "data-address": "far@example.invalid" } })];
-    compose.editor.html = "<div>attached</div>";
-    await compose.save();
-    await compose.send();
-    extra.afterFirstSend = { gone: compose.gone, mid: compose.mid, fileRemoved: !!file.removed,
-                             bar: part(".compose-gone").hidden, status: part(".compose-status").textContent };
-    const before = log.fetches.length;
-    await compose.send();               // Send again: nothing is made, nothing is sent
-    await compose.save();               // and no autosave makes the draft again either
-    extra.sentAgain = log.fetches.length - before;
-    extra.sendStatus = part(".compose-status").textContent;
-    // the explicit choice
-    const savenew = makeEl("button", { attrs: { "data-compose": "savenew" } });
-    savenew.closest = () => savenew;
-    compose.click({ target: savenew });
-    await settle();
-    extra.saveAsNew = log.fetches[log.fetches.length - 1];
-    extra.afterSaveAsNew = { gone: compose.gone, mid: compose.mid, bar: part(".compose-gone").hidden,
-                             status: part(".compose-status").textContent };
   } else if (scenario === "later" || scenario === "later-refused") {
     // Send later: the dialog asks for a time, the server holds the message
     const dialog = part(".compose-later");
@@ -402,26 +368,6 @@ def test_dont_save_with_no_save_in_flight_discards_only_a_draft_made_here() -> N
         "/mail/compose/save",
         "/mail/compose/discard",
     ]
-
-
-def test_a_draft_deleted_elsewhere_is_never_made_again_by_send_or_autosave() -> None:
-    """Audit W4: Send answered 410, compose.js forgot the draft but kept the file chips, and the
-    next Send made a NEW draft from the fields alone and mailed it without the files."""
-    found = panel("gone")
-    first = found["afterFirstSend"]
-    assert first["gone"] is True and first["mid"] == 42, "the draft is remembered as gone"
-    assert first["fileRemoved"], "the chips are re-rendered from the server's answer: no files"
-    assert first["bar"] is False, "the panel says so and offers Save as New Draft"
-    assert "attachments" in first["status"]
-    assert found["sentAgain"] == 0, "Send and autosave do nothing while the draft is gone"
-    assert "Save as New Draft" in found["sendStatus"]
-    # the explicit choice makes a new draft from the fields, with no draft id, no change number
-    request = found["saveAsNew"]
-    assert request["url"] == "/mail/compose/save"
-    assert "mid=" not in request["body"] and "cn=" not in request["body"]
-    after = found["afterSaveAsNew"]
-    assert after["gone"] is False and after["mid"] == 77 and after["bar"] is True
-    assert "attach them again" in after["status"]
 
 
 def test_markup_pasted_into_the_message_cannot_pose_as_a_recipient() -> None:

@@ -90,7 +90,7 @@ def _recipient_row(field: str, text: str, people: tuple[Person, ...], *, hidden:
 
 def _attachment(seed_mid: int | None, number: int, name: str, size: int) -> Element:
     base = f"/mail/message/{seed_mid}/attachment/{number}" if seed_mid else ""
-    return li(".compose-file", data_number=str(number))[
+    return li(".compose-file", data_number=str(number), data_size=str(size))[
         icon("paperclip", class_="icon-small"),
         a(".compose-file-name", href=base, target="_blank", rel="noopener")[name or "attachment"]
         if base
@@ -103,7 +103,11 @@ def _attachment(seed_mid: int | None, number: int, name: str, size: int) -> Elem
 
 
 def _forward_file(number: int, name: str, size: int) -> Element:
-    return li(".compose-file.compose-forward-file", data_forward_number=str(number))[
+    return li(
+        ".compose-file.compose-forward-file",
+        data_forward_number=str(number),
+        data_size=str(size),
+    )[
         icon("paperclip", class_="icon-small"),
         span(".compose-file-name")[name or "attachment"],
         span(".secondary")[size_text(size)],

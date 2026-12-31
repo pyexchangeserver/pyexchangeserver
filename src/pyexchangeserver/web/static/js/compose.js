@@ -7,20 +7,65 @@
 // left (a keepalive fetch); a save is sent only when the content changed. Every save carries the
 // draft's change number (409: it changed elsewhere) and the page's compose_id (Send repeated after
 // a lost answer does not mail twice; a save arriving after the send does not re-create the draft).
+// A draft changed elsewhere stays as it is there until the user has chosen "Keep mine" or "Reload".
 // A draft deleted elsewhere (410) is never made again by itself: the panel says so and offers
-// "Save as New Draft", which drops the files it listed (they went with the draft).
+// "Save as New Draft". The files it had went with it, and the list says so.
+//
+// Saves, uploads, removals, Send and Send later take turns (Compose.turn). A file that is not
+// attached although it was chosen keeps its line in the list, and Send stops and names it: what the
+// panel shows is what goes.
 (function () {
   "use strict";
 
   const SAVE_PAUSE_MS = 5000;
   const SAVE_EVERY_MS = 30000;
   const KEEPALIVE_LIMIT = 60000;
+  // The next request waits for the answer to the one before it, so none is waited for without end:
+  // an answer this long, and an upload as long as something of it moves.
+  const ANSWER_MS = 120000;
+  const STALL_MS = 60000;
+  // What a job in the queue ends with when it has to be done again later.
+  const AGAIN = {};
   const ADDRESS = /^[^@\s<>,;"()[\]\\]+@[^@\s<>,;"()[\]\\]+\.[^@\s<>,;"()[\]\\]{2,}$/;
   const FIELDS = ["to", "cc", "bcc"];
+  const NOBODY = "Add at least one recipient.";
 
   function csrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
     return meta ? meta.content : "";
+  }
+
+  // A POST and its answer: {status, json}. It fails when nothing comes back, or nothing of ours
+  // (the error page of a proxy, the sign-in page).
+  function post(url, params, keepalive) {
+    const body = params.toString();
+    const stop = new AbortController();
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        reject(new Error("no answer"));
+        stop.abort();
+      }, ANSWER_MS);
+      fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: !!keepalive && body.length < KEEPALIVE_LIMIT,
+        signal: stop.signal,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-CSRF-Token": csrfToken(),
+        },
+        body: body,
+      })
+        .then((response) => response.json().then((json) => ({ status: response.status, json })))
+        .then(resolve, reject)
+        .finally(() => window.clearTimeout(timer));
+    });
+  }
+
+  // The name of one open panel. Two windows can have the same draft open, with the same compose_id.
+  function newPage() {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
   // ---- addresses -----------------------------------------------------------------------------
@@ -96,9 +141,11 @@
       this.defaultTitle = panel.getAttribute("aria-label");
       this.form = panel.querySelector(".compose-form");
       this.composeId = panel.getAttribute("data-compose-id");
+      this.page = newPage();
+      this.step = 0; // the number of the last request
       const mid = panel.getAttribute("data-mid");
       this.mid = mid ? parseInt(mid, 10) : null;
-      this.createdHere = this.mid === null;
+      // The change number after this page's own last load or save, never one that came with a 409.
       const cn = panel.getAttribute("data-cn");
       this.cn = cn ? parseInt(cn, 10) : null;
       this.source = panel.getAttribute("data-source") || "";
@@ -107,13 +154,27 @@
       this.cap = parseInt(panel.getAttribute("data-size-cap") || "0", 10);
       this.timer = null;
       this.lastSaveAt = 0;
-      this.inflight = null;
-      this.sending = false;
+      this.jobs = []; // asked for, and not begun
+      this.job = null; // the one that runs
+      this.sending = false; // from the press of Send or Schedule to its end
+      this.posted = false; // and the request itself is out
+      this.postedAs = null; // the message as it went out with it
+      this.closing = null; // the Close, Save that was chosen and waits for something
       this.closed = false;
+      // The draft was changed elsewhere: nothing is saved until "Keep mine" or "Reload".
+      this.conflict = false;
+      this.mine = false; // "Keep mine" was chosen, and no save has got through since
       // The draft was deleted (or sent) elsewhere: nothing is saved until "Save as New Draft".
       this.gone = false;
       this.lostFiles = 0;
-      this.uploads = Promise.resolve();
+      // An answer was lost: what the draft has now is not known until the next one.
+      this.unsure = false;
+      this.dropped = []; // files taken off the list that such a draft may have all the same
+      this.leaving = []; // the lines of files that were taken off and are not gone yet
+      this.breakOff = null; // ends the upload that runs
+      this.wanted = false; // a draft is to be made even if nothing was typed
+      // "Don't Save" throws away a draft that was made here and never saved on request.
+      this.kept = this.mid !== null;
       const options = { addLinks: true };
       if (window.DOMPurify) {
         options.sanitizeToDOMFragment = sanitizeToDOMFragment;
@@ -121,8 +182,8 @@
       this.editor = new window.Squire(panel.querySelector("#compose-editor"), options);
       this.root = this.editor.getRoot();
       this.editor.setHTML(panel.querySelector("#compose-initial").value);
-      this.initialHash = this.hash();
-      this.savedHash = this.mid === null ? null : this.initialHash;
+      this.initialKeep = this.forwardKeep().join(",");
+      this.savedText = this.text();
       this.wire();
       this.refreshTitle();
       this.focusStart();
@@ -161,17 +222,31 @@
         bcc: this.people("bcc").map(formatAddress),
         subject: this.$("#compose-subject").value,
         body: this.editor.getHTML(),
-        keep: this.forwardKeep(),
       };
     }
 
-    hash() {
+    text() {
       return JSON.stringify(this.values());
     }
 
+    // The message as the panel shows it, with the files that go along.
+    shown() {
+      return JSON.stringify([this.text(), this.lines().filter(goesAlong).map(nameOf)]);
+    }
+
+    // Text the draft does not have. The files are no part of it, but for those a forward takes
+    // along with its first save. A draft that is gone has nothing.
     unsaved() {
-      const reference = this.savedHash === null ? this.initialHash : this.savedHash;
-      return this.hash() !== reference;
+      const files = this.mid === null && this.forwardKeep().join(",") !== this.initialKeep;
+      return this.gone || files || this.text() !== this.savedText;
+    }
+
+    // Something is under way, or lost if the page goes now.
+    busy() {
+      const typing = this.outside(this.panel.querySelectorAll("[data-chip-input]")).some(
+        (input) => input.value.trim() !== "",
+      );
+      return this.sending || this.job !== null || this.jobs.length > 0 || typing || this.unsaved();
     }
 
     forwardKeep() {
@@ -180,15 +255,29 @@
       );
     }
 
-    body(extra) {
-      const values = this.values();
-      const params = new URLSearchParams();
-      params.set("compose_id", this.composeId);
+    // What every request says: the message, this panel and the number of the request, which tell
+    // the server this page's own writes from somebody else's, and the draft as the panel knows it.
+    stamp() {
+      this.step += 1;
+      const params = new URLSearchParams({
+        compose_id: this.composeId,
+        page: this.page,
+        step: String(this.step),
+      });
+      if (this.cn !== null) {
+        params.set("cn", String(this.cn));
+      }
       if (this.mid !== null) {
         params.set("mid", String(this.mid));
       }
-      if (this.cn !== null) {
-        params.set("cn", String(this.cn));
+      return params;
+    }
+
+    body(extra) {
+      const values = this.values();
+      const params = this.stamp();
+      if (this.mine) {
+        params.set("force", "1");
       }
       params.set("from", values.from);
       for (const field of FIELDS) {
@@ -203,7 +292,7 @@
       params.set("source", this.source);
       if (this.forwardFrom !== null && this.mid === null) {
         params.set("forward", String(this.forwardFrom));
-        params.set("forward_keep", values.keep.join(","));
+        params.set("forward_keep", this.forwardKeep().join(","));
       }
       for (const [key, value] of Object.entries(extra || {})) {
         params.set(key, value);
@@ -213,6 +302,13 @@
 
     status(text) {
       this.$(".compose-status").textContent = text;
+    }
+
+    // What a save has to say, but not over "Sending…".
+    say(text) {
+      if (!this.sending) {
+        this.status(text);
+      }
     }
 
     refreshTitle() {
@@ -230,6 +326,54 @@
       }
     }
 
+    // -- one request at a time ------------------------------------------------------------------
+
+    // Every request reads the draft and writes it, so they take turns, and each says what the panel
+    // holds when its turn comes. A save goes ``first``, before the files that wait. Send, Send
+    // later and Close with Save are "last": they go when nothing else waits. While the panel asks
+    // about a draft that was changed or deleted elsewhere nothing else goes, and the files that wait
+    // go on after the answer. The promise is that of what ``run`` ends with (false when it breaks).
+    turn(kind, run, first) {
+      const job = { kind, run };
+      job.done = new Promise((resolve) => {
+        job.end = resolve;
+      });
+      this.jobs[first ? "unshift" : "push"](job);
+      this.next();
+      return job.done;
+    }
+
+    // Whether anything stands before a "last" one.
+    waiting() {
+      return this.jobs.some((job) => job.kind !== "last");
+    }
+
+    next() {
+      if (this.job !== null || this.closed) {
+        return;
+      }
+      const ordinary = this.jobs.filter((job) => job.kind !== "last" && !this.question());
+      const last = this.jobs.filter((job) => job.kind === "last");
+      const job = ordinary[0] || last[0];
+      if (!job) {
+        return;
+      }
+      this.jobs.splice(this.jobs.indexOf(job), 1);
+      this.job = job;
+      job
+        .run()
+        .catch(() => false)
+        .then((result) => {
+          this.job = null;
+          if (result === AGAIN && !this.closed) {
+            this.jobs.unshift(job);
+          } else {
+            job.end(result);
+          }
+          this.next();
+        });
+    }
+
     // -- saving -------------------------------------------------------------------------------
 
     // Recipient blur is delayed so a click on a suggestion can win. An explicit action must
@@ -243,16 +387,24 @@
     }
 
     saveNow() {
-      if (this.sending || this.closed || this.gone || !this.$(".compose-dialog").hidden ||
+      if (this.sending || this.closed || !this.$(".compose-dialog").hidden ||
           !this.$(".compose-later").hidden) {
         return;
       }
       this.commitRecipients();
-      if (this.mid !== null && !this.unsaved()) {
+      const question = this.question();
+      if (question) {
+        this.status(question);
+        return;
+      }
+      this.kept = true;
+      this.wanted = true;
+      if (!this.due()) {
         this.status("Draft saved");
         return;
       }
-      this.save({ create: true });
+      this.status("Saving…"); // (perhaps not at once: a file may be going up)
+      this.save();
     }
 
     changed() {
@@ -260,12 +412,17 @@
       this.schedule();
     }
 
+    clearTimer() {
+      window.clearTimeout(this.timer);
+      this.timer = null;
+    }
+
     schedule() {
-      if (this.closed || this.sending || this.gone) {
+      if (this.closed || this.sending || this.conflict || this.gone) {
         return;
       }
       if (this.mid === null) {
-        window.clearTimeout(this.timer);
+        this.clearTimer();
         this.timer = window.setTimeout(() => {
           this.timer = null;
           this.save();
@@ -279,86 +436,104 @@
       }
     }
 
-    // Save now unless nothing changed. ``create`` makes the draft even when nothing was typed (an
-    // attachment needs one); ``force`` overwrites a draft that changed elsewhere; ``keepalive``
-    // is for a page that is going away.
-    save(options) {
-      const opts = options || {};
-      if (this.gone) {
-        return Promise.resolve(false); // only "Save as New Draft" makes it again
-      }
-      if (this.inflight) {
-        return this.inflight.then(() => this.save(opts));
-      }
-      window.clearTimeout(this.timer);
-      this.timer = null;
-      const hash = this.hash();
-      if (!opts.force && hash === this.savedHash) {
-        return Promise.resolve(true);
-      }
-      if (!opts.create && !opts.force && this.mid === null && hash === this.initialHash) {
-        return Promise.resolve(true);
-      }
-      const body = this.body(opts.force ? { force: "1" } : {}).toString();
-      this.status("Saving…");
-      this.inflight = fetch("/mail/compose/save", {
-        method: "POST",
-        credentials: "same-origin",
-        keepalive: !!opts.keepalive && body.length < KEEPALIVE_LIMIT,
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "X-CSRF-Token": csrfToken(),
-        },
-        body: body,
-      })
-        .then((response) => response.json().then((json) => ({ status: response.status, json })))
-        .then(({ status, json }) => this.saved(status, json, hash))
-        .catch(() => {
-          this.status("Could not save. Will try again.");
-          this.schedule();
-          return false;
-        })
-        .finally(() => {
-          this.inflight = null;
-          this.lastSaveAt = Date.now();
-        });
-      return this.inflight;
+    // Whether there is anything to save, or to ask after an answer that was lost.
+    due() {
+      return this.unsaved() || this.mine || this.unsure || (this.mid === null && this.wanted);
     }
 
-    saved(status, json, hash) {
+    // Save when the turn comes, unless nothing changed. One that waits already will do. A Send
+    // takes everything along, so none starts beside it.
+    save() {
+      if (this.closed || this.sending || this.conflict || this.gone) {
+        return Promise.resolve(false);
+      }
+      const waiting = this.jobs.find((job) => job.kind === "save");
+      return waiting ? waiting.done : this.turn("save", () => this.store(), true);
+    }
+
+    // The save itself. True when the draft has what the panel held, null when no answer came.
+    async store(keepalive) {
+      this.clearTimer();
+      if (!this.due()) {
+        return true;
+      }
+      const text = this.text();
+      this.say("Saving…");
+      try {
+        return this.saved(await post("/mail/compose/save", this.body(), keepalive), text);
+      } catch (error) {
+        this.unsure = true;
+        this.say("Could not save. Will try again.");
+        this.schedule();
+        return null;
+      } finally {
+        this.lastSaveAt = Date.now();
+      }
+    }
+
+    saved(answer, text) {
+      const { status, json } = answer;
       if (status === 200 && json.sent) {
         this.finish("Message sent");
         return false;
       }
       if (status === 200 && json.ok) {
-        this.mid = json.mid;
-        this.cn = json.cn;
-        this.savedHash = hash;
-        this.forwardFrom = null;
-        this.renderFiles(json.attachments || []);
-        this.panel.setAttribute("data-mid", String(json.mid));
-        this.status(json.note ? "Draft saved. " + json.note : "Draft saved");
+        this.mine = false;
+        this.savedText = text;
+        this.take(json);
+        this.say(json.note ? "Draft saved. " + json.note : "Draft saved");
         if (this.unsaved()) {
           this.schedule();
         }
         return true;
       }
-      return this.failed(status, json);
+      return this.failed(answer);
     }
 
-    failed(status, json) {
+    // The draft as an answer states it.
+    take(json) {
+      this.mid = json.mid;
+      this.cn = json.cn;
+      this.panel.setAttribute("data-mid", String(json.mid));
+      this.showFiles(json.attachments || []);
+      this.forwardFrom = null;
+      this.unsure = false;
+      this.dropped = [];
+    }
+
+    failed({ status, json }) {
       if (status === 409 && json.conflict) {
-        this.cn = json.cn;
+        this.conflict = true;
+        this.mid = json.mid || this.mid; // (the answer to the first save may have been lost)
+        this.clearTimer();
         this.$(".compose-conflict").hidden = false;
-        this.status("");
-        return false;
-      }
-      if (status === 410) {
+        this.say("");
+      } else if (status === 410) {
         this.markGone();
-        return false;
+      } else {
+        if (json.mid) {
+          this.take(json); // (a Send that was refused after its save)
+        }
+        this.say(json.error || "That did not work.");
       }
-      this.status(json && json.error ? json.error : "That did not work.");
       return false;
+    }
+
+    // What the user has to choose before anything goes, or "".
+    question() {
+      if (this.gone) {
+        return "This draft was deleted elsewhere. Choose Save as New Draft first.";
+      }
+      return this.conflict ? "Choose Keep mine or Reload first." : "";
+    }
+
+    // The panel's text goes over what was written elsewhere, and what waited goes on.
+    keepMine() {
+      this.conflict = false;
+      this.$(".compose-conflict").hidden = true;
+      this.mine = true;
+      this.kept = true;
+      return this.turn("save", () => this.store(), true);
     }
 
     // The server has no such draft any more (deleted on the phone or the Mac, or sent from another
@@ -367,30 +542,37 @@
     // could mail it twice; so nothing goes until the user chooses "Save as New Draft".
     markGone() {
       this.gone = true;
-      window.clearTimeout(this.timer);
-      this.timer = null;
-      const list = this.$(".compose-files");
-      this.lostFiles = Array.from(list.children).filter(
-        (item) => !item.classList.contains("is-uploading"),
-      ).length;
-      this.renderFiles([]);
+      this.clearTimer();
+      this.leaving = [];
+      for (const line of this.lines().filter(isAttached)) {
+        this.fail(line, "deleted with the draft");
+        this.lostFiles += 1;
+      }
       this.$(".compose-gone").hidden = false;
-      this.status(this.lostFiles ? "The attachments it had are gone with it." : "");
+      this.say(this.lostFiles ? "The attachments it had are gone with it." : "");
+    }
+
+    // What the panel holds is to become a draft of its own.
+    renew() {
+      this.gone = false;
+      this.$(".compose-gone").hidden = true;
+      this.mid = null;
+      this.cn = null;
+      this.savedText = null;
+      this.unsure = false;
+      this.dropped = [];
+      this.lostFiles = 0;
+      this.wanted = true;
+      this.kept = true;
+      this.panel.removeAttribute("data-mid");
     }
 
     saveAsNew() {
-      this.gone = false;
-      this.$(".compose-gone").hidden = true;
       const lost = this.lostFiles;
-      this.lostFiles = 0;
-      this.mid = null;
-      this.cn = null;
-      this.savedHash = null;
-      this.createdHere = true;
-      this.panel.removeAttribute("data-mid");
-      return this.save({ create: true }).then((ok) => {
+      this.renew();
+      return this.turn("save", () => this.store(), true).then((ok) => {
         if (ok && !this.closed) {
-          this.status(
+          this.say(
             lost
               ? "Saved as a new draft. Its attachments were not kept: attach them again."
               : "Draft saved",
@@ -401,322 +583,504 @@
     }
 
     // -- attachments --------------------------------------------------------------------------
+    //
+    // A line of the list is a file of the draft (``data-number``), a file of the original that a
+    // forward takes along with its first save (``data-forward-number``), a file that waits to go up
+    // or is going up (``is-uploading``), or one that is not attached (``data-failed``). A line in
+    // red (``is-failed``) says what went wrong and stays until the user has dealt with it.
 
-    renderFiles(files) {
-      const list = this.$(".compose-files");
-      for (const item of Array.from(list.children)) {
-        if (!item.classList.contains("is-uploading")) {
-          item.remove();
+    lines() {
+      return Array.from(this.$(".compose-files").children);
+    }
+
+    refreshList() {
+      this.$(".compose-files").hidden = this.lines().length === 0;
+    }
+
+    // The line of a file of the draft goes where its number belongs, before all others.
+    place(line) {
+      const after = (other) => !isAttached(other) || numberOf(other) > numberOf(line);
+      this.$(".compose-files").insertBefore(line, this.lines().find(after) || null);
+    }
+
+    // The files the draft has now. One that was listed and is not there any more, although nobody
+    // took it off here, stays in the list as not attached.
+    showFiles(files) {
+      const isThere = (line) => files.some((file) => isLineOf(line, file));
+      this.leaving = this.leaving.filter(isThere);
+      const shown = [...this.leaving, ...this.lines()];
+      const missing = this.lines().filter((line) => goesAlong(line) && !isThere(line));
+      for (const file of files.filter((each) => !shown.some((line) => isLineOf(line, each)))) {
+        const line = this.fileLine(file);
+        // (a file of the original has become one of the draft, or a file has another number)
+        const old = missing.findIndex((other) => shows(other, file));
+        if (old >= 0) {
+          missing.splice(old, 1)[0].remove();
+        }
+        this.place(line);
+        if (old < 0) {
+          this.arrived(line, file);
         }
       }
-      for (const file of files) {
-        const item = document.createElement("li");
-        item.className = "compose-file";
-        item.setAttribute("data-number", String(file.number));
-        const name = document.createElement("a");
-        name.className = "compose-file-name";
-        name.href = "/mail/message/" + this.mid + "/attachment/" + file.number;
-        name.target = "_blank";
-        name.rel = "noopener";
-        name.textContent = file.name || "attachment";
-        const size = document.createElement("span");
-        size.className = "secondary";
-        size.textContent = sizeText(file.size);
-        item.append(name, size, this.removeButton(file.name));
-        list.insertBefore(item, list.querySelector(".is-uploading"));
+      for (const line of missing) {
+        if (line.classList.contains("is-failed")) {
+          line.remove(); // (it could not be taken off, and is gone all the same)
+        } else if (isForwarded(line)) {
+          this.fail(line, this.noRoom(sizeOf(line)) || "not attached");
+        } else {
+          this.fail(line, "removed elsewhere");
+        }
       }
-      list.hidden = list.children.length === 0;
+      this.refreshList();
+    }
+
+    // The draft has a file that was not listed: one that has just gone up, or one that got there
+    // with a request whose answer was lost. If it was taken off the list since, it goes; if a line
+    // says that it is not attached, that line goes.
+    arrived(line, file) {
+      const at = this.dropped.findIndex((other) => sameFile(other, file));
+      if (at >= 0) {
+        this.dropped.splice(at, 1);
+        this.removeFile(line);
+        return;
+      }
+      const failed = this.lines().find(
+        (other) => other.hasAttribute("data-failed") && shows(other, file),
+      );
+      if (failed) {
+        failed.remove();
+      }
+    }
+
+    fileLine(file) {
+      const line = element("li", "compose-file");
+      line.setAttribute("data-number", String(file.number));
+      line.setAttribute("data-size", String(file.size));
+      const name = element("a", "compose-file-name", file.name || "attachment");
+      name.href = "/mail/message/" + this.mid + "/attachment/" + file.number;
+      name.target = "_blank";
+      name.rel = "noopener";
+      const size = element("span", "secondary", sizeText(file.size));
+      line.append(name, size, this.removeButton(file.name));
+      return line;
+    }
+
+    // ``line`` is that of a file which is not in the draft, and says why.
+    fail(line, why) {
+      const name = nameOf(line);
+      line.className = "compose-file is-failed";
+      line.removeAttribute("data-number");
+      line.removeAttribute("data-forward-number");
+      line.setAttribute("data-failed", why);
+      line.textContent = "";
+      line.append(
+        element("span", "compose-file-name", name),
+        element("span", "", "— " + why),
+        this.removeButton(name),
+      );
     }
 
     removeButton(name) {
-      const button = document.createElement("button");
+      const button = element("button", "chip-remove", "×");
       button.type = "button";
-      button.className = "chip-remove";
       button.setAttribute("data-remove-file", "");
       button.setAttribute("aria-label", "Remove " + (name || "attachment"));
-      button.textContent = "×";
       return button;
+    }
+
+    // Why a file of this size cannot go along with those of the list, or "". (Once the draft is
+    // made, a file of the original that is not in it does not count.)
+    noRoom(size) {
+      const counts = (line) =>
+        !line.hasAttribute("data-failed") && (this.mid === null || !isForwarded(line));
+      const others = this.lines().filter(counts).reduce((sum, line) => sum + sizeOf(line), 0);
+      if (!this.cap || others + size <= this.cap) {
+        return "";
+      }
+      const most = " (" + sizeText(this.cap).replace(".0 ", " ") + " at most)";
+      return (size > this.cap ? "too big" : "does not fit") + most;
     }
 
     attach(files) {
       for (const file of Array.from(files)) {
-        this.uploads = this.uploads.then(() => this.upload(file));
-      }
-    }
-
-    upload(file) {
-      const list = this.$(".compose-files");
-      const item = document.createElement("li");
-      item.className = "compose-file is-uploading";
-      const label = document.createElement("span");
-      label.className = "compose-file-name";
-      label.textContent = file.name;
-      const progress = document.createElement("progress");
-      progress.max = 100;
-      progress.value = 0;
-      item.append(label, progress);
-      list.append(item);
-      list.hidden = false;
-      const fail = (text) => {
-        item.classList.add("is-failed");
-        item.classList.remove("is-uploading");
-        progress.remove();
-        label.textContent = file.name + " — " + text;
-        item.append(this.removeButton(file.name));
-        item.setAttribute("data-failed", "");
-      };
-      if (this.cap && file.size > this.cap) {
-        fail("too big");
-        return Promise.resolve();
-      }
-      return this.save({ create: true }).then((ok) => {
-        if (!ok || this.mid === null) {
-          fail("not saved");
-          return null;
+        const old = this.lines().find(
+          (line) => line.hasAttribute("data-failed") && shows(line, file),
+        );
+        if (old) {
+          old.remove(); // this one takes its place
         }
-        return new Promise((resolve) => {
-          const data = new FormData();
-          data.append("compose_id", this.composeId);
-          data.append("mid", String(this.mid));
-          if (this.cn !== null) {
-            data.append("cn", String(this.cn));
+        this.dropped = this.dropped.filter((other) => !sameFile(other, file));
+        const why = this.posted ? "not attached" : this.noRoom(file.size);
+        const line = element("li", "compose-file is-uploading");
+        line.setAttribute("data-size", String(file.size));
+        const progress = document.createElement("progress");
+        progress.max = 100;
+        progress.value = 0;
+        line.append(element("span", "compose-file-name", file.name), progress);
+        this.$(".compose-files").append(line);
+        if (why) {
+          this.fail(line, why);
+        } else {
+          // (whatever breaks: a line must not go on looking as if its file were on its way)
+          this.turn("upload", () =>
+            this.upload(file, line).catch(() => this.fail(line, "could not upload")),
+          );
+        }
+      }
+      this.refreshList();
+    }
+
+    async upload(file, line) {
+      if (this.mid === null || this.mine || this.unsure) {
+        this.wanted = true; // an attachment needs the draft, and the page has to know how it is
+        const saved = await this.store();
+        if (this.closed) {
+          return false;
+        }
+        if (!saved) {
+          if (this.question()) {
+            return AGAIN;
           }
-          // The header of the file's own part does not carry a name faithfully (a quote in it goes
-          // as %22), so the part has a fixed one.
-          data.append("file_name", file.name);
-          data.append("file_type", file.type);
-          data.append("file", file, "file");
-          const request = new XMLHttpRequest();
-          request.open("POST", "/mail/compose/attach");
-          request.setRequestHeader("X-CSRF-Token", csrfToken());
-          request.upload.onprogress = (event) => {
-            if (event.lengthComputable) {
-              progress.value = Math.round((event.loaded / event.total) * 100);
-            }
-          };
-          request.onerror = () => {
-            fail("could not upload");
-            resolve();
-          };
-          request.onload = () => {
-            let json = {};
-            try {
-              json = JSON.parse(request.responseText);
-            } catch (error) {
-              json = {};
-            }
-            item.remove();
-            if (request.status === 200 && json.ok) {
-              this.cn = json.cn;
-              this.savedHash = this.hash();
-              this.renderFiles(json.attachments || []);
-            } else if (request.status === 409 && json.conflict) {
-              this.failed(409, json);
-              fail("changed elsewhere");
-            } else {
-              list.append(item);
-              fail(json.error || "could not upload");
-            }
-            resolve();
-          };
-          request.send(data);
-        });
+          this.fail(line, "could not upload");
+          return false;
+        }
+      }
+      const answer = await this.transfer(file, line.querySelector("progress"));
+      if (answer === null) {
+        this.unsure = true;
+        this.fail(line, "could not upload");
+        this.schedule();
+        return false;
+      }
+      if (answer.status === 200 && answer.json.ok) {
+        this.take(answer.json);
+        line.remove();
+        return true;
+      }
+      if (answer.json.conflict || answer.json.gone) {
+        this.failed(answer);
+        if (this.question()) {
+          return AGAIN;
+        }
+      }
+      if (answer.json.mid) {
+        this.take(answer.json);
+      }
+      this.fail(line, answer.json.error || "could not upload");
+      return false;
+    }
+
+    // The upload itself: {status, json}, or null when no answer came.
+    transfer(file, progress) {
+      return new Promise((resolve) => {
+        const data = new FormData();
+        for (const [name, value] of this.stamp()) {
+          data.append(name, value);
+        }
+        // The header of the file's own part does not carry a name faithfully (a quote in it goes
+        // as %22), so the part has a fixed one.
+        data.append("file_name", file.name);
+        data.append("file_type", file.type);
+        data.append("file", file, "file");
+        const request = new XMLHttpRequest();
+        let timer = null;
+        const end = (answer) => {
+          window.clearTimeout(timer);
+          this.breakOff = null;
+          resolve(answer);
+        };
+        this.breakOff = () => {
+          end(null);
+          request.abort();
+        };
+        const wait = (ms) => {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => this.breakOff(), ms);
+        };
+        request.open("POST", "/mail/compose/attach");
+        request.setRequestHeader("X-CSRF-Token", csrfToken());
+        request.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            progress.value = Math.round((event.loaded / event.total) * 100);
+          }
+          wait(event.loaded === event.total ? ANSWER_MS : STALL_MS);
+        };
+        request.onerror = () => end(null);
+        request.onload = () => {
+          try {
+            end({ status: request.status, json: JSON.parse(request.responseText) });
+          } catch (error) {
+            end(null); // the error page of a proxy, or the sign-in page
+          }
+        };
+        wait(STALL_MS);
+        request.send(data);
       });
     }
 
-    removeFile(item) {
-      if (item.hasAttribute("data-forward-number")) {
-        item.remove(); // a forwarded file not yet in the draft: simply not taken along
-        this.$(".compose-files").hidden = this.$(".compose-files").children.length === 0;
+    removeFile(line) {
+      if (line.classList.contains("is-uploading") || (this.posted && goesAlong(line))) {
+        return; // (it is on its way with the message)
+      }
+      line.remove();
+      this.refreshList();
+      if (isAttached(line)) {
+        this.leaving.push(line);
+        this.turn("remove", () => this.takeOff(line));
+      } else {
+        // Not in the draft as far as this page knows: a forwarded file is simply not taken along.
+        this.dropped.push({ name: nameOf(line), size: sizeOf(line) });
         this.changed();
-        return;
       }
-      if (item.hasAttribute("data-failed") || !item.hasAttribute("data-number")) {
-        item.remove();
-        return;
+    }
+
+    async takeOff(line) {
+      if (!this.unsure || (await this.store())) {
+        if (this.closed || !this.leaving.includes(line)) {
+          return true; // (the draft does not have it any more, perhaps another with its number)
+        }
+        const params = this.stamp();
+        params.set("number", String(numberOf(line)));
+        try {
+          const answer = await post("/mail/compose/attach/remove", params);
+          if (answer.status === 200 && answer.json.ok) {
+            this.take(answer.json);
+          } else if (answer.json.conflict || answer.json.gone) {
+            this.failed(answer);
+          }
+        } catch (error) {
+          this.unsure = true;
+          this.schedule();
+        }
       }
-      const params = new URLSearchParams({
-        mid: String(this.mid),
-        number: item.getAttribute("data-number"),
-      });
-      if (this.cn !== null) {
-        params.set("cn", String(this.cn));
+      if (this.closed || !this.leaving.includes(line)) {
+        return true;
       }
-      this.uploads = this.uploads.then(() =>
-        fetch("/mail/compose/attach/remove", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "X-CSRF-Token": csrfToken(),
-          },
-          body: params.toString(),
-        })
-          .then((response) => response.json().then((json) => ({ status: response.status, json })))
-          .then(({ status, json }) => {
-            if (status === 200 && json.ok) {
-              this.cn = json.cn;
-              this.savedHash = this.hash();
-              this.renderFiles(json.attachments || []);
-            } else {
-              this.failed(status, json);
-            }
-          })
-          .catch(() => this.status("Could not remove the file.")),
-      );
+      if (this.question()) {
+        return AGAIN;
+      }
+      this.leaving = this.leaving.filter((other) => other !== line);
+      if (!line.classList.contains("is-failed")) {
+        line.classList.add("is-failed");
+        const why = element("span", "", "— could not be removed");
+        line.insertBefore(why, line.querySelector(".chip-remove"));
+      }
+      this.place(line);
+      this.refreshList();
+      return false;
+    }
+
+    // Why the message cannot go, or the panel close with "Draft saved": a question that is open, or
+    // the first file whose line is red. "" when nothing stands in the way.
+    obstacle() {
+      const red = this.lines().filter((line) => line.classList.contains("is-failed"));
+      if (this.question() || red.length === 0) {
+        return this.question();
+      }
+      const name = "“" + nameOf(red[0]) + "”";
+      if (isAttached(red[0])) {
+        return name + " could not be removed. Remove it from the list again.";
+      }
+      if (red.length > 1) {
+        const all = name + " and " + (red.length - 1) + " more are not attached. ";
+        return all + "Attach them again or remove them from the list.";
+      }
+      const why = red[0].getAttribute("data-failed");
+      if (why.startsWith("too big")) {
+        return name + " is " + why + ". Remove it from the list.";
+      }
+      return why.startsWith("does not fit")
+        ? name + " " + why + ". Remove it from the list."
+        : name + " is not attached. Attach it again or remove it from the list.";
     }
 
     // -- send, close ----------------------------------------------------------------------------
 
-    send() {
-      if (this.sending) {
-        return Promise.resolve();
+    // Why there is nobody to send to, or "".
+    unaddressed() {
+      if (FIELDS.every((field) => this.people(field).length === 0)) {
+        return NOBODY;
       }
-      if (this.gone) {
-        this.status("This draft was deleted elsewhere. Choose Save as New Draft first.");
-        return Promise.resolve();
+      return this.$(".chip.is-invalid") ? "Fix or remove the addresses marked in red." : "";
+    }
+
+    // What the panel shows is what goes. So Send and Send later go when everything before them is
+    // over, and look then: at a file that did not go up, a draft that was changed elsewhere, an
+    // address typed meanwhile. The answer is {status, json}, {why} when nothing was posted, or {}
+    // when none came.
+    async deliver(url, extra) {
+      this.commitRecipients();
+      const why = () => this.obstacle() || this.unaddressed();
+      if (why()) {
+        return { why: why() };
+      }
+      if (this.unsure && (await this.store()) === null) {
+        return {}; // (what the draft has is still not known)
+      }
+      if (this.closed) {
+        return {}; // (that answer said that the message had gone already)
+      }
+      if (this.waiting() && !this.question()) {
+        return AGAIN; // (a file is to go up or to be taken off before this)
+      }
+      if (why()) {
+        return { why: why() };
+      }
+      this.posted = true;
+      this.postedAs = this.shown();
+      try {
+        return await post(url, this.body(extra), true);
+      } catch (error) {
+        this.unsure = true;
+        return {};
+      } finally {
+        this.posted = false;
+      }
+    }
+
+    // ``end`` gets that answer, before anything else has its turn. It does not when the panel has
+    // closed meanwhile (a save before it found that the message had gone already).
+    handOver(url, extra, end) {
+      this.sending = true;
+      this.closing = null;
+      this.clearTimer();
+      this.jobs = this.jobs.filter((job) => job.kind !== "save"); // (this takes everything along)
+      return this.turn("last", async () => {
+        const answer = await this.deliver(url, extra).catch(() => ({}));
+        if (answer === AGAIN) {
+          return AGAIN;
+        }
+        this.sending = false;
+        if (!this.closed) {
+          end(answer);
+        }
+        return true;
+      });
+    }
+
+    // A message that did not go is a draft like any other again.
+    goOn() {
+      if (this.due()) {
+        this.schedule();
+      }
+    }
+
+    async send() {
+      if (this.sending || this.closed) {
+        return;
       }
       this.commitRecipients();
-      const recipients = FIELDS.reduce((n, field) => n + this.people(field).length, 0);
-      if (recipients === 0) {
-        this.status("Add at least one recipient.");
-        this.$('[data-chip-input="to"]').focus();
-        return Promise.resolve();
+      const why = this.question() || this.unaddressed() || this.obstacle();
+      if (why) {
+        this.status(why);
+        if (why === NOBODY) {
+          this.$('[data-chip-input="to"]').focus();
+        }
+        return;
       }
-      if (this.$(".chip.is-invalid")) {
-        this.status("Fix or remove the addresses marked in red.");
-        return Promise.resolve();
-      }
-      this.sending = true;
-      window.clearTimeout(this.timer);
-      this.$('[data-compose="send"]').disabled = true;
+      const button = this.$('[data-compose="send"]');
       this.status("Sending…");
-      const wait = this.inflight || this.uploads;
-      return Promise.resolve(wait)
-        .then(() => this.uploads)
-        .then(() =>
-          fetch("/mail/compose/send", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              "X-CSRF-Token": csrfToken(),
-            },
-            body: this.body({}).toString(),
-          }),
-        )
-        .then((response) => response.json().then((json) => ({ status: response.status, json })))
-        .then(({ status, json }) => {
-          if (status === 200 && json.sent) {
-            this.finish("Message sent");
-            return;
-          }
-          this.sending = false;
-          this.$('[data-compose="send"]').disabled = false;
-          this.failed(status, json);
-        })
-        .catch(() => {
-          this.sending = false;
-          this.$('[data-compose="send"]').disabled = false;
-          this.status("Could not send. Check your connection and try again.");
-        });
+      const done = this.handOver("/mail/compose/send", {}, (answer) => {
+        if (answer.status === 200 && answer.json.sent) {
+          this.finish("Message sent");
+          return;
+        }
+        button.disabled = false;
+        if (answer.json) {
+          this.failed(answer);
+        } else {
+          this.status(answer.why || "Could not send. Check your connection and try again.");
+        }
+        this.goOn();
+      });
+      button.disabled = true;
+      await done;
     }
 
     // Send later: the dialog asks for a date and time (in the user's zone, which the server reads
     // the text in), and the server saves the draft, checks it can be sent, and holds it.
-    later(action) {
+    async later(action) {
       const dialog = this.$(".compose-later");
       const when = dialog.querySelector('[data-later="when"]');
       const error = dialog.querySelector('[data-later="error"]');
-      const fail = (text) => {
+      const refuse = (text) => {
         error.textContent = text;
         error.hidden = false;
+        dialog.hidden = false;
       };
       if (action === "open") {
         this.commitRecipients();
         if (this.sending) {
-          return Promise.resolve();
+          return;
         }
         error.hidden = true;
         dialog.hidden = false;
         when.focus();
-        return Promise.resolve();
+        return;
       }
       if (action === "cancel") {
         dialog.hidden = true;
-        return Promise.resolve();
+        return;
       }
-      if (this.sending || this.gone) {
-        return Promise.resolve();
+      if (this.sending) {
+        return;
       }
       if (!when.value) {
-        fail("Choose a date and a time.");
-        return Promise.resolve();
+        refuse("Choose a date and a time.");
+        return;
       }
-      const recipients = FIELDS.reduce((n, field) => n + this.people(field).length, 0);
-      if (recipients === 0) {
-        fail("Add at least one recipient.");
-        return Promise.resolve();
+      if (this.unaddressed()) {
+        refuse(this.unaddressed());
+        return;
       }
-      if (this.$(".chip.is-invalid")) {
-        fail("Fix or remove the addresses marked in red.");
-        return Promise.resolve();
-      }
-      this.sending = true;
-      window.clearTimeout(this.timer);
+      dialog.hidden = true; // (a file may still be going up: the panel shows how far it is)
       error.hidden = true;
       this.status("Scheduling…");
-      return Promise.resolve(this.inflight || this.uploads)
-        .then(() => this.uploads)
-        .then(() =>
-          fetch("/mail/compose/schedule", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              "X-CSRF-Token": csrfToken(),
-            },
-            body: this.body({ when: when.value }).toString(),
-          }),
-        )
-        .then((response) => response.json().then((json) => ({ status: response.status, json })))
-        .then(({ status, json }) => {
-          if (status === 200 && json.scheduled) {
-            this.finish("Scheduled for " + json.when);
-            return;
+      await this.handOver("/mail/compose/schedule", { when: when.value }, (answer) => {
+        if (answer.status === 200 && answer.json.scheduled) {
+          this.finish("Scheduled for " + answer.json.when);
+          return;
+        }
+        this.status(answer.why || "");
+        if (answer.json) {
+          this.failed(answer);
+          if (!this.question()) {
+            this.status("");
+            refuse(answer.json.error || "That did not work.");
           }
-          this.sending = false;
-          this.status("");
-          if (status === 409 || status === 410) {
-            dialog.hidden = true;
-            this.failed(status, json);
-          } else {
-            fail(json && json.error ? json.error : "That did not work.");
-          }
-        })
-        .catch(() => {
-          this.sending = false;
-          this.status("");
-          fail("Could not schedule. Check your connection and try again.");
-        });
+        } else if (!answer.why) {
+          refuse("Could not schedule. Check your connection and try again.");
+        }
+        this.goOn();
+      });
     }
 
     finish(message) {
-      this.closed = true;
-      window.clearTimeout(this.timer);
-      this.panel.remove();
-      current = null;
-      if (window.mailUi) {
-        window.mailUi.toast(message, null);
-        window.mailUi.refresh();
+      // What was done to it when it was on its way already is not in it.
+      const without = this.lines()
+        .filter((line) => !goesAlong(line))
+        .map((line) => "“" + nameOf(line) + "”");
+      if (this.postedAs !== null && this.postedAs !== this.shown()) {
+        without.push("the last changes");
       }
+      if (window.mailUi) {
+        const all = without.length > 0 ? message + " without " + without.join(", ") : message;
+        window.mailUi.toast(all, null);
+      }
+      this.close();
     }
 
     close() {
       this.closed = true;
-      window.clearTimeout(this.timer);
+      this.clearTimer();
+      this.jobs = [];
+      if (this.breakOff) {
+        this.breakOff();
+      }
       this.panel.remove();
-      current = null;
+      if (current === this) {
+        current = null;
+      }
       if (window.mailUi) {
         window.mailUi.refresh();
       }
@@ -732,7 +1096,7 @@
         return;
       }
       this.commitRecipients();
-      if (!this.unsaved()) {
+      if (!this.busy() && !this.unsure && !this.obstacle()) {
         this.close();
         return;
       }
@@ -745,56 +1109,89 @@
     }
 
     choose(choice) {
-      const dialog = this.$(".compose-dialog");
+      this.$(".compose-dialog").hidden = true;
       if (choice === "cancel") {
-        dialog.hidden = true;
+        if (this.closing) {
+          this.closing = null;
+          this.status("");
+        }
         return;
       }
       if (choice === "save") {
-        // Close and say "Draft saved" only when the draft IS saved: a failed save (the network,
-        // a 502 page during a restart, a conflict, an expired session) keeps the panel and its
-        // text, hides the question and leaves the reason in the status line.
-        const saving = this.gone ? this.saveAsNew() : this.save({ create: true, keepalive: true });
-        saving.then((ok) => {
-          if (this.closed) {
-            return; // the save was a late one and found the message already sent
-          }
-          if (!ok) {
-            dialog.hidden = true;
-            return;
-          }
+        this.closeSaved();
+        return;
+      }
+      // Don't Save: a draft made in this compose goes; one that was there before, or was saved on
+      // request, stays as saved. A save that is making the draft right now is waited for: its
+      // answer is what names the draft, and closing before it lands would leave the draft behind.
+      const running = this.job === null ? Promise.resolve() : this.job.done;
+      this.close();
+      running.then(() => {
+        if (!this.kept && this.mid !== null) {
+          this.discard();
+        }
+      });
+    }
+
+    // Close and say "Draft saved" only when the draft IS saved, with its files: a failed save (the
+    // network, a 502 page during a restart, a conflict, an expired session) or a file that did not
+    // go up keeps the panel and its text, and leaves the reason in the status line.
+    async closeSaved() {
+      if (this.gone) {
+        this.renew();
+      }
+      this.wanted = true;
+      this.kept = true;
+      this.status("Saving…");
+      if (this.closing) {
+        return;
+      }
+      const asked = {};
+      this.closing = asked;
+      await this.turn("last", async () => {
+        if (this.closing !== asked) {
+          return false; // (it was taken back, or Send was pressed after all)
+        }
+        const saved = !this.question() && (await this.store());
+        if (this.closed || this.closing !== asked) {
+          return false;
+        }
+        if (saved && (this.waiting() || this.due())) {
+          return AGAIN;
+        }
+        this.closing = null;
+        const why = this.obstacle();
+        if (saved && !why) {
           if (window.mailUi) {
             window.mailUi.toast("Draft saved", null);
           }
           this.close();
-        });
+        } else if (saved || this.question()) {
+          this.status(why); // (else the save has said why)
+        }
+        return saved;
+      });
+    }
+
+    discard() {
+      post("/mail/compose/discard", this.stamp(), true)
+        .then(({ status }) => {
+          if (status === 409 && window.mailUi) {
+            window.mailUi.toast("Kept in Drafts: it was changed on another device.", null);
+          }
+        })
+        .catch(() => {});
+    }
+
+    // The page goes. What is not saved is saved now, beside whatever runs or waits.
+    leave() {
+      if (this.closed || this.posted || this.question()) {
         return;
       }
-      // Don't Save: a draft made in this compose goes; one that was there before stays as saved.
-      // A save that is making the draft right now is waited for: its answer is what names the
-      // draft, and closing before it lands would leave the draft behind.
-      const settled = this.inflight
-        ? this.inflight.then(
-            () => null,
-            () => null,
-          )
-        : Promise.resolve();
-      this.close();
-      settled.then(() => {
-        if (this.createdHere && this.mid !== null) {
-          const params = new URLSearchParams({ mid: String(this.mid) });
-          fetch("/mail/compose/discard", {
-            method: "POST",
-            credentials: "same-origin",
-            keepalive: true,
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              "X-CSRF-Token": csrfToken(),
-            },
-            body: params.toString(),
-          }).catch(() => {});
-        }
-      });
+      this.commitRecipients();
+      if (this.unsaved()) {
+        this.store(true);
+      }
     }
 
     // -- wiring --------------------------------------------------------------------------------
@@ -847,8 +1244,8 @@
         }
       });
       panel.addEventListener("focusout", (event) => {
-        if (!panel.contains(event.relatedTarget) && this.unsaved() && !this.closed) {
-          this.save({ keepalive: true });
+        if (!panel.contains(event.relatedTarget) && !this.closed && this.unsaved()) {
+          this.save();
         }
       });
       this.form.addEventListener("submit", (event) => {
@@ -972,8 +1369,7 @@
           this.$('[data-chip-input="cc"]').focus();
           break;
         case "keep":
-          this.$(".compose-conflict").hidden = true;
-          this.save({ force: true });
+          this.keepMine();
           break;
         case "savenew":
           this.saveAsNew();
@@ -989,7 +1385,13 @@
 
     reload() {
       const mid = this.mid;
+      const left = this.lines()
+        .filter((line) => !isAttached(line))
+        .map((line) => "“" + nameOf(line) + "”");
       this.close();
+      if (left.length > 0 && window.mailUi) {
+        window.mailUi.toast("Not attached: " + left.join(", "), null);
+      }
       if (mid !== null && window.htmx) {
         window.htmx.ajax("GET", "/mail/compose?draft=" + mid, { target: "body", swap: "beforeend" });
       }
@@ -1222,6 +1624,57 @@
     }
   }
 
+  // ---- the lines of the file list ---------------------------------------------------------------
+
+  function element(tag, className, text) {
+    const made = document.createElement(tag);
+    if (className) {
+      made.className = className;
+    }
+    if (text) {
+      made.textContent = text;
+    }
+    return made;
+  }
+
+  function nameOf(line) {
+    return line.querySelector(".compose-file-name").textContent;
+  }
+
+  function sizeOf(line) {
+    return Number(line.getAttribute("data-size"));
+  }
+
+  function isAttached(line) {
+    return line.hasAttribute("data-number");
+  }
+
+  function numberOf(line) {
+    return Number(line.getAttribute("data-number"));
+  }
+
+  function isForwarded(line) {
+    return line.hasAttribute("data-forward-number");
+  }
+
+  function goesAlong(line) {
+    return isAttached(line) || isForwarded(line);
+  }
+
+  function sameFile(one, other) {
+    return (one.name || "attachment") === (other.name || "attachment") && one.size === other.size;
+  }
+
+  // (a panel from a server that has been set back to an older version states no sizes)
+  function shows(line, file) {
+    const size = line.hasAttribute("data-size") ? sizeOf(line) : file.size;
+    return sameFile({ name: nameOf(line), size }, file);
+  }
+
+  function isLineOf(line, file) {
+    return isAttached(line) && numberOf(line) === file.number && shows(line, file);
+  }
+
   function sizeText(size) {
     if (size < 1024) {
       return size + " bytes";
@@ -1267,12 +1720,12 @@
   }
 
   window.addEventListener("pagehide", () => {
-    if (current && current.unsaved() && !current.closed && !current.sending) {
-      current.save({ keepalive: true });
+    if (current) {
+      current.leave();
     }
   });
   window.addEventListener("beforeunload", (event) => {
-    if (current && current.unsaved() && !current.closed && !current.sending) {
+    if (current && current.busy()) {
       event.preventDefault();
     }
   });

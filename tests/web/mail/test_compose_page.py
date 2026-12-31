@@ -1,6 +1,9 @@
 """The composer as a person uses it: the shipped ``compose.js`` on the panel the server sent, its
 requests made on the real server (``composer.py``). What the panel says has to be what is stored
-and what is sent, whatever order the answers come in and whatever goes wrong on the way."""
+and what is sent, whatever order the answers come in and whatever goes wrong on the way.
+
+The cause behind most of these tests is one: every request of the panel reads and writes the same
+draft, and each went its own way. Now they take turns."""
 
 from __future__ import annotations
 
@@ -10,16 +13,31 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from pyexchangeserver.store import Item, OutboundMessage, SpecialFolder, session_scope
+from pyexchangeserver.store import (
+    Item,
+    OutboundMessage,
+    SpecialFolder,
+    delete_item,
+    session_scope,
+    touch_item,
+)
 from pyexchangeserver.store.service import folder_by_role
 
+from ..harness import WebFactory, dev_config
 from ..jsrunner import NO_RUNTIME, NODE
-from .composer import ATTACH, composer
-from .helpers import Mail
+from . import composer as tab
+from .composer import ATTACH, DISCARD, REMOVE, SAVE, SCHEDULE, SEND, Composer, composer
+from .helpers import Mail, tomorrow
 
 pytestmark = pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
 
 FAR = "far@example.invalid"
+LETTER = "<div>Dear Ann, the photo is attached.</div>"
+MORE = LETTER + "<div>The house has four rooms.</div>"
+FILES = [("offer.pdf", "application/pdf", b"offer"), ("salaries.xlsx", "text/plain", b"salaries")]
+PHONE = "<p>Written on the phone</p>"
+#: Where the focus goes differs between them, and with it what the panel does by itself.
+ENGINES = pytest.mark.parametrize("engine", ["chromium", "webkit", "safari"])
 
 
 def stored(mail: Mail, role: SpecialFolder = SpecialFolder.DRAFTS) -> list[dict[str, Any]]:
@@ -45,14 +63,32 @@ def sent(mail: Mail) -> list[dict[str, Any]]:
     return stored(mail, SpecialFolder.SENT)
 
 
+def write_elsewhere(mail: Mail, page: Composer, body: str = PHONE) -> None:
+    """The draft of the page is written on another device."""
+    with session_scope(mail.harness.factory) as session:
+        item = mail.item(session, page.mid)
+        item.body = body
+        touch_item(session, item)
+
+
+def delete_elsewhere(mail: Mail, page: Composer) -> None:
+    with session_scope(mail.harness.factory) as session:
+        delete_item(session, mail.item(session, page.mid))
+
+
+async def begin(page: Composer, text: str = LETTER) -> None:
+    """A mail to one person, saved as a draft."""
+    await page.to(FAR)
+    await page.write(text)
+    await page.tick(6)
+    assert page.status == "Draft saved"
+
+
 async def test_a_mail_with_a_file_is_written_saved_and_sent(mail_web) -> None:
     harness, mail = mail_web
     async with composer(harness) as page:
-        await page.to(FAR)
         await page.subject("Lunch")
-        await page.write("<div>Noon?</div>")
-        await page.tick(6)
-        assert page.status == "Draft saved"
+        await begin(page, "<div>Noon?</div>")
         assert [(d["subject"], d["to"]) for d in stored(mail)] == [("Lunch", [FAR])]
         await page.attach(("menu.pdf", b"%PDF menu"), kind="application/pdf")
         assert page.attached == ["menu.pdf"]
@@ -78,3 +114,1144 @@ async def test_the_name_and_the_type_of_a_file_go_up_in_fields_of_their_own(mail
         assert (upload.fields["file_name"], upload.fields["file_type"]) == (name, "application/pdf")
         assert page.attached == [name]
     assert stored(mail)[0]["files"] == [name]
+
+
+# --------------------------------------------------------------------------------------------
+# One request at a time
+# --------------------------------------------------------------------------------------------
+
+
+@ENGINES
+async def test_saves_uploads_and_removals_take_turns(mail_web, engine) -> None:
+    """Each is made when the one before it is answered, with the draft as it is by then: the
+    change number in it is that of the answer before."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        await page.attach(("old.txt", b"old"))
+        page.hold = {SAVE, ATTACH, REMOVE}
+        await page.write(MORE)
+        await page.click_away()
+        await page.attach(("one.txt", b"one"), ("two.txt", b"two"))
+        await page.take_off("old.txt")
+        await page.write(MORE + "<div>Bye.</div>")
+        order = [SAVE, ATTACH, ATTACH, REMOVE]
+        if engine == "chromium":  # (the line takes the focus with it out of the panel: a save)
+            order.insert(1, SAVE)
+        for path in order:
+            assert [r.path for r in page.held] == [path]
+            await page.answer(path)
+        page.hold.clear()
+        await page.tick(31)
+        assert page.attached == ["one.txt", "two.txt"] and page.status == "Draft saved"
+    known = [r.json["cn"] for r in page.requests]
+    assert [int(r.fields["cn"]) for r in page.requests[1:]] == known[:-1]
+    assert [int(r.fields["step"]) for r in page.requests] == list(range(1, len(known) + 1))
+    (draft,) = stored(mail)
+    assert draft["files"] == ["one.txt", "two.txt"] and "Bye." in draft["body"]
+
+
+async def test_a_save_that_waits_already_is_not_queued_twice(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("film.mov", b"film"))
+        for text in ("a", "b", "c"):
+            await page.write(LETTER + text)
+            await page.click_away()
+            await page.press("save")
+            assert page.status == "Saving…"
+        await page.answer(ATTACH)
+        assert page.steps == ["save", "attach", "save"] and page.status == "Draft saved"
+    assert stored(mail)[0]["body"].rstrip().endswith("</div>c</body></html>")
+
+
+async def test_a_save_goes_before_the_files_that_wait(mail_web) -> None:
+    """Twenty photos are on their way: what is typed meanwhile is not kept waiting for the last."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("1.jpg", b"1"), ("2.jpg", b"2"), ("3.jpg", b"3"))
+        await page.write(MORE)
+        await page.tick(31)
+        await page.answer(ATTACH)
+        assert page.steps == ["save", "attach", "save", "attach"]
+        assert "four rooms" in stored(mail)[0]["body"]
+
+
+async def test_a_request_without_an_answer_ends(mail_web) -> None:
+    """Everything else waits for it."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        page.hold.add(SAVE)
+        await page.to(FAR)
+        await page.write(LETTER)
+        await page.tick(6)
+        await page.tick(118)
+        assert page.status == "Saving…"
+        page.hold.clear()
+        await page.tick(2)
+        assert page.status == "Could not save. Will try again."
+        await page.tick(6)
+        assert page.status == "Draft saved"
+        # what the first request says when it arrives at last is old
+        await page.write(MORE)
+        await page.tick(31)
+        await page.arrive(page.waiting(SAVE))
+    (draft,) = stored(mail)
+    assert "four rooms" in draft["body"]
+
+
+async def test_an_upload_ends_when_nothing_of_it_moves_any_more(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("film.mov", b"film"))
+        for loaded in (10, 20, 30):
+            await page.tick(55)
+            await page.progress(ATTACH, loaded, 100)
+        await page.tick(59)
+        assert page.files[0]["going"]
+        await page.tick(2)
+        assert page.files[0]["failed"] and page.files[0]["line"] == "film.mov— could not upload"
+        # once all of it is out, the server gets the time of any other answer
+        page.held.clear()
+        await page.attach(("film.mov", b"film"))
+        await page.progress(ATTACH, 100, 100)
+        await page.tick(119)
+        assert page.files[0]["going"]
+        await page.answer(ATTACH)
+        assert page.attached == ["film.mov"] and len(page.files) == 1
+    assert stored(mail)[0]["files"] == ["film.mov"]
+
+
+# --------------------------------------------------------------------------------------------
+# What failed stays on the screen
+# --------------------------------------------------------------------------------------------
+
+
+async def test_a_file_that_is_not_attached_says_so_until_the_user_has_dealt_with_it(
+    make_web: WebFactory,
+) -> None:
+    """The line went with the next answer that listed the files, and the mail without the file."""
+    harness = await make_web(config=dev_config(web_max_body_bytes=3_000_000))
+    mail = Mail(harness)
+    film, tickets = ("film.mov", b"f" * 3_000_001), ("tickets.txt", b"tickets")
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(film, ("plan.txt", b"plan"))
+        page.offline.append(ATTACH)
+        await page.attach(tickets)
+        await page.write(MORE)
+        await page.tick(31)
+        lines = [f["line"] for f in page.files]
+        assert lines == [
+            "plan.txt4 bytes",
+            "film.mov— too big (2.9 MB at most)",
+            "tickets.txt— could not upload",
+        ]
+        # the same file once more takes the place of the line, and the x takes a line off
+        await page.attach(film)
+        await page.attach(tickets)
+        assert [(f["name"], f["failed"]) for f in page.files] == [
+            ("plan.txt", False),
+            ("tickets.txt", False),
+            ("film.mov", True),
+        ]
+        await page.press("send")
+        assert page.open and page.status == (
+            "“film.mov” is too big (2.9 MB at most). Remove it from the list."
+        )
+        await page.take_off("film.mov")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["plan.txt", "tickets.txt"]
+
+
+async def test_an_upload_whose_answer_makes_no_sense_is_not_taken_for_one(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("a.txt", b"a"))
+        odd = {"ok": True, "mid": page.mid, "cn": page.cn, "attachments": 1}
+        for text in ("<h1>502 Bad Gateway</h1>", json.dumps(odd)):
+            request = page.waiting(ATTACH)
+            page.held.remove(request)
+            await page._do("answer", id=request.id, status=200, text=text)
+            assert [f["line"] for f in page.files] == ["a.txt— could not upload"]
+            await page.press("send")
+            assert page.status.startswith("“a.txt” is not attached.")
+            await page.attach(("a.txt", b"a"))
+        await page.answer(ATTACH)
+        assert page.attached == ["a.txt"] and len(page.files) == 1
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["a.txt"]
+
+
+async def test_a_panel_that_states_no_sizes_is_understood(mail_web, monkeypatch) -> None:
+    """The server was set back to an older version under an open page: the panel it sends has the
+    files without their sizes, and none of them is missing."""
+    harness, mail = mail_web
+    tree = tab._tree
+
+    def without_sizes(element: Any) -> list[Any]:
+        element.attrib.pop("data-size", None)
+        return tree(element)
+
+    monkeypatch.setattr(tab, "_tree", without_sizes)
+    mid = mail.deliver(subject="Offer", text="see", attachments=FILES)
+    async with composer(harness, f"forward={mid}") as page:
+        await begin(page)
+        assert page.attached == ["offer.pdf", "salaries.xlsx"] and len(page.files) == 2
+    async with composer(harness, f"draft={stored(mail)[0]['mid']}") as page:
+        await page.write(MORE)
+        await page.tick(31)
+        assert page.status == "Draft saved"
+        assert page.attached == ["offer.pdf", "salaries.xlsx"] and len(page.files) == 2
+
+
+async def test_a_file_that_could_not_be_taken_off_says_so_until_it_is_gone(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("offer.pdf", b"offer"), ("salaries.xlsx", b"salaries"))
+        page.offline.append(REMOVE)
+        await page.take_off("salaries.xlsx")
+        assert page.files[1]["line"] == "salaries.xlsx8 bytes— could not be removed"
+        await page.write(MORE)
+        await page.tick(31)
+        assert page.files[1]["failed"]
+        await page.press("send")
+        assert page.open and page.status.startswith("“salaries.xlsx” could not be removed.")
+        await page.take_off("salaries.xlsx")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["offer.pdf"]
+
+
+async def test_the_files_of_a_message_are_held_to_the_limit_of_the_server(
+    make_web: WebFactory,
+) -> None:
+    """The page believed in the limit for a request (64 MiB), looked at each file by itself, and
+    uploaded what the server then refused."""
+    harness = await make_web(config=dev_config(web_max_body_bytes=3 * 1024 * 1024))
+    async with composer(harness) as page:
+        await begin(page)
+        mib = 1024 * 1024
+        await page.attach(
+            ("one.bin", b"1" * mib), ("two.bin", b"2" * mib), ("three.bin", b"3" * mib)
+        )
+        await page.attach(("four.bin", b"4"))
+        assert [f["name"] for f in page.files if f["failed"]] == ["four.bin"]
+        assert page.files[-1]["line"] == "four.bin— does not fit (3 MB at most)"
+        await page.take_off("two.bin")
+        await page.attach(("four.bin", b"4"))
+        assert page.attached == ["one.bin", "three.bin", "four.bin"]
+        assert len(page.posted(ATTACH)) == 4
+
+
+async def test_the_limit_the_page_has_is_that_of_a_message(mail_web) -> None:
+    harness, _mail = mail_web
+    text = await (await harness.client.get("/mail/compose")).text()
+    assert f'data-size-cap="{35 * 1024 * 1024}"' in text
+
+
+# --------------------------------------------------------------------------------------------
+# Send, Send later and Close, Save wait, and then look
+# --------------------------------------------------------------------------------------------
+
+
+@ENGINES
+@pytest.mark.parametrize("how", ["send", "later", "close"])
+async def test_nothing_goes_without_the_file_that_was_going_up(mail_web, how, engine) -> None:
+    """The page waited for the upload and did not look at how it had ended: "Message sent"."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("holiday.mov", b"film"))
+        await page.write(MORE)
+        if how == "send":
+            await page.press("send")
+            assert page.status == "Sending…"
+        elif how == "later":
+            await page.schedule(tomorrow())
+            assert page.status == "Scheduling…"
+        else:
+            await page.press("close")
+            assert page.question
+            await page.choose("save")
+        await page.drop(ATTACH)
+        assert page.open and page.toasts == []
+        assert page.status == (
+            "“holiday.mov” is not attached. Attach it again or remove it from the list."
+        )
+        assert not page.posted(SEND, SCHEDULE)
+        assert "four rooms" in stored(mail)[0]["body"] or how != "close"
+        # without it, when the user says so
+        await page.take_off("holiday.mov")
+        page.hold.clear()
+        if how == "send":
+            await page.press("send")
+            assert page.toasts == ["Message sent"]
+        elif how == "later":
+            await page.press("later")
+            await page._do("press", selector='[data-later="go"]')  # (the time is still there)
+            assert page.toasts[0].startswith("Scheduled for")
+        else:
+            await page.press("close")
+        assert not page.open
+    role = {
+        "send": SpecialFolder.SENT,
+        "later": SpecialFolder.OUTBOX,
+        "close": SpecialFolder.DRAFTS,
+    }
+    (message,) = stored(mail, role[how])
+    assert message["files"] == [] and "four rooms" in message["body"]
+
+
+@ENGINES
+async def test_send_takes_along_what_was_going_up_and_what_was_typed(mail_web, engine) -> None:
+    """The page's own save under the upload got it refused: the writer had only gone on writing."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("photos.zip", b"photos"))
+        await page.write(MORE)
+        await page.tick(31)  # (an autosave is due)
+        await page.press("send")
+        await page.write(MORE + "<div>Regards</div>")
+        await page.answer(ATTACH)
+        assert page.toasts == ["Message sent"]
+        assert page.steps[-1] == "send" and page.steps.count("send") == 1
+    (message,) = sent(mail)
+    assert message["files"] == ["photos.zip"] and "Regards" in message["body"]
+
+
+@ENGINES
+async def test_no_save_starts_beside_a_send_and_none_speaks_over_it(mail_web, engine) -> None:
+    harness, _mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        page.hold = {SAVE, SEND}
+        await page.write(MORE)
+        await page.click_away()
+        await page.press("send")
+        assert [r.path for r in page.held] == [SAVE] and page.status == "Sending…"
+        await page.answer(SAVE)
+        assert [r.path for r in page.held] == [SEND] and page.status == "Sending…"
+        await page.write(MORE + "<div>Regards</div>")
+        await page.click_away()
+        await page.press("save")
+        await page.tick(60)
+        assert [r.path for r in page.held] == [SEND] and page.status == "Sending…"
+        await page.answer(SEND)
+        assert page.toasts == ["Message sent without the last changes"]
+
+
+async def test_a_file_added_while_send_waits_goes_along(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("one.txt", b"one"))
+        await page.press("send")
+        await page.attach(("two.txt", b"two"))
+        await page.answer(ATTACH)
+        await page.answer(ATTACH)
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["one.txt", "two.txt"]
+
+
+async def test_what_is_added_when_the_message_was_on_its_way_is_named(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("early.txt", b"early"))
+        page.hold.add(SEND)
+        await page.press("send")
+        await page.attach(("late.txt", b"late"))
+        await page.take_off("early.txt")
+        assert page.attached == ["early.txt"], "too late: it stays in the list"
+        await page.write(MORE)
+        await page.answer(SEND)
+        assert page.toasts == ["Message sent without “late.txt”, the last changes"]
+    (message,) = sent(mail)
+    assert message["files"] == ["early.txt"] and "four rooms" not in message["body"]
+
+
+async def test_a_file_of_a_forward_that_is_on_its_way_stays_in_the_list(mail_web) -> None:
+    """The Send itself makes the draft, so the files are still those of the original."""
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Offer", text="see", attachments=FILES)
+    async with composer(harness, f"forward={mid}") as page:
+        await page.to(FAR)
+        page.hold.add(SEND)
+        await page.press("send")
+        await page.take_off("salaries.xlsx")
+        assert [f["name"] for f in page.files] == ["offer.pdf", "salaries.xlsx"]
+        await page.answer(SEND)
+        assert page.toasts == ["Message sent"] and page.steps == ["send"]
+    assert sent(mail)[0]["files"] == ["offer.pdf", "salaries.xlsx"]
+
+
+@ENGINES
+async def test_a_file_taken_off_does_not_go(mail_web, engine) -> None:
+    """The removal was posted with the change number of the moment of the click, so it was refused
+    when another request came first, and the mail went with the file."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        await page.attach(("salaries.xlsx", b"salaries"), ("diary.docx", b"diary"))
+        page.hold = {ATTACH, REMOVE}
+        await page.attach(("offer.pdf", b"offer"))
+        await page.take_off("salaries.xlsx")
+        await page.take_off("diary.docx")
+        await page.press("send")
+        for path in (ATTACH, REMOVE, REMOVE):
+            await page.answer(path)
+        assert page.toasts == ["Message sent"] and not page.conflict
+    assert sent(mail)[0]["files"] == ["offer.pdf"]
+
+
+@ENGINES
+@pytest.mark.parametrize("answered", [True, False], ids=["", "the answer is lost"])
+async def test_a_forwarded_file_taken_off_during_the_first_save_stays_off(
+    mail_web, engine, answered
+) -> None:
+    """The answer to the save listed it, and brought it back."""
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Offer", text="see", attachments=FILES)
+    async with composer(harness, f"forward={mid}", engine=engine) as page:
+        assert [f["name"] for f in page.files] == ["offer.pdf", "salaries.xlsx"]
+        page.hold.add(SAVE)
+        await page.to(FAR)
+        await page.tick(6)
+        await page.take_off("salaries.xlsx")
+        page.hold.clear()
+        if answered:
+            await page.answer(SAVE)
+        else:
+            await page.arrive(page.waiting(SAVE))
+            await page.drop(SAVE)
+            await page.tick(6)
+        assert page.attached == ["offer.pdf"] and page.status == "Draft saved"
+        assert stored(mail)[0]["files"] == ["offer.pdf"]
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["offer.pdf"]
+
+
+@ENGINES
+@pytest.mark.parametrize("how", ["send", "later", "close"])
+async def test_a_forward_does_not_go_without_the_files_that_do_not_fit(
+    make_web: WebFactory, how, engine
+) -> None:
+    """The server refuses such a Send. But the press of the button had saved the draft before, with
+    what fits, and Send did not look at what the answer said about the rest."""
+    harness = await make_web(config=dev_config(web_max_body_bytes=1024 * 1024))
+    mail = Mail(harness)
+    clips = [(name, "video/quicktime", name.encode() * 75_000) for name in ("one.mov", "two.mov")]
+    mid = mail.deliver(subject="Clips", text="see", attachments=clips)
+    async with composer(harness, f"forward={mid}", engine=engine) as page:
+        await page.to(FAR)
+        await page.press("save")
+        assert "1 attachment does not fit" in page.status
+        assert page.attached == ["one.mov"]
+        assert page.files[1]["line"] == "two.mov— does not fit (1 MB at most)"
+        if how == "send":
+            await page.press("send")
+        elif how == "later":
+            await page.schedule(tomorrow())
+        else:
+            await page.press("close")
+            await page.choose("save")
+        assert page.open and page.status == (
+            "“two.mov” does not fit (1 MB at most). Remove it from the list."
+        )
+        await page.take_off("two.mov")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["one.mov"]
+
+
+async def test_two_files_that_failed_are_counted(mail_web) -> None:
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.offline += [ATTACH, ATTACH, ATTACH]
+        await page.attach(("a.jpg", b"a"), ("b.jpg", b"b"), ("c.jpg", b"c"))
+        await page.tick(31)
+        await page.press("send")
+        assert page.status == (
+            "“a.jpg” and 2 more are not attached. Attach them again or remove them from the list."
+        )
+
+
+# --------------------------------------------------------------------------------------------
+# Saved means saved
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step", ["upload", "removal"])
+async def test_what_was_typed_beside_a_file_is_not_taken_for_saved(mail_web, step) -> None:
+    """The answer to an upload or a removal marked everything in the editor as saved: the panel
+    closed without a question, and the text was in no draft."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        if step == "removal":
+            await page.attach(("house.jpg", b"house"))
+        page.hold = {ATTACH, REMOVE}
+        if step == "upload":
+            await page.attach(("house.jpg", b"house"))
+        else:
+            await page.take_off("house.jpg")
+        await page.write(MORE)
+        await page.to("ben@example.invalid")
+        await page.answer(ATTACH if step == "upload" else REMOVE)
+        assert await page.leave(stay=True), "the browser asks"
+        await page.press("save")
+        assert page.steps[-1] == "save" and page.status == "Draft saved"
+        assert not await page.leave(stay=True)
+        await page.press("close")
+        assert not page.open
+    (draft,) = stored(mail)
+    assert "four rooms" in draft["body"] and draft["to"] == [FAR, "ben@example.invalid"]
+
+
+async def test_the_files_of_a_forward_are_no_unsaved_text_once_the_draft_has_them(mail_web) -> None:
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Offer", text="see", attachments=FILES)
+    async with composer(harness, f"forward={mid}") as page:
+        assert not await page.leave(stay=True)
+        await page.take_off("salaries.xlsx")
+        assert await page.leave(stay=True)
+        await page.tick(6)
+        assert page.steps == ["save"] and page.posted(SAVE)[0].fields["forward_keep"] == "0"
+        assert not await page.leave(stay=True)
+        await page.take_off("offer.pdf")
+        await page.tick(60)
+        assert page.steps == ["save", "remove"] and not await page.leave(stay=True)
+        await page.press("close")
+        assert not page.open
+    assert stored(mail)[0]["files"] == []
+
+
+# --------------------------------------------------------------------------------------------
+# A draft that was changed elsewhere
+# --------------------------------------------------------------------------------------------
+
+
+async def meet_a_change(mail: Mail, page: Composer) -> None:
+    """The draft is written on the phone, and the page's next save is refused."""
+    await begin(page)
+    write_elsewhere(mail, page)
+    await page.write(MORE)
+    await page.tick(31)
+    assert page.conflict and "phone" in stored(mail)[0]["body"]
+
+
+@ENGINES
+async def test_nothing_is_saved_or_sent_while_the_panel_asks_whose_text_to_keep(
+    mail_web, engine
+) -> None:
+    """The refusal brought the draft's new change number, and the next autosave, or a click
+    anywhere else, wrote over the phone's text with it."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await meet_a_change(mail, page)
+        before = len(page.requests)
+        await page.write(MORE + "<div>And a garden.</div>")
+        await page.tick(120)
+        await page.click_away()
+        for button in ("save", "send"):
+            await page.press(button)
+            assert page.status == "Choose Keep mine or Reload first."
+        await page.schedule(tomorrow())
+        assert page.status == "Choose Keep mine or Reload first."
+        await page.press("close")
+        await page.choose("save")
+        assert page.open and page.status == "Choose Keep mine or Reload first."
+        assert await page.leave(), "the browser asks"
+        assert len(page.requests) == before and page.conflict
+        await page.press("reload")
+        assert not page.open and page.loads == [f"/mail/compose?draft={page.mid}"]
+        assert len(page.requests) == before
+    assert "phone" in stored(mail)[0]["body"]
+
+
+@ENGINES
+async def test_keep_mine_saves_over_it_and_goes_on(mail_web, engine) -> None:
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await meet_a_change(mail, page)
+        page.offline.append(SAVE)
+        await page.press("keep")
+        assert page.status == "Could not save. Will try again." and not page.conflict
+        await page.tick(31)
+        assert page.status == "Draft saved" and "four rooms" in stored(mail)[0]["body"]
+        # and a second change is asked about again
+        write_elsewhere(mail, page)
+        await page.write(MORE + "<div>And a garden.</div>")
+        await page.tick(31)
+        assert page.conflict and "phone" in stored(mail)[0]["body"]
+        await page.press("keep")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert "garden" in sent(mail)[0]["body"]
+
+
+async def test_files_wait_for_the_answer_and_go_on_after_it(mail_web) -> None:
+    """An upload that was refused because of the change took its line off the panel, and the mail
+    went without the file."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("a.txt", b"a"), ("b.txt", b"b"))
+        write_elsewhere(mail, page)
+        await page.attach(("tickets.txt", b"tickets"), ("plan.txt", b"plan"))
+        await page.take_off("a.txt")
+        assert page.conflict and page.steps[-1] == "attach"
+        assert [f["name"] for f in page.files if f["going"]] == ["tickets.txt", "plan.txt"]
+        assert await page.leave(stay=True), "the browser asks"
+        await page.press("send")
+        assert page.open and page.status == "Choose Keep mine or Reload first."
+        await page.press("keep")
+        assert page.attached == ["b.txt", "tickets.txt", "plan.txt"]
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["b.txt", "tickets.txt", "plan.txt"]
+
+
+async def test_a_send_that_waits_stops_at_a_change_elsewhere(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("tickets.txt", b"tickets"))
+        await page.press("send")
+        assert page.status == "Sending…"
+        write_elsewhere(mail, page)
+        await page.answer(ATTACH)
+        assert page.open and page.conflict and page.status == "Choose Keep mine or Reload first."
+        page.hold.clear()
+        await page.tick(60)
+        assert "phone" in stored(mail)[0]["body"]
+        await page.press("keep")
+        assert page.attached == ["tickets.txt"]
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (message,) = sent(mail)
+    assert message["files"] == ["tickets.txt"] and "phone" not in message["body"]
+
+
+async def test_reload_names_the_files_that_were_still_waiting(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        write_elsewhere(mail, page)
+        await page.attach(("tickets.txt", b"tickets"))
+        await page.press("reload")
+        assert page.toasts == ["Not attached: “tickets.txt”"]
+    assert stored(mail)[0]["files"] == []
+
+
+async def test_what_the_other_device_did_to_the_files_is_seen_after_keep_mine(mail_web) -> None:
+    """The draft lost a file and has another one under its number. The one that was to be taken off
+    here goes by its number, too."""
+    harness, mail = mail_web
+    async with (
+        composer(harness) as page,
+        composer(harness) as other,
+    ):
+        await begin(page)
+        await page.attach(("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c"))
+        await other.quit()
+        await other.start(f"draft={page.mid}")
+        await other.take_off("b.txt")
+        await other.take_off("c.txt")
+        await other.attach(("new.txt", b"new"))
+        assert [(f["name"], f["number"]) for f in other.files] == [("a.txt", "0"), ("new.txt", "1")]
+        await page.take_off("b.txt")  # (number 1)
+        assert page.conflict
+        await page.press("keep")
+        assert page.attached == ["a.txt", "new.txt"]
+        assert [f["line"] for f in page.files if f["failed"]] == ["c.txt— removed elsewhere"]
+        await page.press("send")
+        assert page.open and page.status.startswith("“c.txt” is not attached.")
+    assert stored(mail)[0]["files"] == ["a.txt", "new.txt"]
+
+
+async def test_a_draft_deleted_elsewhere_is_never_made_again_by_send_or_autosave(mail_web) -> None:
+    """Send was answered 410, compose.js forgot the draft but kept its files on the screen, and the
+    next Send made a new draft from the fields alone and mailed it without the files."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("contract.pdf", b"contract"))
+        mid = page.mid
+        delete_elsewhere(mail, page)
+        await page.press("send")
+        assert page.gone and page.mid == mid, "the panel says so, and remembers the draft"
+        assert "attachments" in page.status
+        assert [f["line"] for f in page.files] == ["contract.pdf— deleted with the draft"]
+        before = len(page.requests)
+        await page.press("send")
+        assert "Save as New Draft" in page.status
+        await page.write(MORE)
+        await page.click_away()
+        await page.tick(60)
+        assert await page.leave(), "the browser asks: the text is in no draft"
+        assert len(page.requests) == before and stored(mail) == [], "nothing is made or sent"
+        # the explicit choice makes a new draft from the fields, with no draft id, no change number
+        await page.press("savenew")
+        request = page.requests[-1]
+        assert request.path == SAVE and not {"mid", "cn"} & set(request.fields)
+        assert not page.gone and page.mid != mid and "attach them again" in page.status
+        assert page.attached == [] and stored(mail)[0]["files"] == []
+        # the file that went with the old draft is not forgotten
+        await page.press("send")
+        assert page.open and page.status.startswith("“contract.pdf” is not attached.")
+        await page.attach(("contract.pdf", b"contract"))
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["contract.pdf"]
+
+
+async def test_a_file_that_waits_goes_into_the_new_draft(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        delete_elsewhere(mail, page)
+        await page.attach(("tickets.txt", b"tickets"))
+        assert page.gone and page.files[0]["going"]
+        await page.press("savenew")
+        assert page.attached == ["tickets.txt"]
+    assert stored(mail)[0]["files"] == ["tickets.txt"]
+
+
+# --------------------------------------------------------------------------------------------
+# Answers that are lost
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lost", ["first save", "save", "upload", "removal", "send"])
+async def test_a_lost_answer_is_nobody_elses_change(mail_web, lost) -> None:
+    """The server had done the work. The page's next request was refused as stale, it said "This
+    draft was changed on another device", and Reload threw away what had been typed since."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        if lost == "first save":
+            page.lose.append(SAVE)
+        await page.to(FAR)
+        await page.write(LETTER)
+        await page.tick(6)
+        await page.attach(("a.txt", b"a"))
+        if lost == "save":
+            page.lose.append(SAVE)
+            await page.write(LETTER + "<div>x</div>")
+            await page.click_away()
+        elif lost == "upload":
+            page.lose.append(ATTACH)
+            await page.attach(("b.txt", b"b"))
+            assert page.files[1]["failed"]
+        elif lost == "removal":
+            page.lose.append(REMOVE)
+            await page.take_off("a.txt")
+            assert page.files[0]["failed"]
+        elif lost == "send":
+            page.lose.append(SEND)
+            await page.press("send")
+            assert page.status == "Could not send. Check your connection and try again."
+        await page.write(MORE)
+        await page.tick(31)
+        assert not page.conflict
+        files = {"upload": ["a.txt", "b.txt"], "removal": []}.get(lost, ["a.txt"])
+        if lost == "send":
+            assert page.toasts == ["Message sent without the last changes"]
+        else:  # what the panel shows is what the draft has: the next answer told it
+            assert page.attached == files == stored(mail)[0]["files"]
+            assert len(page.files) == len(files) and page.status == "Draft saved"
+            await page.press("send")
+            assert page.toasts == ["Message sent"]
+        assert not page.open
+    assert len(sent(mail)) == 1 and sent(mail)[0]["files"] == files
+
+
+@pytest.mark.parametrize("then", ["send", "attach", "take off"])
+async def test_a_message_that_went_although_nobody_said_so_is_found_out(mail_web, then) -> None:
+    """The answer to Send was lost. Whatever is done next, the page asks how the draft is first.
+    (It said "This draft was deleted or sent on another device" to somebody who added a file.)"""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("a.txt", b"a"), ("b.txt", b"b"))
+        page.lose.append(SEND)
+        await page.press("send")
+        assert page.status == "Could not send. Check your connection and try again."
+        if then == "send":
+            await page.press("send")
+        elif then == "attach":
+            await page.attach(("late.txt", b"late"))
+        else:
+            await page.take_off("b.txt")
+        assert not page.open and not page.gone
+        assert page.steps[-2:] == ["send", "save"]
+        without = {
+            "send": "",
+            "attach": " without “late.txt”",
+            "take off": " without the last changes",
+        }
+        assert page.toasts == ["Message sent" + without[then]]
+    assert [message["files"] for message in sent(mail)] == [["a.txt", "b.txt"]]
+    assert stored(mail) == []
+
+
+@pytest.mark.parametrize("choice", ["keep", "reload"])
+async def test_a_draft_the_page_does_not_know_yet_can_be_changed_elsewhere(
+    mail_web, choice
+) -> None:
+    """The answer to the first save was lost, and the phone has gone on with the draft."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        page.lose.append(SAVE)
+        await page.to(FAR)
+        await page.write(LETTER)
+        await page.tick(5)
+        assert page.mid is None
+        (draft,) = stored(mail)
+        with session_scope(harness.factory) as session:
+            item = mail.item(session, draft["mid"])
+            item.body = PHONE
+            touch_item(session, item)
+        await page.tick(6)
+        assert page.conflict and "phone" in stored(mail)[0]["body"]
+        await page.press(choice)
+        if choice == "keep":
+            assert page.status == "Draft saved" and page.mid == draft["mid"]
+        else:
+            assert page.loads == [f"/mail/compose?draft={draft['mid']}"]
+    assert ("phone" in stored(mail)[0]["body"]) is (choice == "reload")
+
+
+async def test_a_send_does_not_go_before_the_draft_is_known_again(mail_web) -> None:
+    """With an answer lost, nobody knows which files the draft has."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.attach(("a.txt", b"a"))
+        page.lose.append(ATTACH)
+        await page.attach(("b.txt", b"b"))
+        await page.press("send")
+        assert page.status.startswith("“b.txt” is not attached."), "as far as the page knows"
+        await page.take_off("b.txt")
+        page.offline.append(SAVE)
+        await page.press("send")
+        assert page.open and not page.posted(SEND)
+        assert page.status == "Could not send. Check your connection and try again."
+        await page.press("send")
+        assert page.steps[-3:] == ["save", "remove", "send"]
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["a.txt"]
+
+
+@pytest.mark.parametrize("pressed", ["at once", "after the next answer"])
+async def test_a_file_whose_upload_got_no_answer_can_still_be_left_out(mail_web, pressed) -> None:
+    """It may have reached the draft all the same."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.lose.append(ATTACH)
+        await page.attach(("salaries.xlsx", b"salaries"))
+        assert page.files[0]["failed"] and stored(mail)[0]["files"] == ["salaries.xlsx"]
+        if pressed == "after the next answer":
+            await page.tick(31)
+            assert page.attached == ["salaries.xlsx"]
+        await page.take_off("salaries.xlsx")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == []
+
+
+async def test_a_send_that_was_refused_leaves_the_draft_the_pages_own(mail_web) -> None:
+    """Refused for its headers after its save: the page corrected it, and was told that the draft
+    was changed on another device. The files of a forward are the draft's by then."""
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Offer", text="see", attachments=FILES)
+    many = [f"Very long name {n} {'x' * 150} <a{n}@example.invalid>" for n in range(190)]
+    async with composer(harness, f"forward={mid}") as page:
+        await page.to(FAR)
+        await page.to(", ".join(many), "cc")
+        await page.press("send")
+        assert page.status == "The message headers are too long."
+        assert page.attached == ["offer.pdf", "salaries.xlsx"]
+        for _ in many:
+            await page.key("Backspace", "#compose-cc")
+        await page.take_off("salaries.xlsx")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert sent(mail)[0]["files"] == ["offer.pdf"]
+
+
+@pytest.mark.parametrize("how", ["send", "later"])
+async def test_saving_by_itself_goes_on_after_a_send_that_failed(mail_web, how) -> None:
+    """The timer was stopped and never started again: an hour of writing was on the screen alone."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.write(MORE)
+        if how == "send":
+            page.offline.append(SEND)
+            await page.key("Enter", '[data-compose="send"]')
+            assert page.status == "Could not send. Check your connection and try again."
+        else:
+            await page.schedule("2020-01-01T08:00")
+            assert "passed" in page.refusal
+            await page.key("Escape", "#compose-later-when")
+            assert not page.later
+        await page.write(MORE + "<div>An hour later.</div>")
+        await page.tick(61)
+        assert "An hour later" in stored(mail)[0]["body"]
+
+
+# --------------------------------------------------------------------------------------------
+# Don't Save
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asked", ["button", "after an autosave", "save as new", "close", "no"])
+async def test_dont_save_keeps_a_draft_that_was_saved_on_request(mail_web, asked) -> None:
+    """It meant the last words, and threw away the whole letter for good."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await page.to(FAR)
+        await page.write(LETTER)
+        if asked == "button":
+            await page.press("save")
+        elif asked == "close":
+            page.offline.append(ATTACH)
+            await page.attach(("a.txt", b"a"))
+            await page.press("close")
+            await page.choose("save")
+            assert page.open
+        else:
+            await page.tick(6)
+        if asked == "after an autosave":
+            await page.press("save")
+            assert page.steps == ["save"] and page.status == "Draft saved"
+        elif asked == "save as new":
+            delete_elsewhere(mail, page)
+            await page.write(LETTER + "<div>x</div>")
+            await page.tick(31)
+            await page.press("savenew")
+        await page.write(MORE)
+        await page.tick(31)
+        await page.write(MORE + "<div>PS asdf</div>")
+        await page.press("close")
+        assert page.question
+        await page.choose("discard")
+        assert not page.open
+    left = stored(mail)
+    if asked == "no":
+        assert left == [] and page.steps[-1] == "discard"
+    else:
+        assert "the photo is attached" in left[0]["body"] and "asdf" not in left[0]["body"]
+        assert not page.posted(DISCARD)
+
+
+async def test_dont_save_in_an_old_window_keeps_what_was_written_elsewhere(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await meet_a_change(mail, page)
+        await page.press("close")
+        await page.choose("discard")
+        assert page.toasts == ["Kept in Drafts: it was changed on another device."]
+        (request,) = page.posted(DISCARD)
+        assert request.fields["cn"] == str(page.posted(SAVE)[0].json["cn"]), "not the phone's"
+    assert "phone" in stored(mail)[0]["body"]
+
+
+async def test_dont_save_breaks_off_an_upload_and_leaves_nothing_behind(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("film.mov", b"film"), ("more.mov", b"more"))
+        await page.press("close")
+        assert page.question, "closing now would lose the file"
+        await page.choose("discard")
+        assert not page.open and page.steps == ["save", "attach", "discard"]
+        assert stored(mail) == []
+        await page.arrive(page.waiting(ATTACH))
+    assert stored(mail) == []
+
+
+async def test_a_file_that_waited_for_its_draft_does_not_go_up_after_dont_save(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        page.hold.add(SAVE)
+        await page.attach(("film.mov", b"film"))
+        await page.press("close")
+        await page.choose("discard")
+        await page.answer(SAVE)
+        assert page.steps == ["save", "discard"]
+    assert stored(mail) == []
+
+
+# --------------------------------------------------------------------------------------------
+# Leaving the page
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed", [True, False])
+@pytest.mark.parametrize("pressed", ["send", "nothing"])
+async def test_leaving_during_an_upload_asks_and_saves_the_text(mail_web, typed, pressed) -> None:
+    """Neither a file on its way nor "Sending…" counted as something to lose."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("house.jpg", b"house"), ("garden.jpg", b"garden"))
+        if typed:
+            await page.write(MORE)
+        if pressed == "send":
+            await page.press("send")
+        assert await page.leave(), "the browser asks"
+        last = page.requests[-1]
+        assert (last.path == SAVE and last.keepalive) if typed else last.path == ATTACH
+        # the upload that arrives all the same is old
+        await page.arrive(page.waiting(ATTACH))
+        assert (page.waiting(ATTACH).answer or {})["status"] == (422 if typed else 200)
+    (draft,) = stored(mail)
+    assert ("four rooms" in draft["body"]) is typed
+    assert draft["files"] == ([] if typed else ["house.jpg"])
+
+
+async def test_leaving_while_the_first_save_is_out_saves_the_last_words(mail_web) -> None:
+    """The second save knows neither the draft nor its number. It is the page's own all the same."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        page.hold.add(SAVE)
+        await page.to(FAR)
+        await page.write(LETTER)
+        await page.tick(6)
+        await page.arrive(page.waiting(SAVE))
+        await page.write(MORE)
+        await page.press("send")
+        page.hold.clear()
+        assert await page.leave()
+        assert page.steps == ["save", "save"] and page.requests[-1].keepalive
+        assert page.requests[-1].json["ok"]
+    (draft,) = stored(mail)
+    assert "four rooms" in draft["body"]
+
+
+async def test_a_message_that_is_on_its_way_is_not_saved_again(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(SEND)
+        await page.press("send")
+        assert page.requests[-1].keepalive, "a small one goes out although the page goes"
+        assert await page.leave() and page.steps == ["save", "send"]
+        await page.answer(SEND)
+    assert stored(mail) == [] and len(sent(mail)) == 1
+
+
+async def test_leaving_a_page_with_nothing_to_lose_asks_nothing(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        assert not await page.leave() and page.requests == []
+        await begin(page)
+        await page.attach(("a.txt", b"a"))
+        assert not await page.leave() and page.steps == ["save", "attach"]
+        await page._do("fill", selector="#compose-cc", text="ben@example.invalid")
+        assert await page.leave(), "an address that is not taken over yet"
+        assert page.steps[-1] == "save"
+    assert stored(mail)[0]["files"] == ["a.txt"]
+
+
+# --------------------------------------------------------------------------------------------
+# Closing
+# --------------------------------------------------------------------------------------------
+
+
+@ENGINES
+async def test_close_and_save_waits_for_the_file_that_goes_up(mail_web, engine) -> None:
+    """ "Draft saved", and the file was not in the draft."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("scan.pdf", b"scan"))
+        await page.press("close")
+        await page.choose("save")
+        assert page.open and page.status == "Saving…" and not page.question
+        await page.write(MORE)
+        await page.answer(ATTACH)
+        assert page.toasts == ["Draft saved"] and not page.open
+    (draft,) = stored(mail)
+    assert draft["files"] == ["scan.pdf"] and "four rooms" in draft["body"]
+
+
+async def test_closing_can_be_taken_back_while_it_waits(mail_web) -> None:
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("scan.pdf", b"scan"))
+        await page.press("close")
+        await page.choose("save")
+        await page.press("close")
+        await page.choose("cancel")
+        assert page.status == ""
+        await page.answer(ATTACH)
+        assert page.open and page.attached == ["scan.pdf"] and page.toasts == []
+        await page.press("close")
+        assert not page.open
+
+
+@pytest.mark.parametrize("order", ["close, send", "send, close", "close, send, close"])
+async def test_send_goes_before_a_close_that_waits(mail_web, order) -> None:
+    """All of them wait for the same file, and one must not wait for the other. The panel closed
+    with "Draft saved" while the message went."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("scan.pdf", b"scan"))
+        await page.press("close")
+        if order.startswith("close"):
+            await page.choose("save")
+        if order == "close, send":
+            await page.press("send")
+        else:  # (with the keyboard, while the panel asks)
+            if order.startswith("close"):
+                await page.press("close")
+            await page.key("Enter", '[data-compose="send"]')
+            await page.choose("save")
+        await page.answer(ATTACH)
+        assert page.toasts == ["Message sent"] and page.steps == ["save", "attach", "send"]
+    assert sent(mail)[0]["files"] == ["scan.pdf"] and stored(mail) == []
+
+
+async def test_a_close_that_waits_behind_a_send_that_failed_closes(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("scan.pdf", b"scan"))
+        await page.press("close")
+        await page.key("Enter", '[data-compose="send"]')
+        await page.choose("save")
+        page.offline.append(SEND)
+        await page.answer(ATTACH)
+        assert page.toasts == ["Draft saved"] and not page.open
+    assert stored(mail)[0]["files"] == ["scan.pdf"] and sent(mail) == []
