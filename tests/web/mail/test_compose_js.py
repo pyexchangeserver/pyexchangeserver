@@ -161,7 +161,11 @@ window.Squire = class {
 if (scenario !== "no-purify") {
   window.DOMPurify = { sanitize: (html, config) => { log.purify = { html, config }; return { cleaned: true }; } };
 }
-window.mailUi = { toast: (text) => log.toasts.push(text), refresh: () => log.refreshed++ };
+window.mailUi = {
+  toast: (text) => log.toasts.push(text),
+  refresh: () => log.refreshed++,
+  draftChanged: () => false,
+};
 
 eval(fs.readFileSync(process.argv[2], "utf8"));
 const compose = window.composePanel;

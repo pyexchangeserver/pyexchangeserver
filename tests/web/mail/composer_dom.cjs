@@ -275,6 +275,9 @@ class Document extends Node {
     super();
     this.readyState = "complete";
   }
+  get body() {
+    return this.querySelector("body");
+  }
   get activeElement() {
     return active || this.querySelector("body");
   }
@@ -434,6 +437,7 @@ const onWindow = new Target();
 let editor = null;
 const toasts = [];
 const loads = []; // what the page asked htmx to load
+const beside = []; // what became of the draft in the message that is open beside the list
 class Squire {
   constructor(root) {
     this.root = root;
@@ -475,7 +479,14 @@ Object.assign(globalThis, {
   clearTimeout: (id) => {
     timers = timers.filter((timer) => timer.id !== id);
   },
-  mailUi: { toast: (text) => toasts.push(text), refresh() {} },
+  mailUi: {
+    toast: (text) => toasts.push(text),
+    refresh() {},
+    draftChanged(mid, gone) {
+      beside.push([mid, gone ? "gone" : "changed"]);
+      return false;
+    },
+  },
   htmx: { ajax: (method, url) => loads.push(url) },
 });
 if (!globalThis.crypto) globalThis.crypto = require("crypto").webcrypto;
@@ -537,6 +548,7 @@ function state() {
     status: text(".compose-status"),
     toasts,
     loads,
+    beside,
     conflict: all(".compose-conflict").some(shown),
     gone: all(".compose-gone").some(shown),
     bar: text(".compose-gone span"),

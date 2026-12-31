@@ -77,10 +77,12 @@ global.document = {
   contains: () => true,
   getElementById: () => null,
 };
+const loads = [];
 global.window = {
   setTimeout: (fn) => { fn(); return 1; },
   clearTimeout: () => {},
   addEventListener: () => {},
+  htmx: { ajax: (method, url, where) => loads.push([method, url, where.target]) },
 };
 global.document.querySelector.meta = null;
 const realQuery = document.querySelector;
@@ -92,7 +94,7 @@ global.fetch = (url, options) => {
 };
 global.URLSearchParams = URLSearchParams;
 eval(fs.readFileSync(process.argv[2], "utf8"));
-const out = { };
+const drawn = (config.drafts || []).map(([mid, gone]) => window.mailUi.draftChanged(mid, gone));
 for (const press of config.presses) {
   const event = {
     key: press.key, ctrlKey: !!press.ctrl, metaKey: !!press.meta, altKey: false,
@@ -109,7 +111,7 @@ for (const press of config.presses) {
 }
 for (const fn of listeners["htmx:afterSettle"] || []) fn({ target: reader || {} });
 setTimeout(() => {
-  console.log(JSON.stringify({ clicks, prevented, posts, title: document.title }));
+  console.log(JSON.stringify({ clicks, prevented, posts, title: document.title, loads, drawn }));
 }, 0);
 """
 
@@ -219,6 +221,18 @@ def test_the_open_message_is_marked_read_with_a_post_carrying_the_csrf_token() -
     assert post["url"] == "/mail/message/7/read" and post["method"] == "POST"
     assert post["headers"]["X-CSRF-Token"] == "tok"
     assert post["body"] == "read=1&conversation=1"
+
+
+def test_the_open_draft_is_drawn_again_or_closed_when_the_composer_is_done_with_it() -> None:
+    """A draft that was sent went on saying "This message has not been sent" beside the list. (The
+    close button draws the lists again as well.)"""
+    sent = run(reader=True, drafts=[[7, True]])
+    assert (sent["clicks"], sent["loads"], sent["drawn"]) == (["close"], [], [True])
+    saved = run(reader=True, drafts=[[7, False]])
+    again = ["GET", "/mail/message/7?row=message", "#pane-detail"]
+    assert (saved["clicks"], saved["loads"], saved["drawn"]) == ([], [again], [False])
+    for other in (run(reader=True, drafts=[[8, True], [8, False]]), run(drafts=[[7, True]])):
+        assert other["clicks"] == other["loads"] == [] and not any(other["drawn"])
 
 
 def test_without_a_reader_nothing_is_posted() -> None:

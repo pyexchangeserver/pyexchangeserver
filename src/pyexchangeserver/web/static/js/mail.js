@@ -552,6 +552,22 @@
     }
   }
 
+  // The composer has saved the draft ``mid``, or (``gone``) it was sent, is held for later or was
+  // deleted. What an open message beside the list says of it is not true any more: the draft is
+  // shown again as it is now, or closed. True when that draws the whole page again, the lists too.
+  function draftChanged(mid, gone) {
+    const open = openMid();
+    if (open === null || open !== String(mid)) {
+      return false;
+    }
+    if (gone) {
+      return press("close");
+    }
+    const path = "/mail/message/" + open + (rowsAreConversations() ? "" : "?row=message");
+    window.htmx.ajax("GET", path, { target: "#pane-detail", swap: "innerHTML" });
+    return false;
+  }
+
   // Only these, not every tick: one set while the action was under way would be lost, and Delete,
   // with nothing ticked, would take the open message.
   function untick(mids) {
@@ -874,7 +890,7 @@
     start();
   }
 
-  window.mailUi = { toast: showToast, refresh: refreshPanes };
+  window.mailUi = { toast: showToast, refresh: refreshPanes, draftChanged: draftChanged };
 
   window.mailSelection = {
     mids: () => Array.from(selected).map((mid) => parseInt(mid, 10)),

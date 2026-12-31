@@ -42,6 +42,7 @@
   // A POST and its answer: {status, json}. It fails when nothing comes back, or nothing of ours
   // (the error page of a proxy, the sign-in page).
   function post(url, params, keepalive) {
+    const read = (response) => (response.status === 204 ? Promise.resolve({}) : response.json());
     const body = params.toString();
     const stop = new AbortController();
     return new Promise((resolve, reject) => {
@@ -60,7 +61,7 @@
         },
         body: body,
       })
-        .then((response) => response.json().then((json) => ({ status: response.status, json })))
+        .then((response) => read(response).then((json) => ({ status: response.status, json })))
         .then(resolve, reject)
         .finally(() => window.clearTimeout(timer));
     });
@@ -182,6 +183,8 @@
       this.lostFiles = 0;
       // An answer was lost: what the draft has now is not known until the next one.
       this.unsure = false;
+      // The draft was changed since an open message beside the list was shown.
+      this.outdated = false;
       this.dropped = []; // files taken off the list that such a draft may have all the same
       this.leaving = []; // the lines of files that were taken off and are not gone yet
       this.breakOff = null; // ends the upload that runs
@@ -437,10 +440,24 @@
       this.wanted = true;
       if (!this.due()) {
         this.status("Draft saved");
+        this.showBeside();
         return;
       }
       this.status("Saving…"); // (perhaps not at once: a file may be going up)
-      this.save();
+      this.save().then((ok) => {
+        if (ok) {
+          this.showBeside();
+        }
+      });
+    }
+
+    // What stands beside the list of the draft is shown again as it is now, or closed when it is no
+    // draft any more (``gone``). True when the lists are drawn again with it.
+    showBeside(gone) {
+      const due = gone || this.outdated;
+      const beside = window.mailUi && window.mailUi.draftChanged;
+      this.outdated = false;
+      return !!due && !!beside && this.mid !== null && beside(this.mid, !!gone);
     }
 
     changed() {
@@ -530,6 +547,7 @@
 
     // The draft as an answer states it.
     take(json) {
+      this.outdated = this.outdated || json.cn !== this.cn;
       this.mid = json.mid;
       this.cn = json.cn;
       this.panel.setAttribute("data-mid", String(json.mid));
@@ -545,6 +563,7 @@
         this.overtaken(json);
       } else if (status === 409 && json.conflict) {
         this.conflict = true;
+        this.outdated = true;
         this.mid = json.mid || this.mid; // (the answer to the first save may have been lost)
         this.clearTimer();
         this.$(".compose-conflict").hidden = false;
@@ -588,6 +607,7 @@
     // would make a new message out of the fields alone, WITHOUT the files the panel listed, and
     // could mail it twice; so nothing goes until the user chooses "Save as New Draft".
     markGone() {
+      this.showBeside(true);
       for (const line of this.lines().filter(isAttached)) {
         this.fail(line, "deleted with the draft");
         this.lostFiles += 1;
@@ -603,6 +623,7 @@
     // message of its own; the files it has are taken along from that version, as from the original
     // of a forward.
     overtaken({ error, earlier }) {
+      this.showBeside(true);
       this.dropped.push(...this.leaving.map(fileOf)); // (that version has them still)
       if (this.mid !== null) {
         const files = earlier.attachments.slice();
@@ -1187,10 +1208,11 @@
         const all = without.length > 0 ? message + " without " + without.join(", ") : message;
         window.mailUi.toast(all, null);
       }
-      this.close();
+      this.close(true);
     }
 
-    close() {
+    // ``gone``: with a draft that is none any more.
+    close(gone) {
       this.closed = true;
       this.clearTimer();
       this.jobs = [];
@@ -1201,7 +1223,7 @@
       if (current === this) {
         current = null;
       }
-      if (window.mailUi) {
+      if (!this.showBeside(gone) && window.mailUi) {
         window.mailUi.refresh();
       }
     }
@@ -1245,6 +1267,7 @@
       // request, stays as saved. A save that is making the draft right now is waited for: its
       // answer is what names the draft, and closing before it lands would leave the draft behind.
       const running = this.job === null ? Promise.resolve() : this.job.done;
+      this.outdated = this.outdated && this.kept;
       this.close();
       running.then(() => {
         if (!this.kept && this.mid !== null) {
@@ -1297,6 +1320,8 @@
       post("/mail/compose/discard", this.stamp(), true)
         .then(({ status, json }) => {
           let text = "";
+          this.outdated = status === 409;
+          this.showBeside(status === 204 || became(json) !== "");
           if (status === 409) {
             text = "Kept in Drafts: it was changed on another device.";
           } else if (json.sent) {
@@ -1845,6 +1870,11 @@
       return;
     }
     panel.__compose = true;
+    // A panel that came with the whole page stands inside what a folder, or the close button of a
+    // message, puts something else in the place of. The others are at the end of the body.
+    if (panel.parentNode !== document.body) {
+      document.body.append(panel);
+    }
     current = new Compose(panel);
     window.composePanel = current;
   }

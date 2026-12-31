@@ -1229,6 +1229,91 @@ async def test_leaving_a_page_with_nothing_to_lose_asks_nothing(mail_web) -> Non
 
 
 # --------------------------------------------------------------------------------------------
+# The message that is open beside the list
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("done", "says"),
+    [
+        ("send", "gone"),
+        ("later", "gone"),
+        ("save", "changed"),
+        ("saved by itself", ""),
+        ("close, save", "changed"),
+        ("close, after it was saved by itself", "changed"),
+        ("close", ""),
+        ("deleted elsewhere", "gone"),
+        ("changed elsewhere", "changed"),
+        ("sent, and nobody said so", "gone"),
+    ],
+)
+async def test_the_draft_that_is_open_beside_the_list_is_shown_as_it_is(
+    mail_web, done, says
+) -> None:
+    """It said "This message has not been sent" of a mail that had gone, and showed the text from
+    before the save."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.press("save")
+        mid = page.mid
+    async with composer(harness, f"draft={mid}") as page:
+        if done in ("close", "send", "later"):
+            await {"close": page.press, "send": page.press, "later": page.schedule}[done](
+                tomorrow() if done == "later" else done
+            )
+        elif done == "deleted elsewhere":
+            delete_elsewhere(mail, page)
+            await page.write(MORE)
+            await page.press("save")
+        elif done == "changed elsewhere":
+            write_elsewhere(mail, page)
+            await page.write(MORE)
+            await page.press("save")
+            assert page.beside == []
+            await page.press("reload")
+        elif done == "sent, and nobody said so":
+            page.lose.append(SEND)
+            await page.press("send")
+            assert page.beside == []
+            await page.write(MORE)
+            await page.press("save")
+            assert page.gone
+        else:
+            await page.write(MORE)
+            if done == "save":
+                await page.press("save")
+            elif done == "close, save":
+                await page.press("close")
+                await page.choose("save")
+            else:
+                await page.tick(31)
+                assert page.status == "Draft saved"
+                if done.startswith("close"):
+                    await page.press("close")
+        assert page.beside == ([[mid, says]] if says else [])
+
+
+async def test_a_draft_that_is_thrown_away_is_closed_beside_the_list(mail_web) -> None:
+    """One that was made here, and opened in the list while the panel was open."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        mid = page.mid
+        await page.press("close")
+        assert not page.open and page.beside == [[mid, "changed"]]
+    async with composer(harness) as page:
+        await begin(page)
+        mid = page.mid
+        await page.write(MORE)
+        await page.press("close")
+        await page.choose("discard")
+        assert page.beside == [[mid, "gone"]]
+    assert len(stored(mail)) == 1
+
+
+# --------------------------------------------------------------------------------------------
 # Closing
 # --------------------------------------------------------------------------------------------
 
