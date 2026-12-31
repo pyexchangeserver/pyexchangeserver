@@ -125,6 +125,42 @@ async def test_a_blank_panel_a_to_link_and_the_form_it_posts(mail_web) -> None:
     assert (await harness.client.get("/mail/compose?reply=abc")).status == 404
 
 
+async def test_the_panel_hangs_beside_what_a_folder_replaces(mail_web) -> None:
+    """Every folder, the search and a message put something else into ``<main>``, and so does the
+    browser's Back. Opened by a plain link the panel stood in there."""
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Question")
+    for query in ("", f"?reply={mid}", "?to=ann@example.net"):
+        page = lxml_html.document_fromstring(
+            await (await harness.client.get(f"/mail/compose{query}")).text()
+        )
+        assert len(page.xpath('/html/body/*[@id="compose"]')) == 1
+        assert len(page.xpath('//*[@id="compose"]')) == 1
+        assert page.xpath('//main[@id="main"]//*[@id="mail-list"]')
+
+
+async def test_back_brings_the_page_and_no_new_panel(mail_web) -> None:
+    """To the address the panel was opened at, too. It was answered with the panel alone, in the
+    place of everything, and with nothing at all when the draft had been sent."""
+    harness, mail = mail_web
+    mid = mail.deliver(subject="Question")
+    back = {"HX-Request": "true", "HX-History-Restore-Request": "true"}
+    for query in ("", f"?reply={mid}", "?draft=99999"):
+        answer = await harness.client.get(f"/mail/compose{query}", headers=back)
+        assert answer.status == 200, query
+        page = lxml_html.document_fromstring(await answer.text())
+        assert page.xpath('//header[@class="topbar"]') and page.xpath('//*[@id="mail-list"]')
+        assert not page.xpath('//*[@id="compose"]')
+    # what stands on the page itself comes with it
+    page = lxml_html.document_fromstring(
+        await (await harness.client.get("/mail/scheduled", headers=back)).text()
+    )
+    assert page.xpath('//main[@id="main"]//*[@class="sheet"]')
+    # and htmx still gets the panel alone
+    alone = await harness.client.get("/mail/compose", headers={"HX-Request": "true"})
+    assert (await alone.text()).startswith('<div id="compose"')
+
+
 async def test_a_reply_quotes_the_cleaned_original_and_threads(mail_web) -> None:
     harness, mail = mail_web
     mid = mail.deliver(

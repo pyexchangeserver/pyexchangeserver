@@ -11,6 +11,7 @@ import pytest
 
 from pyexchangeserver.web.core.static import STATIC_ROOT
 
+from .harness import WebFactory
 from .jsrunner import NO_RUNTIME, NODE
 
 HARNESS = r"""
@@ -278,3 +279,66 @@ def test_a_card_is_answered_once() -> None:
     assert out["later"] == [True, False], "no page came: it may be sent again"
     assert out["page"] == [True, True], "other forms are the browser's business"
     assert out["htmx"] == [False, False, True], "and what htmx sends is htmx's"
+
+
+BACK_HARNESS = r"""
+const fs = require("fs");
+const listeners = {};
+const main = { id: "main" };
+let there = main;
+let over = [];
+const menu = { open: true, removeAttribute() { this.open = false; } };
+const card = (name) => ({ name, remove() { over = over.filter((other) => other !== this); } });
+global.document = {
+  addEventListener: (name, fn) => { listeners[name] = fn; },
+  getElementById: (id) => (id === "main" ? there : null),
+  querySelectorAll: (sel) => (sel === "details.menu[open]" ? [menu].filter((m) => m.open) : sel === "body > .dialog-backdrop, body > .sheet-backdrop" ? over.slice() : []),
+  querySelector: () => null,
+};
+eval(fs.readFileSync(process.argv[1], "utf8"));
+function back(response) {
+  menu.open = true;
+  over = [card("Move"), card("Scheduled")];
+  const detail = { response, historyElt: "body" };
+  listeners["htmx:historyCacheMissLoad"]({ detail });
+  return { response: detail.response, into: detail.historyElt.id || detail.historyElt, over: over.map((c) => c.name), menu: menu.open };
+}
+const page = '<html><head><title>Sent</title></head><body><header></header><main id="main"><p>&lt;main id="main"&gt;</p></main></body></html>';
+const out = { page: back(page), odd: back("<h1>Bad gateway</h1>") };
+there = null;
+out.bare = back(page);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_back_replaces_what_is_in_main_and_closes_what_hung_over_it() -> None:
+    """htmx puts the page it gets for Back in the place of the whole body, and a mail that was being
+    written went with it. It takes the element with this attribute instead, where there is one."""
+    assert NODE is not None
+    result = subprocess.run(  # noqa: S603
+        [NODE, "-e", BACK_HARNESS, str(STATIC_ROOT / "js" / "components.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    out = json.loads(result.stdout)
+    page = out["page"]
+    assert page["response"].count("hx-history-elt") == 1
+    assert '<header></header><main id="main" hx-history-elt>' in page["response"]
+    assert (page["into"], page["over"], page["menu"]) == ("main", [], False)
+    # an answer that is no page of ours, and a page that has no such element, are left to htmx
+    for left in (out["odd"], out["bare"]):
+        assert "hx-history-elt" not in left["response"] and left["into"] == "body"
+
+
+async def test_a_page_opened_before_the_update_can_go_back(make_web: WebFactory) -> None:
+    """Its script does not name ``<main>``, so its Back takes the whole body. If the page it gets
+    had the attribute, htmx would put what is in ``<main>`` there: no top bar, and no place for the
+    next folder."""
+    harness = await make_web()
+    for path in ("/mail", "/calendar", "/contacts", "/notes", "/reminders"):
+        for headers in ({}, {"HX-Request": "true", "HX-History-Restore-Request": "true"}):
+            text = await (await harness.client.get(path, headers=headers)).text()
+            assert text.count('<main id="main"') == 1 and "hx-history-elt" not in text, path

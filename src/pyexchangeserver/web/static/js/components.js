@@ -76,6 +76,24 @@
     }
   });
   document.addEventListener("htmx:afterSettle", prepareDialog);
+
+  // Back and Forward within an app: htmx fetches the page and puts it in the place of the whole
+  // body. Only what is in <main> is to change. A mail that is being written hangs beside it and
+  // stays; a question about the page that is left goes, and so does an open menu. (htmx looks for
+  // the attribute in the page it was sent. Our pages do not have it: one that was opened before
+  // this script knew of it would have what is in <main> in the place of everything.)
+  document.addEventListener("htmx:historyCacheMissLoad", ({ detail }) => {
+    const main = document.getElementById("main");
+    const page = String(detail.response).replace('<main id="main"', "$& hx-history-elt");
+    if (main && page !== detail.response) {
+      detail.response = page;
+      detail.historyElt = main;
+      const cards = "body > .dialog-backdrop, body > .sheet-backdrop";
+      for (const card of document.querySelectorAll(cards)) card.remove();
+      closeMenus(null);
+    }
+  });
+
   document.addEventListener("focusin", event => {
     if (event.target.closest) closeMenus(event.target.closest("details.menu"));
   });

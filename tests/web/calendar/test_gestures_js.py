@@ -202,6 +202,26 @@ const names = (log) => log.map((l) => l[0]);
   out.createPost = posts[posts.length - 1];
   out.createThenOpens = loaded.length ? loaded[loaded.length - 1] : null;
 
+  // a meeting asks about its guests; Back draws the pane anew: the question goes unanswered, nothing
+  // is posted, and the next drag starts. A change that waits out its Undo is not touched by Back.
+  const meeting = { ...block, className: "cal-event cal-red r-37 s-6", parentNode: grids["2026-10-20"], getAttribute: (k) => (k === "data-guests" ? "2" : attrs[k] || null) };
+  const drag = () => {
+    fire("pointerdown", { target: hit({ ".cal-event[data-movable]": meeting }), button: 0, pointerType: "mouse", clientX: 50, clientY: 365 });
+    fire("pointermove", { clientX: 50, clientY: 395, preventDefault() {} });
+    fire("pointerup", {});
+    return toast.hidden ? null : toast.children.map((c) => c.textContent);
+  };
+  toast = null;
+  const posted = posts.length;
+  out.back = [drag()];
+  fire("htmx:historyCacheMissLoad", { detail: {} });
+  out.back.push(toast.hidden);
+  toast = null;
+  out.back.push(drag());
+  toast.children[1].listeners.click(); // Send
+  fire("htmx:historyCacheMissLoad", { detail: {} });
+  out.back.push(toast.hidden, posts.length - posted);
+
   // the answered invitation redraws the pane
   const n = loaded.length;
   fire("invitation-answered", {});
@@ -325,5 +345,7 @@ def test_the_drag_gestures_plan_order_and_post_as_the_server_expects() -> None:
         "/calendar?view=week&date=2026-10-20&event=7&edit=1",
         "#cal-pane",
     ]
+    question = ["Send update to 2 invitees?", "Send", "Cancel"]
+    assert out["back"] == [question, True, question, False, 0]
     assert out["answeredReloads"][0] == 1
     assert out["answeredReloads"][1][1] == "/calendar?view=week&date=2026-10-20"

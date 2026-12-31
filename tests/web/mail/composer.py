@@ -110,6 +110,18 @@ class Composer:
             )
             await self._until_idle()
 
+    async def open_another(self, query: str = "") -> None:
+        """Another message is begun in the same tab."""
+        response = await self.harness.client.get(
+            f"/mail/compose{query and '?' + query}", headers={"HX-Request": "true"}
+        )
+        (panel,) = lxml_html.fragments_fromstring(await response.text())
+        await self._do("open", tree=_tree(panel))
+
+    async def open_folder(self) -> None:
+        """Another folder is opened: something else is put into ``<main>``."""
+        await self._do("folder")
+
     async def quit(self) -> None:
         assert self.process.stdin is not None
         self.process.stdin.close()
@@ -288,6 +300,11 @@ class Composer:
 
     async def tick(self, seconds: float) -> None:
         await self._do("tick", ms=int(seconds * 1000))
+
+    async def back(self, *, phone: bool) -> None:
+        """The browser's Back, which puts another list or message beside the panel. On a phone the
+        panel covers it."""
+        await self._do("back", narrow=phone)
 
     async def look(self, *, away: bool = False) -> None:
         """The page is on the screen again, or (``away``) out of sight: another tab, a locked

@@ -44,7 +44,9 @@ uv run pytest tests/web/test_apps.py tests/web/test_shell.py tests/web/test_pref
    [Import checks](../../../../tests/web/test_apps.py) keep one app from importing another.
 3. Return `render_page(request, Page(title=title, content=content, app=APP))`. The
    [renderer](../core/render.py) sends a document on a direct visit and the content plus
-   `<title>` for an htmx request. Verify both paths, including validation errors.
+   `<title>` for an htmx request. Verify both paths, including validation errors. The
+   browser's Back replaces what is in `<main>`. Put what has to stay, such as the mail being
+   written, beside it with `Page(beside=...)`.
 4. `app=APP` loads the matching stylesheet and script on this app's pages. Use `styles=`
    and `scripts=` for additional files. Keep scripts, event handlers and styles out of
    inline markup. See `assert_clean_markup` in [the test helpers](../../../../tests/web/helpers.py).

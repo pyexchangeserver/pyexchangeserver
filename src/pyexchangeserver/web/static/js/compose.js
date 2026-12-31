@@ -2215,11 +2215,6 @@
       return;
     }
     panel.__compose = true;
-    // A panel that came with the whole page stands inside what a folder, or the close button of a
-    // message, puts something else in the place of. The others are at the end of the body.
-    if (panel.parentNode !== document.body) {
-      document.body.append(panel);
-    }
     current = new Compose(panel);
     window.composePanel = current;
   }
@@ -2232,6 +2227,14 @@
       current.panel.classList.remove("is-minimized");
       current.status("Finish or close this message before opening another.");
       current.editor.focus();
+    }
+  });
+
+  // Back changes the page and leaves the panel (components.js). On a phone the panel is over all of
+  // it (mail.css), and nothing would be seen to happen: there Back does what its x does.
+  document.addEventListener("htmx:historyRestore", () => {
+    if (current && window.matchMedia("(max-width: 860px)").matches) {
+      current.requestClose();
     }
   });
 

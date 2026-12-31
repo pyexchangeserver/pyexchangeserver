@@ -3,7 +3,8 @@
 ``GET  /mail/compose``          the panel; ``?to=`` (repeatable, ``Name <a@b>`` or ``a@b``),
                                 ``?reply=`` / ``?replyall=`` / ``?forward=`` (a message id) or
                                 ``?draft=`` (reopen a draft). htmx: the panel for ``<body>``; a
-                                plain request: the Inbox page with the panel on it
+                                plain request: the Inbox page with the panel on it; the browser's
+                                Back: the Inbox page
 ``GET  /mail/compose/suggest``  ``?q=`` JSON ``[{"name", "address", "also"}]``: contacts and
                                 directory, the likely ones first, and what else finds each
 ``POST /mail/compose/save``     autosave: create or update the draft; JSON
@@ -101,6 +102,7 @@ from ....scheduledsend import REFUSALS, ScheduleRefusedError, check_due, now_utc
 from ....smtp.submission import LargeMessageSlot
 from ...core.dates import long_date
 from ...core.dbwork import DbWork
+from ...core.render import is_history_restore
 from ...core.sessions import SessionInfo, request_prefs, request_zone, session_of
 from ...core.textinput import strip_xml_illegal
 from . import drafts
@@ -427,6 +429,10 @@ class ComposeRoutes:
     # -- the panel ------------------------------------------------------------------------------
 
     async def get_compose(self, request: web.Request) -> web.Response:
+        if is_history_restore(request):
+            # Back, to a page the panel was opened on. It is still open over whatever is shown, or
+            # was closed, and then the message is gone or in Drafts: a new one is not asked for.
+            return await self.pages.get_mail(request)
         info = session_of(request)
         assert info.mailbox_id is not None
         query = request.query
@@ -452,7 +458,7 @@ class ComposeRoutes:
         if seed is None:
             raise web.HTTPNotFound
         return await self.pages.overlay_response(
-            request, compose_panel(seed, info.csrf_token, request_zone(request)), None
+            request, compose_panel(seed, info.csrf_token, request_zone(request)), None, stays=True
         )
 
     async def get_suggest(self, request: web.Request) -> web.Response:

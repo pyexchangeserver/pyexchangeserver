@@ -597,6 +597,71 @@ async def test_only_a_picture_is_called_one(mail_web, types, html, refused) -> N
 
 
 # --------------------------------------------------------------------------------------------
+# The panel stays where it is
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("phone", [False, True], ids=["wide", "phone"])
+async def test_back_leaves_the_panel_and_on_a_phone_closes_it(mail_web, phone) -> None:
+    """There it covers the page that Back changes: the button seemed dead, and the next one left
+    webmail."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await page.back(phone=phone)
+        assert page.open is not phone  # (there is nothing to keep)
+    async with composer(harness) as page:
+        await page.to(FAR)
+        await page.write(LETTER)
+        await page.back(phone=phone)
+        assert page.open and page.question is phone
+        if phone:
+            await page.choose("cancel")
+            assert page.open and page.html == LETTER
+            await page.write(MORE)
+            await page.back(phone=phone)
+            await page.choose("save")
+            assert not page.open
+            assert stored(mail)[0]["to"] == [FAR] and "four rooms" in stored(mail)[0]["body"]
+
+
+async def test_a_folder_does_not_take_the_panel_off_the_screen(mail_web) -> None:
+    """This is the page that a plain link gives: the menu of a message, an address, Contacts, the
+    start page. The panel stood in what every folder, the search and Back replace."""
+    harness, mail = mail_web
+    async with composer(harness, f"reply={mail.deliver(subject='Question')}") as page:
+        await page.write(MORE)
+        await page.open_folder()
+        assert page.open
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+
+
+async def test_a_panel_that_ends_late_does_not_forget_the_next_message(mail_web) -> None:
+    """A save is on its way when the user throws the message away and begins another one. The
+    answer says that the first was sent, in another window: the page forgot the second one with
+    it, and closing the tab asked nothing and saved nothing."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(SAVE)
+        await page.write(MORE)
+        await page.click_away()
+        async with composer(harness, f"draft={page.mid}") as window:
+            await window.write(MORE)
+            await window.press("send")
+            assert window.toasts == ["Message sent"]
+        await page.press("close")
+        await page.choose("discard")
+        await page.open_another()
+        await page.write("<div>Important words</div>")
+        await page.answer(SAVE)
+        assert page.toasts[0] == "Message sent" and page.open
+        page.hold.clear()
+        assert await page.leave() is True
+    assert ["Important words" in draft["body"] for draft in stored(mail)] == [True]
+
+
+# --------------------------------------------------------------------------------------------
 # One request at a time
 # --------------------------------------------------------------------------------------------
 

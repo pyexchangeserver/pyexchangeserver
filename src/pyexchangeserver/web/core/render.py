@@ -3,7 +3,8 @@
 An HTMX request (``HX-Request: true``) gets only the fragment of a page: its main content (plus
 a ``<title>`` so htmx updates the tab title). Everything else gets the whole document -- and so
 does an HTMX *history restore* request (``HX-History-Restore-Request``): that is the Back
-button, and htmx replaces the whole page with whatever it receives, so it must be a page.
+button, and what stands in the ``<main>`` of the page is put into that of the page on the screen
+(``components.js``; a page from before that has it in the place of everything).
 ``Vary`` says so to any cache (the responses are ``no-store`` anyway).
 """
 
@@ -64,7 +65,9 @@ class Page:
     ``app`` is the app the page belongs to (its accent, its name in the top bar; ``None`` for
     the launcher and the error pages). ``styles`` and ``scripts`` are extra static files
     (relative to ``web/static/``) the full document loads. ``chrome`` is False for the sign-in
-    page: no top bar (there is nothing to switch to before signing in).
+    page: no top bar (there is nothing to switch to before signing in). ``beside`` hangs over the
+    page, beside ``<main>``, and stays when something else is put in there: the panel a mail is
+    written in. (Only a whole document has it: an HTMX request asks for such a panel by itself.)
     """
 
     title: str
@@ -73,15 +76,21 @@ class Page:
     styles: tuple[str, ...] = ()
     scripts: tuple[str, ...] = ()
     chrome: bool = True
+    beside: Node = None
 
 
 def is_htmx(request: web.Request) -> bool:
     return request.headers.get(HX_REQUEST, "").lower() == "true"
 
 
+def is_history_restore(request: web.Request) -> bool:
+    """True for the browser's Back and Forward between the addresses of one page."""
+    return request.headers.get(HX_HISTORY_RESTORE, "").lower() == "true"
+
+
 def wants_fragment(request: web.Request) -> bool:
     """True for an HTMX request that swaps a fragment; a history restore wants a whole page."""
-    return is_htmx(request) and request.headers.get(HX_HISTORY_RESTORE, "").lower() != "true"
+    return is_htmx(request) and not is_history_restore(request)
 
 
 def render_page(request: web.Request, page: Page, *, status: int = 200) -> web.Response:
@@ -112,6 +121,7 @@ def full_document(
     return document(
         page.title,
         page.content,
+        beside=page.beside,
         current=page.app,
         csrf_token=csrf_token,
         styles=page.styles,

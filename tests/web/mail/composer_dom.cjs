@@ -698,6 +698,16 @@ const commands = {
     el.value = text;
     el.dispatchEvent(new Event("input"));
   },
+  // another message is begun in this tab: htmx puts its panel at the end of the body
+  open({ tree }) {
+    const panel = build(tree);
+    document.body.append(panel);
+    panel.dispatchEvent(new Event("htmx:afterSettle"));
+  },
+  // a folder is opened: something else is put into <main>
+  folder() {
+    document.querySelector("#main").textContent = "Another folder";
+  },
   cursorIn({ tags }) {
     focusOn(editor.root);
     editor.cursorIn(tags);
@@ -788,6 +798,11 @@ const commands = {
     return pass(ms);
   },
   // the tab is put behind another one, or the phone is locked; and it is looked at again
+  // htmx has put the page before this one into <main>; ``narrow``: on a phone
+  back({ narrow }) {
+    globalThis.matchMedia = (query) => ({ matches: narrow && query === "(max-width: 860px)" });
+    document.dispatchEvent(new Event("htmx:historyRestore"));
+  },
   look_at({ visible }) {
     document.visibilityState = visible ? "visible" : "hidden";
     document.dispatchEvent(new Event("visibilitychange"));

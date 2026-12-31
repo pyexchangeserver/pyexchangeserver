@@ -1222,6 +1222,7 @@ def mail_page(
     reader: Node = None,
     title: str | None = None,
     overlay: Node = None,
+    beside: Node = None,
 ) -> Page:
     unread = data.inbox_unread
     prefix = f"({unread}) " if unread else ""
@@ -1229,6 +1230,7 @@ def mail_page(
     return Page(
         title=f"{prefix}{heading} - Webmail",
         content=[mail_panes(view, data, reader), overlay],
+        beside=beside,
         app=APP,
         scripts=COMPOSE_SCRIPTS,
     )

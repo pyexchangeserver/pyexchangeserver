@@ -238,6 +238,7 @@ def document(
     page_title: str,
     content: Node,
     *,
+    beside: Node = None,
     current: AppInfo | None = None,
     csrf_token: str | None = None,
     styles: tuple[str, ...] = (),
@@ -247,7 +248,8 @@ def document(
     chrome: bool = True,
     is_admin: bool = False,
 ) -> Element:
-    """A whole page: head, skip link, top bar and ``<main id="main">`` holding ``content``.
+    """A whole page: head, skip link, top bar and ``<main id="main">`` holding ``content``, and
+    ``beside`` it what stays when the content is replaced.
 
     The ``<body>`` carries the app's accent class (``app-mail``...); the launcher has none. An app's
     page also loads the app's own stylesheet and script (``css/<slug>.css``, ``js/<slug>.js``, and
@@ -273,6 +275,7 @@ def document(
             if chrome
             else None,
             main("#main")[content],
+            beside,
         ],
     ]
 

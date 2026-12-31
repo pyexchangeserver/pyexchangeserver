@@ -496,6 +496,13 @@
   if (typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", flushHeld);
   }
+  // Back and Forward draw the pane anew: a question about a change that was dragged there and is
+  // not saved is answered with that. (A change that waits out its Undo still goes.)
+  document.addEventListener("htmx:historyCacheMissLoad", () => {
+    if (modalToast) {
+      clearToast();
+    }
+  });
   // A link is draggable by default: the browser would start its own drag and cancel ours.
   document.addEventListener("dragstart", (event) => {
     const target = event.target;

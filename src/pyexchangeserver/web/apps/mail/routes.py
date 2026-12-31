@@ -49,6 +49,7 @@ from ...core.render import (
     is_relative_location,
     redirect,
     render_page,
+    wants_fragment,
 )
 from ...core.sessions import request_prefs, request_zone, session_of
 from ..context import AppContext
@@ -579,6 +580,7 @@ class MailRoutes:
         *,
         title: str | None = None,
         overlay: Node = None,
+        beside: Node = None,
         status: int = 200,
     ) -> web.Response:
         info = session_of(request)
@@ -605,7 +607,7 @@ class MailRoutes:
             reader = self._reader_node(request, data.reader, view)
             opened = next(m for m in data.reader.messages if m.mid == open_mid)
             title = opened.subject or "(No Subject)"
-        page = mail_page(view, data.sidebar, reader, title, overlay)
+        page = mail_page(view, data.sidebar, reader, title, overlay, beside)
         return render_page(request, page, status=status)
 
     async def overlay_response(
@@ -614,11 +616,14 @@ class MailRoutes:
         node: Node,
         ref: str | None,
         *,
+        stays: bool = False,
         status: int = 200,
     ) -> web.Response:
         """A dialog or panel over the page: htmx gets just the node (appended to ``<body>``); a
-        plain request gets the page of folder ``ref`` (default the Inbox) with the node on it."""
-        if is_htmx(request):
+        plain request, and the browser's Back, get the page of folder ``ref`` (default the Inbox)
+        with the node on it. One that ``stays`` when another folder is opened, or when the browser
+        goes Back, is beside ``<main>``, not in it."""
+        if wants_fragment(request):
             return html_response(node, status=status)
         info = session_of(request)
         assert info.mailbox_id is not None
@@ -627,7 +632,8 @@ class MailRoutes:
             if fid is None:
                 raise self._not_found()
             ref = str(fid)
-        return await self._page(request, ref, None, overlay=node, status=status)
+        overlay, beside = (None, node) if stays else (node, None)
+        return await self._page(request, ref, None, overlay=overlay, beside=beside, status=status)
 
     def _reader_node(self, request: web.Request, reader: ReaderData, view: ListView):  # noqa: ANN202
         return reader_content(
