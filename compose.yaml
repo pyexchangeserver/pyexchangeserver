@@ -19,6 +19,7 @@
 #                      and its encryption key come from secrets files, not a volume.
 #   * monitor profile: NO extra volume. It mounts pyx-data too (its state is in /data/monitor, the
 #                      restore drill's scratch copies in /data/.drill-tmp) and reads secrets/monitor.env.
+#                      The server sends alerts of its own to the address in it, also without the monitor.
 #
 # THE SOURCE ADDRESS of every client must reach the server. Rootless Docker's default port driver rewrites
 # every client to one internal address, which breaks SPF, DMARC, greylisting and the login limiter. Set
@@ -59,8 +60,14 @@ services:
     # Extra PYEXCHANGE_* settings (rspamd's address, a smarthost ...) go in pyexchange.env next to this
     # file; Compose (2.24 or newer) skips it when it does not exist. A setting given here is an env
     # setting and shows read-only in the admin panel.
+    # secrets/monitor.env gives the server PYX_NTFY_URL, so that it can tell your phone of a new admin
+    # address, role, account or forwarding rule. The same line serves the monitor. The server has no
+    # use for PYX_HEALTHCHECK_URL beside it, and never gets the backup's keys: name no other file of
+    # secrets/ here. Compose reads both files at `docker compose up -d`: run it after a change.
     env_file:
       - path: ./pyexchange.env
+        required: false
+      - path: ./secrets/monitor.env
         required: false
 
   # ---- optional: rspamd (spam filtering) -------------------------------------------------------------
@@ -162,7 +169,8 @@ services:
   # ---- optional: the monitor (checks and ntfy alerts every 5 minutes, weekly restore drill and DMARC digest) ----
   # One small scheduler (python -m pyxops.scheduler) running the ops tools that are in the image. Reads, in
   # secrets/ next to this file (docs/install-docker.md, section 10):
-  #   secrets/monitor.env      PYX_NTFY_URL (the alert topic) and, optionally, PYX_HEALTHCHECK_URL (dead-man ping)
+  #   secrets/monitor.env      PYX_NTFY_URL (the alert topic) and, optionally, PYX_HEALTHCHECK_URL (dead-man ping).
+  #                            The server reads the first too, for the alerts it sends itself.
   # and, for the drill and the replication checks, the files of the backup profile (litestream.env, ssec.key).
   # It has no Docker socket: it checks rspamd and Redis over the network. Run one pass by hand with
   #   docker compose run --rm monitor python -m pyxops.monitor --dry-run

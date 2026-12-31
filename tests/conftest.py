@@ -13,6 +13,7 @@ import time
 from collections import Counter
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,8 @@ import pyexchangeserver.eas.transport
 import pyexchangeserver.ews.transport
 import schema_validation
 from pyexchangeserver.accesslog import install_access_log
+from pyexchangeserver.adminops import notices, pushhook
+from pyexchangeserver.adminops.helperclient import HelperClient
 from pyexchangeserver.store import (
     blobstore,
     create_db_engine,
@@ -143,6 +146,19 @@ def _release_aiohttp_middleware_cache() -> Iterator[None]:
     cache = getattr(aiohttp.web_app, "_cached_build_middleware", None)
     if cache is not None:
         cache.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_alert_leaves_a_test() -> Iterator[None]:
+    """The server and ``pyexchange-admin`` send alerts to a phone: through the root helper's socket,
+    or to the address in the environment. A machine that runs the server has the one or the other,
+    and somebody reads what arrives there, so no test may reach it: one that wants to see an alert
+    puts a stand-in of its own in the way."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("PYX_NTFY_URL", raising=False)
+        patch.setattr(notices, "NTFY_HOOK", None)
+        patch.setattr(pushhook, "HelperClient", partial(HelperClient, "/nonexistent/helper.sock"))
+        yield
 
 
 @pytest.fixture

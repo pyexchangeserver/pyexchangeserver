@@ -141,9 +141,27 @@ On Docker only the database chain is available.
 
 ### Notices
 
-Admins receive Inbox notices and configured alerts for access from an address new to that
-admin in the past 30 days, role changes, new accounts, moved aliases, DKIM rotations and
-domain changes. A password reset tells the affected user which admin made the change.
+The server puts a notice in the Inbox of those concerned. If you've
+[set up alerts](#get-notified-even-if-the-server-stops), your phone hears of the same event in
+one fixed sentence, without a name or an address.
+
+| What happened | Who gets the notice |
+|---|---|
+| An admin opened Admin from an address that's new for them in the past 30 days | Every admin |
+| An admin role was given or taken away | Every admin and the account concerned |
+| An admin set up two-step sign-in with a one-time code | Every admin |
+| An account was created in the panel | Every admin |
+| An alias was added or removed in the panel | Every admin and the account that holds it |
+| A domain was added or removed, or its mail is signed with another DKIM key | Every admin |
+| A [rule that sends mail](rules-editor.md) was added, changed or enabled, or waits for confirmation | The mailbox's owner |
+| An admin reset a password in the panel | The user, with the admin's name |
+| An admin gave somebody access to a mailbox in the panel | The mailbox's owner |
+| A mailbox's rules reached the hourly sending limit | The mailbox's owner |
+
+On Docker the server sends the alert itself. On systemd [the root helper](#3-the-root-helper-systemd-only)
+does. If an alert can't be sent, one warning in [the log](#13-troubleshooting) says so and gives
+the reason: `an alert was not sent to the phone`. The change and the notice in the Inbox don't
+depend on it.
 
 ### Recovery
 
@@ -679,8 +697,14 @@ The panel's monitor switch writes its choices to `/etc/pyexchangeserver/backup/m
 
 Set a private ntfy topic URL in `PYX_NTFY_URL`. On systemd use **Admin → Backups** to
 send a test push, or edit `/etc/pyexchangeserver/backup/ntfy.env`. On Docker use
-`secrets/monitor.env`. Anyone with the URL may read alerts. Some alerts identify affected
-accounts. Keep the URL private.
+`secrets/monitor.env` and [run `docker compose up -d` once](install-docker.md#alerts-on-your-phone),
+so that the server gets the URL as well as the monitor. Anyone with the URL may read alerts.
+Some alerts identify affected accounts. Keep the URL private.
+
+Two kinds of alert arrive there. A title that begins with `[pyx]` comes from the monitor or
+another maintenance job and names what failed or recovered. The title `pyexchangeserver admin`
+comes from the server, which tells you of [a change somebody made](#notices). It doesn't need
+the monitor for that.
 
 For an independent warning, set `PYX_HEALTHCHECK_URL` to an external service that alerts
 when pings stop. Choose a 30-minute period and one hour of grace. The monitor sends a ping
@@ -709,6 +733,7 @@ problems repeat every six hours, recovery produces one OK and failed sends retry
 | Restore drill failed or overdue by nine days | [Review the failed step](#52-check-that-a-restore-works). Treat a failed latest restore as urgent. |
 | rspamd, Redis or proxy container | Check `docker ps -a` and `docker logs --tail 50 <name>`. Mail still arrives unscored if rspamd stops. Set `PYX_OPS_FRONT_DOOR_CONTAINER` for a proxy on systemd. |
 | Two-step sign-in | A wrong code followed a correct password. Ten wrong codes can lock the account. Contact the owner and check for an exposed password before [recovery](#recovery). |
+| `pyexchangeserver admin` | Read [the notice](#notices) in your Inbox. If nobody you trust made the change, look at **Admin → Audit log** and **Forwarding** and change the password of the account behind it. |
 
 ### Plan maintenance and weekly reports
 

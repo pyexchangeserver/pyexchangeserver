@@ -8,6 +8,8 @@ Failure is told apart on purpose:
 
 * :class:`HelperUnavailable` -- the socket is missing, refuses us, or the helper never answers. The
   panels catch exactly this and show the commands to run by hand instead of a button.
+* :class:`HelperMissing` -- there is no socket at all: this machine has no helper, or its socket
+  unit is stopped (a subclass of :class:`HelperUnavailable`).
 * :class:`HelperTimeout` -- it accepted the call but did not answer in the verb's time (a subclass
   of :class:`HelperUnavailable`: for a restart, the outcome is then in ``status()``, see below).
 * :class:`HelperRefused` -- it answered "no" (bad request, ``exists``, ``not_configured``, ``busy``,
@@ -58,6 +60,10 @@ class HelperError(Exception):
 
 class HelperUnavailable(HelperError):  # noqa: N818
     """The helper cannot be reached: no socket, connection refused, or no (valid) answer."""
+
+
+class HelperMissing(HelperUnavailable):
+    """There is no helper socket on this machine."""
 
 
 class HelperTimeout(HelperUnavailable):
@@ -181,7 +187,7 @@ class HelperClient:
             try:
                 await asyncio.wait_for(loop.sock_connect(sock, self.socket_path), CONNECT_TIMEOUT)
             except FileNotFoundError:
-                raise HelperUnavailable(
+                raise HelperMissing(
                     f"the helper socket {self.socket_path} does not exist"
                 ) from None
             except (OSError, TimeoutError) as exc:

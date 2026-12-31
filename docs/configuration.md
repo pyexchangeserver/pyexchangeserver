@@ -28,7 +28,9 @@ afterwards.
 | [systemd](install-systemd.md) | `/etc/pyexchangeserver/pyexchange.env` | `sudo systemctl restart pyexchangeserver` | `sudo journalctl -u pyexchangeserver -f` |
 
 The Docker image supplies paths and ports. Compose reads `pyexchange.env` if present. The
-systemd installer writes the file once and leaves your edits in place. Keep these files private.
+address of your [phone alerts](#alerts) is the one setting with a file of its own there,
+`secrets/monitor.env`, because the monitor needs it too. The systemd installer writes
+`pyexchange.env` once and leaves your edits in place. Keep these files private.
 Review logs before sharing them, especially during setup.
 
 ## When a change takes effect
@@ -79,6 +81,7 @@ and key. The server offers AUTH on port 25 only after STARTTLS.
 - [Spam and greylisting](#spam-and-greylisting)
 - [SMTP limits](#smtp-limits)
 - [Sign-in and logging](#sign-in-and-logging)
+- [Alerts](#alerts)
 - [Webmail](#webmail)
 - [Direct TLS and setup](#direct-tls-and-setup)
 - [Test recordings](#test-recordings)
@@ -201,6 +204,12 @@ leaves it unset. **Apply** restarts the service. **Live** takes effect immediate
 | `PYEXCHANGE_AUTH_LIMIT_WINDOW` | 900 | Seconds over which failed sign-ins count. | Apply |
 | `PYEXCHANGE_AUTH_LIMIT_BLOCKS` | 900, 3600, 21600, 86400 | Block durations in seconds, separated by commas. Repeat offences advance through the list up to the final duration. | Apply |
 | `PYEXCHANGE_ADMIN_ALLOW_IPS` | empty | Comma-separated IPs or CIDR ranges that may reach `/admin`. Other addresses get HTTP 404. Empty allows any IP to reach the sign-in check. | Live |
+
+#### Alerts
+
+| Setting | Default | What it controls | Admin panel |
+|---|---|---|---|
+| `PYX_NTFY_URL` | empty | Address of the ntfy topic that alerts for your phone go to. On Docker, put it in `secrets/monitor.env`, where the monitor reads it too. On systemd the root helper has it in `/etc/pyexchangeserver/backup/ntfy.env`, and the server doesn't read it. Whoever knows it can read the alerts. | — |
 
 #### Webmail
 

@@ -33,8 +33,9 @@ sudo loginctl enable-linger "$USER"
 ## 2. The Docker files in this repository
 
 Most people only edit two files next to [compose.yaml](../compose.yaml). Compose reads
-`PYX_IMAGE` from `.env`. The server reads optional overrides from `pyexchange.env`. Keep
-both files private and out of Git. The wizard saves other settings in the database.
+`PYX_IMAGE` from `.env`. The server reads optional overrides from `pyexchange.env`. A third,
+`secrets/monitor.env`, holds the address for [alerts on your phone](#alerts-on-your-phone).
+Keep these files private and out of Git. The wizard saves other settings in the database.
 
 | If you want to check… | Open |
 |---|---|
@@ -267,8 +268,8 @@ certificates change, including after setup, adding a domain or rotating DKIM.
 ### Give the containers read access
 
 Repeat after adding or changing files in `secrets/`. Compose reads the environment files
-as you. The backup and monitoring services read mounted files as UID 10001. Keep ownership
-with your user and grant the mapped group read access.
+as you, `monitor.env` for the server among them. The backup and monitoring services read
+mounted files as UID 10001. Keep ownership with your user and grant the mapped group read access.
 
 ```bash
 # Rootless Docker
@@ -353,8 +354,9 @@ Restart your chosen profiles, verify replication, test sign-in and delivery, the
 ## 8. Upgrade by image tag, and roll back
 
 Read the [release notes](../CHANGELOG.md), check [device sign-in](operations.md#app-passwords)
-and [make a backup](#save-a-copy-now). Keep the previous image (`docker image ls`). Replace
-both example versions below with your chosen release.
+and [make a backup](#save-a-copy-now). Keep the previous image (`docker image ls`). If you
+maintain your own `compose.yaml`, compare it with the new release's. Replace both example
+versions below with your chosen release.
 
 ```bash
 git fetch --tags
@@ -385,6 +387,9 @@ before starting it. That loses writes since the backup and requires `reset-sync 
   `restart: unless-stopped` or `always`. Opening the listeners confirms the change. If startup
   fails first, the next start restores the previous settings. If that fails too, the panel
   reports `failed` and leaves recovery to you. [Check the logs](operations.md#13-troubleshooting).
+- **Alerts.** The server itself tells your phone of a new role, account or forwarding rule. On
+  systemd the root helper does. You enter the address [in a file](#alerts-on-your-phone), not
+  in the panel.
 - **Scheduled jobs.** The monitor profile replaces systemd timers. There's no nightly
   configuration archive under Docker. Remember to save your keys and local configuration.
 - **Health.** Docker's health check tests the SMTP greeting or the setup port. The panel
@@ -428,20 +433,53 @@ network, change the subnet, resolver address and `rspamd-init`'s `options.inc` t
 [Configure the bucket, key and access permissions](#keep-an-off-host-copy-with-litestream)
 before starting replication. No extra volume is needed.
 
-### Monitoring: `docker compose --profile monitor up -d`
+### Alerts on your phone
 
-Create `secrets/` if necessary. To receive alerts, put your own values in
-`secrets/monitor.env` and [set permissions](#give-the-containers-read-access).
+Two senders share one address. **The server** tells you what somebody did: opened Admin from a
+new address, gave a role, added an account or [a rule that forwards mail](operations.md#notices).
+**The monitor** below tells you when a check fails. You can use either without the other.
 
-```dotenv
-PYX_NTFY_URL=https://ntfy.example.org/a-topic-nobody-can-guess
-PYX_HEALTHCHECK_URL=https://hc-ping.example.org/your-uuid
+1. Install the ntfy app and subscribe to a topic with a name nobody can guess.
+2. Create `secrets/` if necessary with `mkdir -p -m 700 secrets`. Put the topic's address in
+   `secrets/monitor.env` and [set permissions](#give-the-containers-read-access).
+
+   ```dotenv
+   PYX_NTFY_URL=https://ntfy.example.org/a-topic-nobody-can-guess
+   ```
+
+3. Run `docker compose up -d` **once**, and again whenever you change the address. The server
+   gets it when its container is made, so a restart isn't enough. The monitor reads the file
+   at each run.
+
+`docker compose logs pyexchange` then says `alerts to the phone on`. To try it, open Admin from
+an address you haven't used, such as your phone's mobile network. Treat the topic's address as
+a secret. Anyone with it may read alerts. What the server sends is a fixed sentence without
+names or addresses. The details are in your Inbox.
+
+**If you maintain your own `compose.yaml`,** the server gets the address only with the second
+file in this list. You can also add it in `compose.override.yaml`. Without it the server runs
+as before and sends no alerts of its own.
+
+```yaml
+services:
+  pyexchange:
+    env_file:
+      - path: ./pyexchange.env
+        required: false
+      - path: ./secrets/monitor.env
+        required: false
 ```
 
-Treat the ntfy URL as a secret. Anyone with it may read alerts. The second URL is optional.
-An outside service can warn you if healthy pings stop, even when your server is offline.
-Use a 30-minute period and an hour's grace. Without the file you can read checks in the log.
-The weekly digest needs an ntfy URL.
+### Monitoring: `docker compose --profile monitor up -d`
+
+Set up [alerts](#alerts-on-your-phone) first. Without an address you can read the checks in the
+log, and there's no weekly digest. The monitor can also ping an outside service that warns you
+when the pings stop, even when your server is offline. For that, add its address to
+`secrets/monitor.env`. Use a 30-minute period and an hour's grace.
+
+```dotenv
+PYX_HEALTHCHECK_URL=https://hc-ping.example.org/your-uuid
+```
 
 ```bash
 docker compose run --rm monitor python -m pyxops.monitor --dry-run

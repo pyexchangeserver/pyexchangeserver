@@ -453,8 +453,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Every committed admin audit row's id and hash also go to the root helper, where the
     # database cannot reach them. Best effort: a missing helper only means no anchors.
     from .adminops import anchor as audit_anchor
+    from .adminops import pushhook
 
     audit_anchor.install()
+    # What the admins are told of in their Inboxes goes to the administrator's phone too, where
+    # alerts are set up: also with the web UI off, for a mail program can add a rule that forwards.
+    pushhook.install(config)
     engine = create_db_engine(config.database_url)
     ensure_schema_for(engine, config.migrations_dir)
     factory = create_session_factory(engine)
@@ -742,12 +746,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     direct_web_app: web.Application | None = None
     if config.web_port is not None or config.direct_tls:
         # Imported only now: with the web UI off no web code is even loaded.
-        from .adminops import notices as admin_notices
-        from .adminops.pushhook import make_hook
         from .web import build_web_app
 
-        # An admin notice also goes to the phone through the helper's ntfy (when it is set up).
-        admin_notices.NTFY_HOOK = make_hook()
         web_app = build_web_app(
             factory,
             read_factory,

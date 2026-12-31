@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.server
 import threading
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +12,10 @@ from typing import Any
 
 import pytest
 
+from alert_service import alert_service
+from pyexchangeserver.adminops import pushhook
+from pyexchangeserver.adminops.notices import Notice
+from pyexchangeserver.config import Config
 from pyxops import common
 from pyxops.common import Redactor, Secrets, Settings, load_secrets, read_env_file
 
@@ -161,6 +166,32 @@ def test_send_ntfy_http_error_is_false() -> None:
 
 def test_send_ntfy_without_url_does_nothing() -> None:
     assert common.send_ntfy("", "t", "m") is False
+
+
+@pytest.mark.parametrize("through_a_proxy", [False, True])
+def test_the_servers_own_alerts_have_the_form_of_the_monitors(
+    through_a_proxy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a container both go to the address in secrets/monitor.env, the server's from
+    ``adminops/pushhook.py``. What works for the one works for the other: an access token in the
+    address, and a proxy that the environment names."""
+    notice = Notice(kind="admin-granted", subject="s", body="b")
+    sentence, priority = pushhook.sentence_for(notice)
+    with alert_service() as service:
+        address = service.url + "?auth=QmVhcmVyIHRr"
+        if through_a_proxy:
+            monkeypatch.setenv("http_proxy", service.url)
+            monkeypatch.setattr(urllib.request, "_opener", None)  # (made once, with its proxies)
+            address = "http://ntfy.invalid/topic?auth=QmVhcmVyIHRr"
+        assert common.send_ntfy(address, pushhook.TITLE, sentence, priority=priority)
+        config = Config(deployment="docker", ntfy_url=address)
+        hook = pushhook.hook_for(config, run=lambda work: work())
+        assert hook is not None
+        hook(notice)
+    monitors, servers = service.posts
+    assert servers == monitors
+    assert servers.method == "POST" and servers.path.endswith("?auth=QmVhcmVyIHRr")
+    assert servers.path.startswith("http://ntfy.invalid/") is through_a_proxy
 
 
 def test_ping_healthcheck() -> None:

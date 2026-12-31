@@ -8,6 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from pyxops.common import Settings
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = (ROOT / "compose.yaml").read_text(encoding="utf-8")
 
@@ -55,6 +57,24 @@ def test_images_of_other_projects_are_pinned_by_digest() -> None:
 
 def test_the_core_service_has_no_secrets_in_the_file() -> None:
     assert "PASSWORD:" not in _service("pyexchange")
+
+
+def test_the_server_gets_the_monitors_alert_address_and_none_of_the_backups_keys() -> None:
+    """The administrator enters the address once: the monitor reads secrets/monitor.env, and the
+    server has it as a part of its environment. An installation without the file starts as before.
+    The bucket's credentials and the backup key lie beside it and stay out of the server."""
+    given = (
+        "    env_file:\n"
+        "      - path: ./pyexchange.env\n        required: false\n"
+        "      - path: ./secrets/monitor.env\n        required: false\n"
+    )
+    assert given in _service("pyexchange")
+    assert given in GUIDE  # (for whoever maintains a compose.yaml of their own)
+    lines = [s for s in _service("pyexchange").splitlines() if not s.lstrip().startswith("#")]
+    assert [s.strip() for s in lines if "secrets" in s] == ["- path: ./secrets/monitor.env"]
+    monitor = Settings.from_env({"PYX_OPS_DEPLOYMENT": "docker"})
+    assert monitor.ntfy_env_file == Path("/run/secrets/monitor.env")
+    assert "- ./secrets:/run/secrets:ro" in _service("monitor")
 
 
 def test_rspamd_init_rejects_the_old_guides_literal_password_before_hashing() -> None:

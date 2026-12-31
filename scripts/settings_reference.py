@@ -27,6 +27,7 @@ FIELD = {
     "HTTP_MAX_BODY_BYTES": "http_max_body_bytes",
     "WEB_MAX_BODY": "web_max_body_bytes",
     "SELF_RESTART": "self_restart_flag",
+    "PYX_NTFY_URL": "ntfy_url",
 }
 
 #: Defaults that are not a plain field of Config().
@@ -261,6 +262,15 @@ ENV_DOCS: dict[str, dict[str, str]] = {
             "HTTP 404. Empty allows any IP to reach the sign-in check."
         ),
     },
+    "Alerts": {
+        # (The monitor's name for it, whole: one line in one file serves both.)
+        "PYX_NTFY_URL": (
+            "Address of the ntfy topic that alerts for your phone go to. On Docker, put it in "
+            "`secrets/monitor.env`, where the monitor reads it too. On systemd the root helper "
+            "has it in `/etc/pyexchangeserver/backup/ntfy.env`, and the server doesn't read it. "
+            "Whoever knows it can read the alerts."
+        ),
+    },
     "Webmail": {
         "WEB_PORT": (
             "Separate webmail port. Leave empty to disable this listener. Direct TLS serves "
@@ -327,20 +337,27 @@ ENV_DOCS: dict[str, dict[str, str]] = {
 
 
 def env_names() -> list[str]:
-    """Return the sorted environment names read by `Config._from_env`."""
+    """Return the sorted environment names read by `Config._from_env`: without the prefix where
+    they have it, whole where `os.environ` itself is asked for a name of the monitor's."""
     tree = ast.parse(CONFIG_PY.read_text(encoding="utf-8"))
     found: list[str] = []
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in ("_env", "flag", "count")
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id in ("_env", "flag", "count"))
+                or ast.unparse(node.func) == "os.environ.get"
+            )
             and node.args
             and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)
         ):
             found.append(node.args[0].value)
     return sorted(set(found))
+
+
+def _whole(name: str) -> str:
+    return name if name.startswith("PYX_") else f"PYEXCHANGE_{name}"
 
 
 def _show(value: object) -> str:
@@ -416,7 +433,7 @@ def reference() -> str:
             else:
                 panel = "—"
             lines.append(
-                f"| `PYEXCHANGE_{name}` | {_cell(_default(name))} | {_cell(help_text)} | {panel} |"
+                f"| `{_whole(name)}` | {_cell(_default(name))} | {_cell(help_text)} | {panel} |"
             )
     lines += [
         "",

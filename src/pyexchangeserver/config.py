@@ -624,6 +624,12 @@ class Config:
     deployment: str = ""
     self_restart_flag: bool = False
 
+    # Where a container sends its alerts for the administrator's phone (`PYX_NTFY_URL`: the address
+    # of an ntfy topic). The name, and the file it comes from (secrets/monitor.env), are the
+    # monitor's, so that it is entered once. Outside a container the root helper has it
+    # (`adminops.pushhook`). Whoever knows it can read the alerts: it is kept out of the repr.
+    ntfy_url: str | None = field(default=None, repr=False)
+
     # Level for the project's own `pyexchangeserver` logger namespace (the root
     # logger and third-party libraries stay at WARNING — see __main__). Standard
     # level names, case-insensitive; an invalid value falls back to INFO and
@@ -949,6 +955,7 @@ class Config:
         return cls(
             deployment=deployment if deployment == "docker" else "",
             self_restart_flag=self_restart_flag,
+            ntfy_url=os.environ.get("PYX_NTFY_URL", "").strip() or None,
             database_url=_env("DATABASE_URL", d.database_url),
             migrations_dir=Path(migrations_dir) if migrations_dir else None,
             http_host=http_host,

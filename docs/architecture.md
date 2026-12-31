@@ -206,6 +206,11 @@ set of operations and schemas. The server-side client is `adminops/helperclient.
 server restart, control rspamd, manage backup settings and read the journal. Docker installations use
 Compose commands and the container's restart policy. `adminops/selfrestart.py` handles settings changes.
 
+A new account, a password reset by an admin and a change to an admin role, an alias, a domain or a rule
+that sends mail put a notice in the Inbox of those concerned (`adminops/notices.py`). Once it's committed,
+`adminops/pushhook.py` sends the phone a fixed sentence about it, through the helper on systemd and by
+itself in a container.
+
 ### Operations tooling
 
 On systemd hosts the installer copies the tools to `/usr/local/lib/pyx-ops` so they survive a rollback of

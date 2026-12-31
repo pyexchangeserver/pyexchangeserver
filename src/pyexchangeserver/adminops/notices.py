@@ -11,9 +11,10 @@ revoked. Later bundles add DKIM rotation and a domain added or removed with :fun
 Delivery is best effort inside a savepoint: a notice that cannot be stored is logged and never
 stops the action it reports (a revoked role must stay revoked).
 
-The push to the helper's ntfy is **NTFY_HOOK**, the one place it plugs in (``__main__`` sets it
-to :func:`pyexchangeserver.adminops.pushhook.make_hook`'s). It is called with every :class:`Notice`
-after the Inbox copies are stored; an exception in it is logged and ignored.
+The push to the phone is **NTFY_HOOK**, the one place it plugs in
+(:func:`pyexchangeserver.adminops.pushhook.install`: the server sets it when it starts). It is
+called with every :class:`Notice` when the transaction that raised it has committed; an exception in
+it is logged and ignored.
 """
 
 from __future__ import annotations
@@ -27,8 +28,8 @@ from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session, SessionTransaction
 
 from ..content.headerguard import SMTP_POLICY
 from ..delivery import deliver
@@ -56,8 +57,12 @@ class Notice:
     detail: str = ""
 
 
-#: The plug for the helper's ntfy push (a later bundle sets it). ``None`` = no push.
+#: The plug for the push to the phone. ``None`` = no push.
 NTFY_HOOK: Callable[[Notice], None] | None = None
+
+#: The notices of a session's open transaction that are to be pushed, each with the (savepoint)
+#: transaction it was raised in.
+_TO_PUSH = "pyexchange.notices_to_push"
 
 
 def _strip_format(text: str) -> str:
@@ -113,19 +118,55 @@ def deliver_notice(session: Session, user: User, notice: Notice) -> bool:
     return True
 
 
-def _push(notice: Notice) -> None:
-    hook = NTFY_HOOK
-    if hook is None:
+def _push(session: Session, notice: Notice) -> None:
+    """Hand ``notice`` to the hook once its transaction has committed. The phone then hears of what
+    has happened, not of a change that is rolled back, and no transaction waits for a push."""
+    if NTFY_HOOK is None:
         return
-    try:
-        hook(notice)
-    except Exception:
-        log.exception("the ntfy hook failed for the notice %r", notice.kind)
+    waiting: list[tuple[SessionTransaction | None, Notice]] | None = session.info.get(_TO_PUSH)
+    if waiting is None:
+        waiting = session.info[_TO_PUSH] = []
+        event.listen(session, "after_commit", _after_commit)
+        event.listen(session, "after_soft_rollback", _after_rollback)
+        event.listen(session, "after_transaction_end", _after_the_end)
+    waiting.append((session.get_nested_transaction() or session.get_transaction(), notice))
+
+
+def _after_commit(session: Session) -> None:
+    if session.in_nested_transaction():  # (a savepoint was released: the rest is still open)
+        return
+    waiting = session.info[_TO_PUSH]
+    due = [notice for _raised_in, notice in waiting]
+    waiting.clear()
+    for notice in due:
+        try:
+            if NTFY_HOOK is not None:
+                NTFY_HOOK(notice)
+        except Exception:
+            log.exception("the ntfy hook failed for the notice %r", notice.kind)
+
+
+def _after_rollback(session: Session, taken_back: SessionTransaction) -> None:
+    """Forget what was raised inside a savepoint that is rolled back."""
+
+    def stands(raised_in: SessionTransaction | None) -> bool:
+        while raised_in is not None and raised_in is not taken_back:
+            raised_in = raised_in.parent
+        return raised_in is None
+
+    waiting = session.info[_TO_PUSH]
+    waiting[:] = [entry for entry in waiting if stands(entry[0])]
+
+
+def _after_the_end(session: Session, transaction: SessionTransaction) -> None:
+    """The whole transaction is over: what it has not handed on by now was never committed."""
+    if transaction.parent is None:
+        session.info[_TO_PUSH].clear()
 
 
 def send(session: Session, recipients: Sequence[User], notice: Notice) -> int:
-    """Deliver ``notice`` to each of ``recipients`` (once each), then the push hook. Returns the
-    number of Inboxes it reached."""
+    """Deliver ``notice`` to each of ``recipients`` (once each), and push it once the transaction
+    has committed. Returns the number of Inboxes it reached."""
     seen: set[int] = set()
     reached = 0
     for user in recipients:
@@ -133,7 +174,7 @@ def send(session: Session, recipients: Sequence[User], notice: Notice) -> int:
             continue
         seen.add(user.id)
         reached += deliver_notice(session, user, notice)
-    _push(notice)
+    _push(session, notice)
     return reached
 
 
