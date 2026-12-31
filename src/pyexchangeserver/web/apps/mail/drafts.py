@@ -237,6 +237,13 @@ _SIGNATURE_TYPES = frozenset(
         "application/pgp-signature",
     }
 )
+#: The files of which a signed or encrypted message has one at least, by their type (RFC 8551
+#: section 3, RFC 3156 sections 4 and 5).
+_PROTECTING_TYPES = _SIGNATURE_TYPES | {
+    "application/pkcs7-mime",
+    "application/x-pkcs7-mime",
+    "application/pgp-encrypted",
+}
 #: An address: no whitespace, brackets, quotes or control characters (a control character in an
 #: address would be stored, mailed and written into the Mac's XML).
 _ADDRESS = re.compile(
@@ -1116,8 +1123,15 @@ def _without_picture(item: Item | DraftSnapshot, number: int) -> str | None:
 
 def _protection(item: Item) -> str:
     """How the stored message of ``item`` is protected (:func:`~pyexchangeserver.compose.
-    protection`)."""
-    head = stored_head(item)
+    protection`). Only one that has a file such a message is made of is looked at: a save asks this
+    before it holds its large-message slot, and reads nothing of the message until then."""
+    if not any(base_type(a.content_type) in _PROTECTING_TYPES for a in item.attachments):
+        return ""
+    return _protection_said(stored_head(item))
+
+
+def _protection_said(head: bytes | None) -> str:
+    """How the message with this header block is protected, by what it says itself."""
     return "" if head is None else protection(parse_headers(head).get_content_type())
 
 
@@ -1135,7 +1149,7 @@ def _ordinary(snapshot: DraftSnapshot) -> DraftSnapshot:
     any more: it is written anew from its fields and the signature goes, as when a phone changes
     it."""
     head = b"" if snapshot.mime_blob is None else header_section(snapshot.mime_blob)
-    if protection(parse_headers(head).get_content_type()) != "signed":
+    if _protection_said(head) != "signed":
         return snapshot
     files = tuple(a for a in snapshot.attachments if not _is_signature(a))
     return replace(snapshot, mime_blob=_unsigned(head), attachments=files)
@@ -1145,7 +1159,7 @@ def _make_ordinary(item: Item, *, planned: bool) -> None:
     """What :func:`_ordinary` does, to the stored draft: before its MIME is written, which was
     composed beforehand (``planned``) or is composed from ``item`` next."""
     head = stored_head(item)
-    if head is None or _protection(item) != "signed":
+    if head is None or _protection_said(head) != "signed":
         return
     for row in [a for a in item.attachments if _is_signature(a)]:
         item.attachments.remove(row)
