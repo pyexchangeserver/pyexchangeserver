@@ -6,6 +6,7 @@ Most tests drive the shipped ``compose.js`` on the panel the server sent (``comp
 
 from __future__ import annotations
 
+import base64
 from email import message_from_bytes
 from typing import Any
 
@@ -284,3 +285,199 @@ async def test_the_page_gives_back_the_message_id_it_was_given(mail_web) -> None
         assert page.posted(SEND)[0].fields["source_id"] == kept
         assert page.toasts == ["Message sent"]
     assert sent(mail)[0]["files"] == ["offer.pdf"] and marks(mail, "Odd") == ["104"]
+
+
+# --------------------------------------------------------------------------------------------
+# A forward has every file of the original, and a draft keeps the pictures of its text
+# --------------------------------------------------------------------------------------------
+
+PHOTO = b"the bytes of the photo"
+
+
+def part(kind: str, content: bytes, *headers: str) -> bytes:
+    head = [f"Content-Type: {kind}", "Content-Transfer-Encoding: base64", *headers]
+    return "\r\n".join([*head, "", base64.b64encode(content).decode(), ""]).encode()
+
+
+def shown_in_text(name: str = "beach.jpeg", kind: str = "image/jpeg") -> bytes:
+    """The part of a picture that stands in the text, as phones and Macs write it."""
+    named = f'; filename="{name}"' if name else ""
+    return part(
+        kind, PHOTO, f"Content-Disposition: inline{named}", "Content-Id: <P1@phone.example>"
+    )
+
+
+def mail_of(*parts: bytes, html: bool = True, **headers: str) -> bytes:
+    """A mail with a text that shows the picture ``P1@phone.example``, and ``parts``."""
+    text = '<div>The beach:</div><img src="cid:P1@phone.example"><div>Lovely.</div>'
+    fields = {
+        "From": "Ann <ann@example.net>",
+        "To": "alice@example.invalid",
+        "Subject": "Holiday",
+        "Message-ID": "<h1@phone.example>",
+        "MIME-Version": "1.0",
+        "Content-Type": 'multipart/mixed; boundary="M"',
+        **headers,
+    }
+    body = part("text/html; charset=utf-8", text.encode())
+    if not html:
+        body = part("text/plain; charset=utf-8", b"The beach. Lovely.")
+    head = "".join(f"{name}: {value}\r\n" for name, value in fields.items()).encode()
+    return head + b"\r\n" + b"".join(b"--M\r\n" + p for p in (body, *parts)) + b"--M--\r\n"
+
+
+#: What the original has besides its text, and what the forward lists and brings: name and type.
+ORIGINALS: dict[str, tuple[bytes, list[tuple[str, str]]]] = {
+    "a photo in the text": (mail_of(shown_in_text()), [("beach.jpeg", "image/jpeg")]),
+    "a photo in the text that has no name": (
+        mail_of(shown_in_text("", "image/png")),
+        [("picture.png", "image/png")],
+    ),
+    "a photo no browser shows": (
+        mail_of(shown_in_text("image0.heic", "image/heic")),
+        [("image0.heic", "image/heic")],
+    ),
+    "a photo in a mail of plain text": (
+        mail_of(shown_in_text(), html=False),
+        [("beach.jpeg", "image/jpeg")],
+    ),
+    "a photo in the text and a file": (
+        mail_of(
+            shown_in_text(),
+            part("application/pdf", b"%PDF", 'Content-Disposition: attachment; filename="a.pdf"'),
+        ),
+        [("beach.jpeg", "image/jpeg"), ("a.pdf", "application/pdf")],
+    ),
+    "a pdf marked as part of the text": (
+        mail_of(
+            part(
+                "application/pdf",
+                b"%PDF",
+                'Content-Disposition: inline; filename="a.pdf"',
+                "Content-Id: <a@phone.example>",
+            )
+        ),
+        [("a.pdf", "application/pdf")],
+    ),
+    "the report of a bounce": (
+        mail_of(part("message/delivery-status", b"Status: 5.1.1"), html=False),
+        [("attachment", "text/plain")],
+    ),
+}
+
+
+@needs_page
+@pytest.mark.parametrize("first", ["send", "save"])
+@pytest.mark.parametrize("which", ORIGINALS)
+async def test_a_forward_brings_every_file_the_panel_lists(mail_web, which, first) -> None:
+    """The pictures that stood in the text were lost without a word: the editor shows none, and the
+    list left them out. Others were in the list, and did not go."""
+    harness, mail = mail_web
+    raw, files = ORIGINALS[which]
+    names = [name for name, _kind in files]
+    async with composer(harness, f"forward={mail.deliver(raw=raw)}") as page:
+        assert [f["name"] for f in page.files] == names
+        assert "cid:" not in page.html, "the text shows no picture, not even an empty frame"
+        await page.to(FAR)
+        if first == "save":
+            await page.tick(6)
+            assert page.status == "Draft saved" and page.attached == names
+            assert [f["failed"] for f in page.files] == [False] * len(files)
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (wire,) = wires(harness)
+    went = [
+        (p.get_filename(), p.get_content_type(), p.get_content_disposition(), p["Content-ID"])
+        for p in message_from_bytes(wire).walk()
+        if p.get_filename()
+    ]
+    assert went == [(name, kind, "attachment", None) for name, kind in files]
+
+
+@needs_page
+async def test_a_picture_can_be_taken_off_a_forward(mail_web) -> None:
+    harness, mail = mail_web
+    raw, _files = ORIGINALS["a photo in the text and a file"]
+    async with composer(harness, f"forward={mail.deliver(raw=raw)}") as page:
+        await page.take_off("beach.jpeg")
+        await page.to(FAR)
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert files_of(wires(harness)[0]) == {"a.pdf": b"%PDF"}
+
+
+def drafted(mail: Mail, raw: bytes) -> int:
+    """A draft another device made: a whole message put into Drafts, as an iPhone and a Mac do."""
+    return mail.deliver(raw=raw, role=SpecialFolder.DRAFTS, read=True)
+
+
+DRAFT = mail_of(shown_in_text(), From="alice@example.invalid", To=FAR)
+UNNAMED = mail_of(shown_in_text("", "image/png"), From="alice@example.invalid", To=FAR)
+
+
+@needs_page
+@pytest.mark.parametrize("change", ["the text", "the subject", "a file", "nothing"])
+@pytest.mark.parametrize("raw", [DRAFT, UNNAMED], ids=["", "no name"])
+async def test_a_picture_in_the_text_of_a_draft_does_not_vanish(mail_web, raw, change) -> None:
+    """A draft begun on a phone or a Mac was opened in webmail and changed by a word. The picture
+    was gone from its text on every device, and from the mail that was sent. It is a file of the
+    draft now, listed from the start."""
+    harness, mail = mail_web
+    name = "beach.jpeg" if raw is DRAFT else "picture.png"
+    mid = drafted(mail, raw)
+    async with composer(harness, f"draft={mid}") as page:
+        assert page.attached == [name]
+        if change == "the text":
+            await page.write(page.html.replace("Lovely", "Very lovely"))
+        elif change == "the subject":
+            await page.subject("Holiday photo")
+        elif change == "a file":
+            await page.attach(("tide.txt", b"tide"))
+            assert page.attached == [name, "tide.txt"]
+        await page.tick(31)
+        assert page.steps == {"nothing": [], "a file": ["attach"]}.get(change, ["save"])
+        assert page.attached[0] == name and not any(f["failed"] for f in page.files)
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (wire,) = wires(harness)
+    pictures = [
+        part.get_payload(decode=True)
+        for part in message_from_bytes(wire).walk()
+        if part.get_content_maintype() == "image"
+    ]
+    assert pictures == [PHOTO]
+
+
+async def test_the_picture_of_a_changed_draft_is_a_file_on_every_device(mail_web) -> None:
+    """The rows and the message agree: no name for a text that does not use it any more."""
+    harness, mail = mail_web
+    mid = drafted(mail, UNNAMED)
+    saved = await post(harness, "/mail/compose/save", form(mid=mid, to=[FAR], subject="Photo"))
+    assert (await saved.json())["attachments"] == [
+        {"number": 0, "name": "picture.png", "size": len(PHOTO), "type": "image/png"}
+    ]
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, mid)
+        (row,) = item.attachments
+        assert (row.name, row.is_inline, row.content_id) == ("picture.png", False, None)
+        assert row.content == PHOTO
+        raw = item.mime_blob
+        assert raw is not None
+        (picture,) = [p for p in message_from_bytes(raw).walk() if p.get_filename()]
+    assert picture.get_content_disposition() == "attachment" and picture["Content-ID"] is None
+
+
+@needs_page
+async def test_a_name_that_is_shown_without_its_marks_is_still_that_of_its_file(mail_web) -> None:
+    """Marks for the direction of writing are left out of a name on the page. The file was taken for
+    another one, its line turned red, and the mail could not be sent."""
+    harness, mail = mail_web
+    name = "plan\u200f 2.pdf"
+    mid = mail.deliver(subject="Plan", text="see", attachments=[(name, "application/pdf", b"%PDF")])
+    async with composer(harness, f"forward={mid}") as page:
+        await page.to(FAR)
+        await page.tick(6)
+        assert page.attached == ["plan 2.pdf"] and len(page.files) == 1
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    assert files_of(wires(harness)[0]) == {name: b"%PDF"}

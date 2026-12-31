@@ -187,7 +187,7 @@ from ....store.search import gal_users
 from ...core.dates import long_date
 from ...core.textinput import parse_uint, strip_xml_illegal
 from . import model
-from .model import AttachmentInfo, MailPrefs
+from .model import AttachmentInfo, MailPrefs, base_type, clean_name
 from .sanitize import clean_html
 
 logger = logging.getLogger(__name__)
@@ -600,7 +600,7 @@ def new_compose(
             source=source,
             source_id=source_id,
             forward_from=original.mid,
-            forward_files=detail.files,
+            forward_files=_as_listed(detail.attachments),
             title="Forward",
             size_cap=size_cap,
         )
@@ -676,7 +676,7 @@ def _open_draft(
     )
     return ComposeSeed(
         compose_id, item.mid, item.change_number, chosen.address, ids,
-        to, cc, bcc, item.subject or "", html, detail.files,
+        to, cc, bcc, item.subject or "", html, _as_listed(detail.attachments),
         in_reply_to=headers_reply, references=message_references(item) or "", source=source,
         source_id=_source_id(session, item), title=item.subject or "New Message", size_cap=size_cap,
     )  # fmt: skip
@@ -987,11 +987,42 @@ def _threaded(properties: Iterable[DraftProperty], data: DraftData) -> tuple[Dra
 
 
 def _attachment_infos(item: Item) -> tuple[AttachmentInfo, ...]:
-    return tuple(
+    return _as_listed(
         AttachmentInfo(a.attach_number, a.name, a.content_type, a.size, a.content_id, a.is_inline)
         for a in sorted(item.attachments, key=lambda a: a.attach_number)
-        if not a.is_inline
     )
+
+
+def _as_listed(files: Iterable[AttachmentInfo]) -> tuple[AttachmentInfo, ...]:
+    """``files`` as the panel lists them: every file of the message, also a picture that stands in
+    its text. The editor shows no pictures, so nothing else on the page would tell of it, and in
+    what is written here it is a file like any other (:func:`_as_file`)."""
+    return tuple(replace(f, name=clean_name(_file_label(f.name, f.content_type))) for f in files)
+
+
+def _file_label(name: str, content_type: str) -> str:
+    """The name a file goes under. A picture in a text often has none, and the reader of its mail
+    called it "attachment", which no computer knows how to open."""
+    kind, _, subtype = base_type(content_type).partition("/")
+    if name not in ("", "attachment") or kind != "image":
+        return name
+    extension = subtype.partition("+")[0]  # (jpeg, png, svg: what a file name ends with)
+    return f"picture.{extension}" if extension.isalnum() else "picture"
+
+
+def _file_type(content_type: str) -> str:
+    """The type a file of a forwarded mail goes under. The report in a bounce is text, and as what
+    it is called there it cannot be written into a mail as a file."""
+    return "text/plain" if base_type(content_type) == "message/delivery-status" else content_type
+
+
+def _as_file(row: DraftAttachment) -> DraftAttachment:
+    """``row`` in a draft whose text was written here. No picture stands in that, so one that did
+    is an ordinary file of the message now."""
+    row = replace(row, name=_file_label(row.name, row.content_type))
+    if not row.is_inline:
+        return row
+    return replace(row, content_id=None, content_location=None, is_inline=False)
 
 
 def _mailbox(session: Session, mailbox_id: int) -> Mailbox:
@@ -1027,7 +1058,7 @@ def _forwardable(
     total = 0
     left_out = 0
     for original in sorted(source.attachments, key=lambda a: a.attach_number):
-        if original.is_inline or original.attach_number not in keep:
+        if original.attach_number not in keep:
             continue
         if total + (original.size or 0) > cap:
             left_out += 1
@@ -1101,8 +1132,8 @@ def _copy_forwarded(
             if found is not None and found[1] == original.size:
                 blob_id = found[0]
         row = Attachment(
-            name=original.name,
-            content_type=original.content_type,
+            name=_file_label(original.name, original.content_type),
+            content_type=_file_type(original.content_type),
             content_id=None,
             is_inline=False,
             size=original.size,
@@ -1342,6 +1373,11 @@ def _update(
     # row for the subject and the body alone, which reads the old MIME back to build the record.
     with session.no_autoflush:
         _replace_rows(item, rows)
+        for row in item.attachments:  # (as :func:`_as_file`)
+            row.name = _file_label(row.name, row.content_type)
+            if row.is_inline:
+                row.content_id = row.content_location = None
+                row.is_inline = False
         item.subject = data.subject
         item.body = data.body
         item.native_body_type = 2
@@ -1473,7 +1509,14 @@ def _read_forward(
         source_change_number=source.change_number if source is not None else None,
         files=tuple(
             DraftAttachment(
-                n, a.name, a.content_type, None, None, False, a.size, a.content if content else None
+                n,
+                _file_label(a.name, a.content_type),
+                _file_type(a.content_type),
+                content_id=None,
+                content_location=None,
+                is_inline=False,
+                size=a.size,
+                content=a.content if content else None,
             )
             for n, a in enumerate(files)
         ),
@@ -1571,6 +1614,7 @@ def _plan_update(
             *(r for r in snapshot.recipients if r.recipient_type not in _EDITED_KINDS),
             *_row_records(data, identity),
         ),
+        attachments=tuple(_as_file(a) for a in snapshot.attachments),
         properties=_threaded(snapshot.properties, data),
     )
     draft = outgoing.draft_from_snapshot(updated)
