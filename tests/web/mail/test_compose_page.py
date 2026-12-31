@@ -976,6 +976,35 @@ async def test_two_files_that_failed_are_counted(mail_web) -> None:
         )
 
 
+@ENGINES
+@pytest.mark.parametrize("asked", ["send", "close"])
+@pytest.mark.parametrize("then", ["attached again", "taken off"])
+async def test_the_words_about_a_file_go_when_it_is_dealt_with(
+    mail_web, asked, then, engine
+) -> None:
+    """The user did what the panel asked for, and it went on saying that the file was not
+    attached."""
+    harness, _mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        page.offline += [ATTACH, ATTACH]
+        await page.attach(("a.mov", b"a"), ("b.mov", b"b"))
+        await page.tick(31)
+        if asked == "close":
+            await page.press("close")
+            await page.choose("save")
+        else:
+            await page.press("send")
+        assert page.status.startswith("“a.mov” and 1 more are not attached.")
+        for name, left in (("a.mov", "“b.mov” is not attached."), ("b.mov", "")):
+            if then == "taken off":
+                await page.take_off(name)
+            else:
+                await page.attach((name, name[:1].encode()))
+            assert page.status.startswith(left) and (page.status == "") is (left == "")
+        assert page.attached == ([] if then == "taken off" else ["a.mov", "b.mov"])
+
+
 # --------------------------------------------------------------------------------------------
 # Saved means saved
 # --------------------------------------------------------------------------------------------

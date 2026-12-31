@@ -196,6 +196,7 @@
       this.outdated = false;
       this.dropped = []; // files taken off the list that such a draft may have all the same
       this.leaving = []; // the lines of files that were taken off and are not gone yet
+      this.objection = ""; // what obstacle() said last
       this.wanted = false; // a draft is to be made even if nothing was typed
       // "Don't Save" throws away a draft that was made here and never saved on request.
       this.kept = this.mid !== null;
@@ -784,6 +785,10 @@
 
     refreshList() {
       this.$(".compose-files").hidden = this.lines().length === 0;
+      // What the panel has said about a file goes when it is not so any more.
+      if (this.objection && this.$(".compose-status").textContent === this.objection) {
+        this.status(this.obstacle());
+      }
     }
 
     // The line of a file of the draft goes where its number belongs, before all others.
@@ -1085,9 +1090,14 @@
     // Why the message cannot go, or the panel close with "Draft saved": a question that is open, or
     // the first file whose line is red. "" when nothing stands in the way.
     obstacle() {
+      this.objection = this.question() || this.missing();
+      return this.objection;
+    }
+
+    missing() {
       const red = this.lines().filter((line) => line.classList.contains("is-failed"));
-      if (this.question() || red.length === 0) {
-        return this.question();
+      if (red.length === 0) {
+        return "";
       }
       const name = "“" + nameOf(red[0]) + "”";
       if (isAttached(red[0])) {
