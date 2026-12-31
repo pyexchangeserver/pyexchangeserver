@@ -199,6 +199,25 @@ def test_a_row_in_a_rolled_back_savepoint_is_not_anchored(factory: sessionmaker[
         assert [r.action for r in s.scalars(select(AdminAudit))] == ["kept"]
 
 
+@pytest.mark.parametrize("stored", [True, False], ids=["committed", "rolled back"])
+def test_a_released_savepoint_is_no_commit(factory: sessionmaker[Session], stored: bool) -> None:
+    """A notice to the admins is written in a savepoint of its own, right after the row about the
+    change. Its release handed the row on, though the change could still be undone."""
+    seen: list[tuple[int, str]] = []
+    audit.set_anchor_sink(lambda i, h: seen.append((i, h)))
+    with factory() as s:
+        row = audit.record(s, action="grant-admin", now=T0)
+        anchor = (row.id, row.hash)
+        with s.begin_nested():
+            pass
+        assert seen == []
+        if stored:
+            s.commit()
+        else:
+            s.rollback()
+    assert seen == ([anchor] if stored else [])
+
+
 def test_a_broken_sink_never_fails_the_commit(
     factory: sessionmaker[Session], caplog: pytest.LogCaptureFixture
 ) -> None:

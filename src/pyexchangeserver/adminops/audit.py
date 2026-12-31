@@ -106,6 +106,8 @@ def _after_rollback(session: Session, previous: SessionTransaction) -> None:
 
 
 def _after_commit(session: Session) -> None:
+    if session.in_nested_transaction():  # (a savepoint was released: the rest is still open)
+        return
     pending: list[tuple[AdminAudit, int, str]] | None = session.info.get(_PENDING)
     if not pending:
         return
