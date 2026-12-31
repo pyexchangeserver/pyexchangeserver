@@ -86,6 +86,7 @@ from sqlalchemy import Engine, event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from legacy_store_support import to_legacy
+from mime_fixtures import sent_now
 from pyexchangeserver import pendingsend
 from pyexchangeserver.delivery import deliver
 from pyexchangeserver.eas.client import EasClient
@@ -2299,7 +2300,7 @@ async def test_an_ews_senditem_leaves_the_row_and_the_whole_sent_copy_the_spec_d
     wire = _the_row_and_the_copies_of_a_send(
         world.factory, ALICE, BOB, CAROL if remote else None, sent_copy=True
     )
-    assert wire == raw
+    assert wire == sent_now(raw, wire)
 
 
 @pytest.mark.filterwarnings("ignore:Sending a large body:ResourceWarning")  # the test client's

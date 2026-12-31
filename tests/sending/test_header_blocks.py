@@ -90,6 +90,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from mime_fixtures import sent_now
 from pyexchangeserver.content.headerguard import DEFAULT_POLICY, HeaderLimits, parse_bytes
 from pyexchangeserver.content.mime import parse_message
 from pyexchangeserver.delivery import deliver
@@ -1932,7 +1933,7 @@ async def test_ews_createitem_saves_a_draft_whose_blocks_are_written_and_sendite
             item_id = stored_draft(door.factory, raw)
             assert answered_with(await door.ews.send_item(item_id, save_to_sent=False)) == "ok"
             wires[label] = seen(door.factory).wire
-    assert wires["message"] and wires["message"] == wires["twin"]
+    assert wires["message"] and wires["message"] == sent_now(wires["twin"], wires["message"])
     assert problems_in(wires["message"]) == [] and attachments_of(wires["message"]) == ["a.bin"]
 
 
