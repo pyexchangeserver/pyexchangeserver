@@ -551,7 +551,7 @@ def new_compose(
         )
     original = _original(session, mailbox_id, chosen)
     detail = model.message_detail(session, mailbox_id, user_id, chosen)
-    if original is None or detail is None or not is_mail_note(original):
+    if original is None or detail is None:  # (any mail the reader shows: an invitation as well)
         return None
     verb = _VERBS["forward" if forward else "replyall" if replyall else "reply"]
     senders = _people_of(original, RecipientType.ORIG)
@@ -1010,10 +1010,15 @@ def _file_label(name: str, content_type: str) -> str:
     return f"picture.{extension}" if extension.isalnum() else "picture"
 
 
-def _file_type(content_type: str) -> str:
-    """The type a file of a forwarded mail goes under. The report in a bounce is text, and as what
-    it is called there it cannot be written into a mail as a file."""
-    return "text/plain" if base_type(content_type) == "message/delivery-status" else content_type
+def _file_type(content_type: str, original: Item | None) -> str:
+    """The type a file of the message ``original`` goes under in a forward. The report in a bounce
+    is text, and as what it is called there it cannot be written into a mail as a file. The calendar
+    file of an invitation is a file: as a calendar part it would invite whoever gets the forward."""
+    kind = base_type(content_type)
+    if kind == "message/delivery-status":
+        return "text/plain"
+    invites = kind == "text/calendar" and original is not None and not is_mail_note(original)
+    return "application/ics" if invites else content_type
 
 
 def _as_file(row: DraftAttachment) -> DraftAttachment:
@@ -1119,8 +1124,10 @@ def _copy_forwarded(
     they always were."""
     for position, original in enumerate(files):
         blob_id: int | None = None
+        content_type = original.content_type  # (of a snapshot, what :func:`_read_forward` made it)
         if isinstance(original, Attachment):
             blob_id = original.blob_id
+            content_type = _file_type(content_type, original.item)
         elif position < len(ids):
             # (the row is looked at again, and its file must be the length of the one that was read:
             # a reference is never taken to a file that is not the one the draft was composed of)
@@ -1133,7 +1140,7 @@ def _copy_forwarded(
                 blob_id = found[0]
         row = Attachment(
             name=_file_label(original.name, original.content_type),
-            content_type=_file_type(original.content_type),
+            content_type=content_type,
             content_id=None,
             is_inline=False,
             size=original.size,
@@ -1511,7 +1518,7 @@ def _read_forward(
             DraftAttachment(
                 n,
                 _file_label(a.name, a.content_type),
-                _file_type(a.content_type),
+                _file_type(a.content_type, source),
                 content_id=None,
                 content_location=None,
                 is_inline=False,

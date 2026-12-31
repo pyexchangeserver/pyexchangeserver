@@ -481,3 +481,112 @@ async def test_a_name_that_is_shown_without_its_marks_is_still_that_of_its_file(
         await page.press("send")
         assert page.toasts == ["Message sent"]
     assert files_of(wires(harness)[0]) == {name: b"%PDF"}
+
+
+# --------------------------------------------------------------------------------------------
+# Invitations, updates, cancellations and answers
+# --------------------------------------------------------------------------------------------
+
+ANN = "Ann Example <ann@example.net>"
+
+
+def meeting(method: str, subject: str, **event: str) -> bytes:
+    """A meeting message as a calendar program sends it, with the calendar file listed as well."""
+    ann, alice = "mailto:ann@example.net", "mailto:alice@example.invalid"
+    answer = method == "REPLY"
+    lines = {
+        "UID": "lunch@example.net",
+        "DTSTAMP": "20260701T100000Z",
+        "DTSTART": "20260710T110000Z",
+        "DTEND": "20260710T120000Z",
+        "SUMMARY": "Lunch",
+        "ORGANIZER": alice if answer else ann,
+        "ATTENDEE;PARTSTAT=ACCEPTED" if answer else "ATTENDEE;RSVP=TRUE": ann if answer else alice,
+        **event,
+    }
+    calendar = "".join(f"{name}:{value}\r\n" for name, value in lines.items())
+    ics = (
+        f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t\r\nMETHOD:{method}\r\n"
+        f"BEGIN:VEVENT\r\n{calendar}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+    fields = {
+        "From": ANN,
+        "To": "alice@example.invalid",
+        "Cc": "Cy <cy@example.net>",
+        "Subject": subject,
+        "Message-ID": f"<{method.lower()}@example.net>",
+        "MIME-Version": "1.0",
+        "Content-Type": 'multipart/mixed; boundary="M"',
+    }
+    head = "".join(f"{name}: {value}\r\n" for name, value in fields.items()).encode()
+    parts = (
+        part("text/plain; charset=utf-8", b"Shall we have lunch?"),
+        part(f'text/calendar; charset=utf-8; method={method}; name="invite.ics"', ics),
+        part("application/pdf", b"%PDF", 'Content-Disposition: attachment; filename="menu.pdf"'),
+    )
+    return head + b"\r\n" + b"".join(b"--M\r\n" + p for p in parts) + b"--M--\r\n"
+
+
+MEETINGS = {
+    "an invitation": ("IPM.Schedule.Meeting.Request", meeting("REQUEST", "Lunch")),
+    "an update": ("IPM.Schedule.Meeting.Request", meeting("REQUEST", "Lunch", SEQUENCE="2")),
+    "a cancellation": (
+        "IPM.Schedule.Meeting.Canceled",
+        meeting("CANCEL", "Cancelled: Lunch", STATUS="CANCELLED"),
+    ),
+    "an answer": ("IPM.Schedule.Meeting.Resp.Pos", meeting("REPLY", "Accepted: Lunch")),
+}
+
+
+@needs_page
+@pytest.mark.parametrize("verb", VERBS)
+@pytest.mark.parametrize("which", MEETINGS)
+async def test_a_meeting_message_is_answered_and_forwarded_like_any_mail(
+    mail_web, which, verb
+) -> None:
+    """The buttons were there and did nothing: the request for the panel was a 404, which htmx does
+    not show."""
+    harness, mail = mail_web
+    kind, raw = MEETINGS[which]
+    mid = mail.deliver(raw=raw)
+    with session_scope(harness.factory) as session:
+        item = mail.item(session, mid)
+        assert item.message_class == kind
+        subject = item.subject
+        listed = [a.name for a in item.attachments]
+    assert listed == ["invite.ics", "menu.pdf"]
+    async with composer(harness, f"{verb}={mid}") as page:
+        assert "Shall we have lunch?" in page.html and "Ann Example" in page.html
+        if verb == "forward":
+            assert page.chips["to"] == [] and [f["name"] for f in page.files] == listed
+            await page.to(FAR)
+        else:
+            assert page.chips["to"] == ["Ann Example"] and page.files == []
+            assert page.chips["cc"] == (["Cy"] if verb == "replyall" else [])
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (message,) = sent(mail)
+    assert message["subject"] == ("Fwd: " if verb == "forward" else "Re: ") + subject
+    assert message["files"] == (listed if verb == "forward" else [])
+    assert VERBS[verb] in marks(mail, subject)
+    if verb != "forward":
+        wire = message_from_bytes(wires(harness)[0])
+        assert wire["In-Reply-To"] == message_from_bytes(raw)["Message-ID"]
+
+
+async def test_the_forward_of_an_invitation_is_a_mail_and_invites_nobody(mail_web) -> None:
+    """Bob has a mailbox here. He gets the text and the calendar file, and nothing in his calendar:
+    whoever invited Alice does not know of him."""
+    harness, mail = mail_web
+    bob = harness.add_user("bob@example.invalid")
+    mid = mail.deliver(raw=MEETINGS["an invitation"][1])
+    fields = form(to=["bob@example.invalid"], forward=mid, forward_keep="0,1", source=f"104:{mid}")
+    assert (await post(harness, "/mail/compose/send", fields)).status == 200
+    with session_scope(harness.factory) as session:
+        items = session.scalars(select(Item).where(Item.mailbox_id == bob.mailbox_id)).all()
+        assert [item.message_class for item in items] == ["IPM.Note"]
+        assert [(a.name, a.content_type) for a in items[0].attachments] == [
+            ("invite.ics", "application/ics"),
+            ("menu.pdf", "application/pdf"),
+        ]
+        assert b"METHOD:REQUEST" in (items[0].attachments[0].content or b"")
