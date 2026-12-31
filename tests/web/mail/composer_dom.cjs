@@ -274,6 +274,7 @@ class Document extends Node {
   constructor() {
     super();
     this.readyState = "complete";
+    this.visibilityState = "visible";
   }
   get body() {
     return this.querySelector("body");
@@ -622,6 +623,11 @@ const commands = {
   },
   tick({ ms }) {
     return pass(ms);
+  },
+  // the tab is put behind another one, or the phone is locked; and it is looked at again
+  look_at({ visible }) {
+    document.visibilityState = visible ? "visible" : "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
   },
   // the page goes: whether it asks to stay, then its last moment
   leave({ stay }) {

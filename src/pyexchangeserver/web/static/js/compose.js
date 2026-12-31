@@ -4,9 +4,10 @@
 //
 // Drafts: the server draft is made when the user pauses for 5 s with something typed; later saves
 // come at most every 30 s while typing, and when the panel loses focus, is closed or the page is
-// left (a keepalive fetch); a save is sent only when the content changed. Every save carries the
-// draft's change number (409: it changed elsewhere) and the page's compose_id (Send repeated after
-// a lost answer does not mail twice; a save arriving after the send does not re-create the draft).
+// left or put out of sight (a keepalive fetch); a save is sent only when the content changed. Every
+// save carries the draft's change number (409: it changed elsewhere) and the page's compose_id
+// (Send repeated after a lost answer does not mail twice; a save arriving after the send does not
+// re-create the draft).
 // A draft changed elsewhere stays as it is there until the user has chosen "Keep mine" or "Reload".
 // A draft deleted elsewhere (410) is never made again by itself: the panel says so and offers
 // "Save as New Draft". The files it had went with it, and the list says so. The same when the
@@ -1347,6 +1348,28 @@
       }
     }
 
+    // The page is out of sight. A phone may drop it later without another word, so what is not
+    // saved is saved now. It has its turn all the same: the user may come back in a moment, and a
+    // file that is going up would come too late if this went before it.
+    hide() {
+      const asks = ".compose-dialog, .compose-later";
+      const asking = this.outside(this.panel.querySelectorAll(asks)).some((each) => !each.hidden);
+      if (this.closed || this.posted || asking || this.question()) {
+        return;
+      }
+      this.commitRecipients();
+      if (!this.unsaved()) {
+        return;
+      }
+      const run = () => this.store(true);
+      const waiting = this.jobs.find((job) => job.kind === "save");
+      if (waiting) {
+        waiting.run = run;
+      } else {
+        this.turn("save", run, true);
+      }
+    }
+
     // -- wiring --------------------------------------------------------------------------------
 
     wire() {
@@ -1901,6 +1924,11 @@
   window.addEventListener("pagehide", () => {
     if (current) {
       current.leave();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (current && document.visibilityState === "hidden") {
+      current.hide();
     }
   });
   window.addEventListener("beforeunload", (event) => {

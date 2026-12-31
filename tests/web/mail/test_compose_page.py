@@ -1229,6 +1229,91 @@ async def test_leaving_a_page_with_nothing_to_lose_asks_nothing(mail_web) -> Non
 
 
 # --------------------------------------------------------------------------------------------
+# Out of sight
+# --------------------------------------------------------------------------------------------
+
+
+@ENGINES
+async def test_what_is_not_saved_is_saved_when_the_page_is_out_of_sight(mail_web, engine) -> None:
+    """A phone that is locked, or shows another app, may drop the page later without another word:
+    what had been typed since the last save was on the screen alone."""
+    harness, mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await page.look(away=True)
+        assert page.requests == [], "nothing was written"
+        await page.look()
+        await begin(page)
+        await page.write(MORE)
+        await page._do("fill", selector="#compose-cc", text="ben@example.invalid")
+        await page.look(away=True)
+        assert page.steps == ["save", "save"] and page.requests[-1].keepalive
+        assert page.requests[-1].fields["cc"] == "ben@example.invalid"
+        await page.look()
+        await page.look(away=True)
+        assert page.steps == ["save", "save"], "it is saved"
+        await page.look()
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (message,) = sent(mail)
+    assert "four rooms" in message["body"]
+
+
+async def test_a_file_that_goes_up_is_not_overtaken_when_the_page_is_out_of_sight(mail_web) -> None:
+    """Somebody looks something up in another app while the photo goes up."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.hold.add(ATTACH)
+        await page.attach(("house.jpg", b"house"))
+        await page.write(MORE)
+        await page.look(away=True)
+        await page.look()
+        await page.look(away=True)
+        assert page.steps == ["save", "attach"]
+        await page.answer(ATTACH)
+        assert page.steps == ["save", "attach", "save"] and page.requests[-1].keepalive
+        assert page.attached == ["house.jpg"]
+    (draft,) = stored(mail)
+    assert draft["files"] == ["house.jpg"] and "four rooms" in draft["body"]
+
+
+@pytest.mark.parametrize("busy", ["sending", "conflict", "gone", "close?", "when?"])
+async def test_nothing_is_saved_out_of_sight_before_a_question_is_answered(mail_web, busy) -> None:
+    """Nor a message that is on its way."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        await page.press("save")
+        if busy in ("conflict", "gone"):
+            (write_elsewhere if busy == "conflict" else delete_elsewhere)(mail, page)
+        await page.write(MORE)
+        if busy == "sending":
+            page.hold.add(SEND)
+            await page.press("send")
+        elif busy == "close?":
+            page.offline.append(SAVE)
+            await page.press("close")
+            assert page.question
+        elif busy == "when?":
+            page.offline.append(SAVE)
+            await page.press("later")
+            assert page.later
+        else:
+            await page.tick(31)
+            assert page.conflict or page.gone
+        before = page.steps
+        await page.look(away=True)
+        await page.look()
+        assert page.steps == before
+        if busy == "sending":
+            await page.answer(SEND)
+            assert page.toasts == ["Message sent"]
+        elif busy == "close?":
+            await page.choose("discard")
+            assert "four rooms" not in stored(mail)[0]["body"]
+
+
+# --------------------------------------------------------------------------------------------
 # The message that is open beside the list
 # --------------------------------------------------------------------------------------------
 

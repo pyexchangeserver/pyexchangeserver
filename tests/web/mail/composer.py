@@ -253,6 +253,11 @@ class Composer:
     async def tick(self, seconds: float) -> None:
         await self._do("tick", ms=int(seconds * 1000))
 
+    async def look(self, *, away: bool = False) -> None:
+        """The page is on the screen again, or (``away``) out of sight: another tab, a locked
+        phone."""
+        await self._do("look_at", visible=not away)
+
     async def leave(self, *, stay: bool = False) -> bool:
         """The tab is closed, or goes to another page: whether the browser asks first."""
         return await self._do("leave", stay=stay)
