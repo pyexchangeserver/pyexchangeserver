@@ -222,6 +222,20 @@
     return cleaned ? document.importNode(cleaned, true) : document.createDocumentFragment();
   }
 
+  // ---- the format bar ------------------------------------------------------------------------------
+
+  // The buttons that switch something on and off again: the tag, what puts it in and what takes it
+  // out. (Squire's own bold() only ever adds; a second one nests another <b>.)
+  const TOGGLES = {
+    bold: ["B", "bold", "removeBold"],
+    italic: ["I", "italic", "removeItalic"],
+    underline: ["U", "underline", "removeUnderline"],
+    strikethrough: ["S", "strikethrough", "removeStrikethrough"],
+    bullets: ["UL", "makeUnorderedList", "removeList"],
+    numbers: ["OL", "makeOrderedList", "removeList"],
+    quote: ["BLOCKQUOTE", "increaseQuoteLevel", "removeQuote"],
+  };
+
   // ---- the panel ---------------------------------------------------------------------------------
 
   class Compose {
@@ -1562,6 +1576,7 @@
     wire() {
       const panel = this.panel;
       this.editor.addEventListener("input", () => this.changed());
+      this.editor.addEventListener("pathChange", () => this.showFormats());
       this.editor.addEventListener("pasteImage", () => this.imageRefused());
       this.editor.getRoot().addEventListener(
         "paste",
@@ -1616,6 +1631,14 @@
         this.send();
       });
       panel.addEventListener("click", (event) => this.click(event));
+      panel.addEventListener("mousedown", (event) => {
+        // These work on the text: it keeps the focus (and a phone its keyboard). A format that was
+        // just switched on would go with it, and Bold and Italic could not be on together.
+        const tools = '.compose-format, [data-compose="undo"], [data-compose="redo"]';
+        if (event.target.closest?.(tools) && !this.root.contains(event.target)) {
+          event.preventDefault();
+        }
+      });
       panel.addEventListener("keydown", (event) => {
         if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
             event.key.toLowerCase() === "s") {
@@ -1765,43 +1788,45 @@
 
     format(name) {
       const editor = this.editor;
-      switch (name) {
-        case "bold":
-          editor.bold();
-          break;
-        case "italic":
-          editor.italic();
-          break;
-        case "underline":
-          editor.underline();
-          break;
-        case "strikethrough":
-          editor.strikethrough();
-          break;
-        case "link": {
-          const text = window.prompt("Link address", "https://");
-          if (text) {
-            const address = /^(https?:\/\/|mailto:)/i.test(text) ? text : "https://" + text;
-            editor.makeLink(address);
-          }
-          break;
+      if (TOGGLES[name]) {
+        const [, put, take] = TOGGLES[name];
+        editor[this.isOn(name) ? take : put]();
+      } else if (name === "link") {
+        const text = window.prompt("Link address", "https://");
+        if (text) {
+          const address = /^(https?:\/\/|mailto:)/i.test(text) ? text : "https://" + text;
+          editor.makeLink(address);
         }
-        case "bullets":
-          editor.makeUnorderedList();
-          break;
-        case "numbers":
-          editor.makeOrderedList();
-          break;
-        case "quote":
-          editor.increaseQuoteLevel();
-          break;
-        case "clear":
-          editor.removeAllFormatting();
-          break;
-        default:
-          return;
+      } else if (name === "clear") {
+        editor.removeAllFormatting();
+      } else {
+        return;
       }
       editor.focus();
+      this.showFormats();
+    }
+
+    // Whether the cursor, or all of what is selected, has the format. Of a list in a list it is the
+    // inner one.
+    isOn(name) {
+      const [tag] = TOGGLES[name];
+      if (tag === "UL" || tag === "OL") {
+        const node = this.editor.getSelection().commonAncestorContainer;
+        const list = (node.closest ? node : node.parentNode).closest("ul, ol");
+        if (list && this.root.contains(list)) {
+          return list.nodeName === tag;
+        }
+      }
+      return this.editor.hasFormat(tag);
+    }
+
+    showFormats() {
+      for (const button of this.outside(this.panel.querySelectorAll("[data-fmt]"))) {
+        const name = button.getAttribute("data-fmt");
+        if (TOGGLES[name]) {
+          button.setAttribute("aria-pressed", String(this.isOn(name)));
+        }
+      }
     }
 
     // -- recipient chips and suggestions --------------------------------------------------------

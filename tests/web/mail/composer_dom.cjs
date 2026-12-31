@@ -459,7 +459,16 @@ class Squire {
     this.root = root;
     this.html = "";
     this.typed = [];
+    this.moved = [];
+    this.formats = new Set(); // the tags that the cursor is in
+    this.empty = new Set(); // those that were just put in, and have no letter yet
+    this.asked = []; // what the panel had it do with them
     root.setAttribute("contenteditable", "true");
+    // (Squire takes an empty <b> out again when the text loses the focus)
+    root.addEventListener("blur", () => {
+      const left = Array.from(this.formats).filter((tag) => !this.empty.has(tag));
+      if (this.empty.size > 0) this.cursorIn(left);
+    });
     editor = this;
   }
   setHTML(html) {
@@ -473,11 +482,49 @@ class Squire {
   }
   addEventListener(type, fn) {
     if (type === "input") this.typed.push(fn);
+    if (type === "pathChange") this.moved.push(fn);
   }
   moveCursorToStart() {}
   focus() {
     focusOn(this.root);
   }
+  getSelection() {
+    return { commonAncestorContainer: this.root };
+  }
+  hasFormat(tag) {
+    return this.formats.has(tag);
+  }
+  cursorIn(tags, empty = []) {
+    this.formats = new Set(tags);
+    this.empty = new Set(empty);
+    for (const fn of this.moved) fn();
+  }
+}
+// As in Squire: each of these only puts in, or only takes out.
+for (
+  const [method, tag, out] of [
+    ["bold", "B"],
+    ["italic", "I"],
+    ["underline", "U"],
+    ["strikethrough", "S"],
+    ["makeUnorderedList", "UL", ["OL"]],
+    ["makeOrderedList", "OL", ["UL"]],
+    ["increaseQuoteLevel", "BLOCKQUOTE"],
+    ["removeBold", null, ["B"]],
+    ["removeItalic", null, ["I"]],
+    ["removeUnderline", null, ["U"]],
+    ["removeStrikethrough", null, ["S"]],
+    ["removeList", null, ["UL", "OL"]],
+    ["removeQuote", null, ["BLOCKQUOTE"]],
+  ]
+) {
+  Squire.prototype[method] = function () {
+    this.asked.push(method);
+    const stays = (other) => !(out || []).includes(other);
+    const left = Array.from(this.formats).filter(stays);
+    const empty = Array.from(this.empty).filter(stays);
+    this.cursorIn(tag ? [...left, tag] : left, tag ? [...empty, tag] : empty);
+  };
 }
 Object.assign(globalThis, {
   window: globalThis,
@@ -560,6 +607,11 @@ function state() {
     cn: page.cn,
     html: editor.html,
     writable: editor.root.getAttribute("contenteditable") === "true",
+    asked: editor.asked,
+    pressed: all(".compose-format button").filter((el) =>
+      el.getAttribute("aria-pressed") === "true"
+    ).map((el) => el.getAttribute("aria-label")),
+    focus: document.activeElement.id,
     notice: text(".compose-notice"),
     status: text(".compose-status"),
     toasts,
@@ -617,6 +669,10 @@ const commands = {
     focusOn(el);
     el.value = text;
     el.dispatchEvent(new Event("input"));
+  },
+  cursorIn({ tags }) {
+    focusOn(editor.root);
+    editor.cursorIn(tags);
   },
   // key by key, as a person does it
   type({ selector, text }) {

@@ -445,6 +445,65 @@ async def test_the_addresses_of_pasted_cells_are_those_beside_the_names(mail_web
 
 
 # --------------------------------------------------------------------------------------------
+# The format bar
+# --------------------------------------------------------------------------------------------
+
+#: The buttons that switch something on and off: what they say, the tag, and the editor's own ways
+#: to put it in and to take it out.
+TOGGLES = {
+    "bold": ("Bold", "B", "bold", "removeBold"),
+    "italic": ("Italic", "I", "italic", "removeItalic"),
+    "underline": ("Underline", "U", "underline", "removeUnderline"),
+    "strikethrough": ("Strikethrough", "S", "strikethrough", "removeStrikethrough"),
+    "bullets": ("Bulleted list", "UL", "makeUnorderedList", "removeList"),
+    "numbers": ("Numbered list", "OL", "makeOrderedList", "removeList"),
+    "quote": ("Quote", "BLOCKQUOTE", "increaseQuoteLevel", "removeQuote"),
+}
+
+
+@ENGINES
+@pytest.mark.parametrize("name", TOGGLES)
+async def test_a_button_of_the_format_bar_switches_off_again(mail_web, name, engine) -> None:
+    """The editor's bold() only ever adds: a second press put another <b> into the first, and what
+    was written after it was bold too. The button shows which it is, and the text keeps the focus:
+    a format without a letter yet goes when the focus does."""
+    harness, _mail = mail_web
+    label, tag, put, take = TOGGLES[name]
+    async with composer(harness, engine=engine) as page:
+        await page.press("format")
+        await page.write(LETTER)
+        assert page.pressed == []
+        await page.format(name)
+        assert (page.asked, page.pressed, page.focus) == ([put], [label], "compose-editor")
+        await page.format(name)
+        assert (page.asked, page.pressed, page.focus) == ([put, take], [], "compose-editor")
+        # and text that has it already
+        await page.cursor_in(tag)
+        assert page.pressed == [label]
+        await page.format(name)
+        assert (page.asked, page.pressed) == ([put, take, take], [])
+
+
+@ENGINES
+async def test_the_format_bar_shows_what_the_cursor_is_in(mail_web, engine) -> None:
+    """Bold and Italic before the first letter: a press that took the focus from the text took Bold
+    out again."""
+    harness, _mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await page.press("format")
+        await page.write(LETTER)
+        await page.format("bold")
+        await page.format("italic")
+        assert page.pressed == ["Bold", "Italic"]
+        await page.cursor_in("UL")
+        assert page.pressed == ["Bulleted list"]
+        await page.format("numbers")  # the other kind of list, in place of this one
+        assert page.asked[2:] == ["makeOrderedList"] and page.pressed == ["Numbered list"]
+        await page.cursor_in()
+        assert page.pressed == []
+
+
+# --------------------------------------------------------------------------------------------
 # One request at a time
 # --------------------------------------------------------------------------------------------
 

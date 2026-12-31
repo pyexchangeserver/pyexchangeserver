@@ -241,6 +241,14 @@ class Composer:
         """A button of the panel: ``send``, ``save``, ``close``, ``later``, ``keep`` ..."""
         await self._do("press", selector=f'[data-compose="{name}"]')
 
+    async def format(self, name: str) -> None:
+        """A button of the format bar: ``bold``, ``bullets``, ``quote`` ..."""
+        await self._do("press", selector=f'[data-fmt="{name}"]')
+
+    async def cursor_in(self, *tags: str) -> None:
+        """The cursor is put into text of the message that has these formats (``B``, ``UL`` ...)."""
+        await self._do("cursorIn", tags=list(tags))
+
     async def tap(self, name: str) -> None:
         """The same with a finger, on a phone: the focus stays in the message."""
         await self._do("tap", selector=f'[data-compose="{name}"]')

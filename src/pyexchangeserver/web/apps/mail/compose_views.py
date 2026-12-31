@@ -127,9 +127,14 @@ def _forward_file(number: int, name: str, size: int) -> Element:
 
 
 def _format_bar() -> Element:
-    def tool(name: str, icon_name: str, text: str) -> Element:
+    def tool(name: str, icon_name: str, text: str, *, toggle: bool = True) -> Element:
         return button(
-            ".tool-button.fmt-button", type="button", data_fmt=name, aria_label=text, title=text
+            ".tool-button.fmt-button",
+            type="button",
+            data_fmt=name,
+            aria_label=text,
+            aria_pressed="false" if toggle else None,
+            title=text,
         )[icon(icon_name)]
 
     return div(".compose-format", hidden=True, role="toolbar", aria_label="Formatting")[
@@ -138,12 +143,12 @@ def _format_bar() -> Element:
         tool("underline", "underline", "Underline"),
         tool("strikethrough", "strikethrough", "Strikethrough"),
         span(".fmt-gap"),
-        tool("link", "link", "Link"),
+        tool("link", "link", "Link", toggle=False),
         tool("bullets", "list", "Bulleted list"),
         tool("numbers", "list-ordered", "Numbered list"),
         tool("quote", "quote", "Quote"),
         span(".fmt-gap"),
-        tool("clear", "eraser", "Clear formatting"),
+        tool("clear", "eraser", "Clear formatting", toggle=False),
     ]
 
 
