@@ -56,11 +56,24 @@
     }
   }
 
-  function dismiss(dialog) {
+  function dismiss(dialog, holder = dialog) {
     const previous = openDialogs.get(dialog);
-    dialog.remove();
+    holder.remove();
     if (previous?.isConnected) previous.focus();
   }
+
+  // A sheet that was hung over the page (Scheduled) goes by itself, and a mail that is being written
+  // stays. One that came with its page has no other page under it: its links lead to one.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("body > .sheet-backdrop a[href]");
+    const holder = link?.closest(".sheet-backdrop");
+    const close = holder?.querySelector(".sheet-close");
+    const plain = !event.button && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    if (plain && close && link.getAttribute("href") === close.getAttribute("href")) {
+      event.preventDefault();
+      dismiss(holder.querySelector(".sheet"), holder);
+    }
+  });
 
   document.addEventListener("DOMContentLoaded", () => {
     prepareDialog();

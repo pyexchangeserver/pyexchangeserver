@@ -83,16 +83,17 @@
 
   // ---- a double click is one click, and so is a second one while the first is not answered ------
   // Once the first is answered the ticks are gone: the same bin would take the open message too (htmx
-  // keeps a second request until then). And the bar over the ticked rows, the card, the toast or the
-  // open message is gone by then: the second half of a double click would open whatever message has
-  // come under the pointer. (In the right-click menu a second click may be for another row.)
+  // keeps a second request until then). And the bar over the ticked rows, the card, the sheet, the
+  // toast or the open message is gone by then: the second half of a double click would open whatever
+  // message has come under the pointer. (In the right-click menu a second click may be for another row.)
   //
   // ``event.detail`` is the number of a click among those the browser counts together. A press with
   // 1 begins anew; there may be no click after it, when the list is redrawn under the pointer. A
   // click made by a key or by this script has 0 and is no half of a double click: tick, Delete,
   // tick, Delete at one place is four steps.
 
-  const ACTS = "form.mail-action, [data-mail-dialog], [data-dismiss], .mail-toast-undo";
+  const ACTS =
+    "form.mail-action, [data-mail-dialog], [data-dismiss], .mail-toast-undo, body > .sheet-backdrop a";
   let clickActed = false; // one of the clicks counted together was on a control of ACTS
 
   document.addEventListener(

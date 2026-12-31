@@ -247,7 +247,8 @@ def test_without_a_reader_nothing_is_posted() -> None:
 
 
 #: The buttons that act, by the markup the server (or ``showToast``) gives them, and ``closest`` for
-#: selectors of one element: a tag, classes, attributes. Any other selector finds nothing.
+#: selectors of elements by a tag, classes and attributes, one in another (``a b``, ``a > b``). Any
+#: other selector finds nothing.
 CONTROLS = r"""
 function fits(node, selector) {
   const parts = /^([a-z]*)((?:\.[\w-]+|\[[\w-]+(?:\^?="[^"]*")?\])*)$/.exec(selector);
@@ -259,6 +260,20 @@ function fits(node, selector) {
     return own !== undefined && (!how || (how === "=" ? own === value : own.startsWith(value)));
   });
 }
+function fitsAt(path, index, selector) {
+  const steps = selector.split(" ");
+  if (!path[index] || !fits(path[index], steps.pop())) return false;
+  let above = index + 1;
+  while (steps.length) {
+    let step = steps.pop();
+    const child = step === ">";
+    if (child) step = steps.pop();
+    while (!child && path[above] && !fits(path[above], step)) above++;
+    if (!path[above] || !fits(path[above], step)) return false;
+    above++;
+  }
+  return true;
+}
 function button(on, waiting, menu) {
   const form = (...classes) => ({ tag: "form", classes, attrs: { action: "/mail/actions/trash" } });
   const path = {
@@ -266,15 +281,21 @@ function button(on, waiting, menu) {
     link: [{ tag: "a", classes: ["tool-button"], attrs: { "data-mail-dialog": "" } }],
     cancel: [{ tag: "a", classes: ["dialog-button"], attrs: { "data-dismiss": "" } }],
     undo: [{ tag: "button", classes: ["mail-toast-undo"] }],
+    sheet: [
+      { tag: "a", classes: ["sheet-close"], attrs: { href: "/mail" } },
+      { tag: "div", classes: ["sheet"] },
+      { tag: "div", classes: ["sheet-backdrop"] },
+      { tag: "body" },
+    ],
     reply: [{ tag: "a", classes: ["tool-button"], attrs: { href: "/mail/compose?reply=7" } }],
   }[on];
   if (waiting) (path.at(-1).classes ||= []).push("htmx-request");
   if (menu) path.push({ tag: "ul", attrs: { id: "mail-context-menu" } });
   const at = (index) => path[index] && Object.assign(path[index], {
-    matches: (selector) => selector.split(", ").some((one) => fits(path[index], one)),
+    matches: (selector) => selector.split(", ").some((one) => fitsAt(path, index, one)),
     closest: (selector) => {
       const wanted = selector.replace(/^#([\w-]+)$/, '[id="$1"]').split(", ");
-      const found = path.findIndex((node, i) => i >= index && wanted.some((one) => fits(node, one)));
+      const found = path.findIndex((_, i) => i >= index && wanted.some((one) => fitsAt(path, i, one)));
       return found === -1 ? null : at(found);
     },
   });
@@ -684,7 +705,7 @@ def test_a_tick_whose_message_is_gone_is_taken_off(by: str) -> None:
     assert broken["mids"] == "1", "a fault says nothing about the message"
 
 
-@pytest.mark.parametrize("on", ["bar", "link", "cancel", "undo"])
+@pytest.mark.parametrize("on", ["bar", "link", "cancel", "undo", "sheet"])
 def test_a_double_click_on_a_button_that_acts_is_one_click(on: str) -> None:
     """The answer to the first click clears the ticks. The second half of a double click then took
     the open message too, or fell on the row that had come under the pointer and opened it."""

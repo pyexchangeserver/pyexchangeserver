@@ -333,6 +333,63 @@ def test_back_replaces_what_is_in_main_and_closes_what_hung_over_it() -> None:
         assert "hx-history-elt" not in left["response"] and left["into"] == "body"
 
 
+CLOSING_HARNESS = r"""
+const fs = require("fs");
+const listeners = {};
+let removed = 0, focused = 0;
+const before = { isConnected: true, focus() { focused++; } };
+const sheet = { querySelector: () => null, contains: () => true };
+const link = (href, over) => ({
+  getAttribute: () => href,
+  closest: (sel) => (sel === ".sheet-backdrop" ? holder : sel === "body > .sheet-backdrop a[href]" && over ? found : null),
+});
+let found = null;
+const close = link("/mail", true);
+const holder = { remove() { removed++; }, querySelector: (sel) => (sel === ".sheet-close" ? close : sheet) };
+global.document = {
+  activeElement: before,
+  addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+  querySelectorAll: () => [],
+  querySelector: (sel) => (sel === ".sheet" ? sheet : null),
+};
+eval(fs.readFileSync(process.argv[1], "utf8"));
+for (const fn of listeners["htmx:afterSettle"]) fn();  // the sheet was hung over the page
+function press(target, more = {}) {
+  found = target;
+  removed = focused = 0;
+  let left = true;
+  const event = { target, button: 0, preventDefault() { left = false; }, ...more };
+  for (const fn of listeners.click) fn(event);
+  return [left, removed, focused];
+}
+console.log(JSON.stringify({
+  close: press(close),
+  back: press(link("/mail", true)),
+  other: press(link("/mail/compose?draft=5", true)),
+  tab: press(close, { ctrlKey: true }),
+  ofThePage: press(link("/mail", false)),
+}));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_a_sheet_that_hangs_over_the_page_closes_without_a_new_page() -> None:
+    """Scheduled, opened while a mail was being written: its x is a plain link, for a page without
+    scripts, and the page it loaded did not have the mail on it."""
+    assert NODE is not None
+    result = subprocess.run(  # noqa: S603
+        [NODE, "-e", CLOSING_HARNESS, str(STATIC_ROOT / "js" / "components.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    out = json.loads(result.stdout)
+    gone, stays = [False, 1, 1], [True, 0, 0]  # left to the browser, taken away, the focus is back
+    assert out["close"] == out["back"] == gone
+    assert out["other"] == out["tab"] == out["ofThePage"] == stays
+
+
 EARLY_HARNESS = r"""
 const fs = require("fs");
 const listeners = [];
