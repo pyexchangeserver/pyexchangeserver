@@ -34,7 +34,7 @@ from pyexchangeserver.web.apps.mail import drafts
 
 from ..harness import ORIGIN
 from ..helpers import assert_clean_markup, assert_cross_mailbox_404
-from .helpers import PNG, Mail, mids_in, tomorrow
+from .helpers import PNG, Mail, add_contacts, mids_in, tomorrow
 
 CID = "0123456789abcdef0123456789abcdef"
 HOSTILE_EDITOR_HTML = (
@@ -1067,25 +1067,6 @@ async def test_dont_save_keeps_what_was_written_elsewhere(mail_web) -> None:
     away = {"page": OTHER_PAGE, "step": 3, "mid": mid, "cn": known}
     assert (await post(harness, "/mail/compose/discard", away)).status == 204
     assert not mids_in(mail, SpecialFolder.DRAFTS)
-
-
-def add_contacts(mail: Mail, *people: tuple[str, str, str, str]) -> None:
-    """Contacts of (first name, last name, File As, address)."""
-    with session_scope(mail.harness.factory) as session:
-        folder = folder_by_role(session, mail.mailbox_id, SpecialFolder.CONTACTS)
-        assert folder is not None
-        keys = ("FirstName", "LastName", "FileAs", "Email1Address")
-        for person in people:
-            create_item(
-                session,
-                folder=folder,
-                message_class="IPM.Contact",
-                properties=[
-                    ItemProperty(prop_key=f"eas:Contacts:{k}", prop_type=PT_UNICODE, value_text=v)
-                    for k, v in zip(keys, person, strict=True)
-                    if v
-                ],
-            )
 
 
 async def test_suggestions_come_from_contacts_then_the_directory(mail_web) -> None:

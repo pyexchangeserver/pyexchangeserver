@@ -13,12 +13,15 @@ from pyexchangeserver.delivery import deliver
 from pyexchangeserver.store import (
     Folder,
     Item,
+    ItemProperty,
     Mailbox,
     SpecialFolder,
     create_folder,
+    create_item,
     session_scope,
     update_item,
 )
+from pyexchangeserver.store.constants import PT_UNICODE
 from pyexchangeserver.store.service import folder_by_role
 
 from ..harness import WebHarness
@@ -231,3 +234,22 @@ def fill_folder(
             .values(next_object_id=first_mid + count + 1000)
         )
     return [first_mid + n for n in range(count)]
+
+
+def add_contacts(mail: Mail, *people: tuple[str, str, str, str]) -> None:
+    """Contacts of (first name, last name, File As, address)."""
+    with session_scope(mail.harness.factory) as session:
+        folder = folder_by_role(session, mail.mailbox_id, SpecialFolder.CONTACTS)
+        assert folder is not None
+        keys = ("FirstName", "LastName", "FileAs", "Email1Address")
+        for person in people:
+            create_item(
+                session,
+                folder=folder,
+                message_class="IPM.Contact",
+                properties=[
+                    ItemProperty(prop_key=f"eas:Contacts:{k}", prop_type=PT_UNICODE, value_text=v)
+                    for k, v in zip(keys, person, strict=True)
+                    if v
+                ],
+            )

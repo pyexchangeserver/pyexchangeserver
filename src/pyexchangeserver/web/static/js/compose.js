@@ -105,9 +105,9 @@
     return written + " <" + person.address + ">";
   }
 
-  // Split a pasted or typed run ("a@x.org, Bob <b@y.org>; c@z.org") into entries at the commas and
-  // semicolons that are outside angle brackets and quotes.
-  function splitEntries(text) {
+  // What a run ("a@x.org, Bob <b@y.org>; c@z.org") is cut into by the commas and semicolons that
+  // are outside angle brackets and quotes.
+  function piecesOf(text) {
     const entries = [];
     let current = "";
     let quoted = false;
@@ -131,7 +131,11 @@
       }
     }
     entries.push(current);
-    return entries.map((entry) => entry.trim()).filter((entry) => entry !== "");
+    return entries;
+  }
+
+  function splitEntries(text) {
+    return piecesOf(text).map((entry) => entry.trim()).filter((entry) => entry !== "");
   }
 
   // ---- what the editor takes in ------------------------------------------------------------
@@ -210,6 +214,8 @@
       this.leaving = []; // the lines of files that were taken off and are not gone yet
       this.objection = ""; // what obstacle() said last
       this.wanted = false; // a draft is to be made even if nothing was typed
+      this.hoped = null; // the text in a recipient field that suggestions were asked for
+      this.moved = false; // the user went to one of them with the arrow keys
       // "Don't Save" throws away a draft that was made here and never saved on request.
       this.kept = this.mid !== null;
       const options = { addLinks: true };
@@ -1785,18 +1791,20 @@
     wireChips(input) {
       let timer = null;
       input.addEventListener("keydown", (event) => {
-        const list = this.$(".compose-suggest");
-        const open = !list.hidden;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          if (open) {
+          if (this.suggested(input)) {
             event.preventDefault();
             this.moveSuggestion(event.key === "ArrowDown" ? 1 : -1);
+            this.moved = true;
           }
-        } else if (event.key === "Enter" || event.key === "Tab" || event.key === ",") {
-          const active = open ? list.querySelector(".is-active") : null;
-          if (active && event.key !== ",") {
+        } else if (["Enter", "Tab", ",", ";"].includes(event.key)) {
+          const separator = event.key.length === 1;
+          const meant = this.suggested(input) && this.meant(input, separator);
+          if (meant) {
             event.preventDefault();
-            this.pick(input, active);
+            this.pick(input, meant);
+          } else if (separator && piecesOf(input.value + event.key).length === 1) {
+            return; // it is a part of the name: "Moor, Ben" <ben@x.org>
           } else if (input.value.trim() !== "") {
             event.preventDefault();
             this.commit(input);
@@ -1804,6 +1812,7 @@
             event.preventDefault();
           }
         } else if (event.key === "Escape") {
+          window.clearTimeout(timer);
           this.hideSuggestions();
         } else if (event.key === "Backspace" && input.value === "") {
           const chips = input.parentNode.querySelectorAll(".chip");
@@ -1814,10 +1823,11 @@
         }
       });
       input.addEventListener("input", () => {
-        if (/[,;\n]/.test(input.value)) {
+        if (piecesOf(input.value).length > 1) {
           this.commit(input);
           return;
         }
+        this.narrow(input);
         window.clearTimeout(timer);
         timer = window.setTimeout(() => this.suggest(input), 150);
       });
@@ -1830,21 +1840,63 @@
       });
     }
 
+    // The list of suggestions, if it is open for this field.
+    suggested(input) {
+      const list = this.$(".compose-suggest");
+      return !list.hidden && list.parentNode === input.closest(".compose-row") ? list : null;
+    }
+
+    // The suggestion that Enter, Tab or a ``separator`` takes, or none: then it is what was typed.
+    // The first one is marked by itself, for those who type a part of a name. A whole address is
+    // meant as it stands: ann@example.net is not joann@example.net. Whoever moved to one with the
+    // arrow keys means that one.
+    meant(input, separator) {
+      const items = Array.from(this.$(".compose-suggest").children);
+      const marked = items.find((item) => item.classList.contains("is-active"));
+      if (this.moved || (!separator && !ADDRESS.test(parseAddress(input.value).address))) {
+        return marked;
+      }
+      // (somebody with this very address: it is the same, and has a name)
+      const typed = input.value.trim().toLowerCase();
+      return items.find((item) => item.getAttribute("data-address").toLowerCase() === typed);
+    }
+
     suggest(input) {
       const text = input.value.trim();
-      if (text.length < 1) {
+      this.hoped = text;
+      if (text === "") {
         this.hideSuggestions();
         return;
       }
       fetch("/mail/compose/suggest?q=" + encodeURIComponent(text), { credentials: "same-origin" })
         .then((response) => (response.ok ? response.json() : []))
         .then((found) => {
-          if (input.value.trim() !== text || document.activeElement !== input) {
-            return;
+          // Not for a text that has changed since, after Escape, or while the user is choosing.
+          const wanted = input.value.trim() === text && this.hoped === text && !this.moved;
+          if (wanted && document.activeElement === input) {
+            this.showSuggestions(input, found);
           }
-          this.showSuggestions(input, found);
         })
-        .catch(() => this.hideSuggestions());
+        .catch(() => {});
+    }
+
+    // The suggestions belong to what stands in the field. Those that do not fit it any more go with
+    // the key that changed it; the others stay until the new ones come, a moment later.
+    narrow(input) {
+      const list = this.suggested(input);
+      const words = input.value.toLowerCase().split(/\s+/).filter((word) => word !== "");
+      const fits = (item) => {
+        const text = item.getAttribute("data-name") + " " + item.getAttribute("data-address");
+        return words.length > 0 && words.every((word) => text.toLowerCase().includes(word));
+      };
+      for (const item of Array.from(list ? list.children : []).filter((each) => !fits(each))) {
+        item.remove();
+      }
+      if (list && list.children.length > 0) {
+        this.mark(0);
+      } else {
+        this.hideSuggestions();
+      }
     }
 
     showSuggestions(input, found) {
@@ -1879,13 +1931,18 @@
       input.closest(".compose-row").append(list);
       list.hidden = false;
       input.setAttribute("aria-expanded", "true");
-      this.moveSuggestion(1);
+      this.mark(0);
     }
 
     moveSuggestion(step) {
       const items = Array.from(this.$(".compose-suggest").children);
       const current = items.findIndex((item) => item.classList.contains("is-active"));
-      const next = (current + step + items.length) % items.length;
+      this.mark((current + step + items.length) % items.length);
+    }
+
+    mark(next) {
+      const items = Array.from(this.$(".compose-suggest").children);
+      this.moved = false;
       items.forEach((item, index) => {
         item.classList.toggle("is-active", index === next);
         item.setAttribute("aria-selected", String(index === next));
@@ -1909,6 +1966,8 @@
 
     hideSuggestions() {
       const list = this.$(".compose-suggest");
+      this.moved = false;
+      this.hoped = null;
       if (list) {
         const input = list.parentElement?.querySelector('[data-chip-input][aria-expanded="true"]');
         if (input) {

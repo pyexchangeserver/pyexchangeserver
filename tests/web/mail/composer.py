@@ -29,6 +29,7 @@ REMOVE = "/mail/compose/attach/remove"
 SEND = "/mail/compose/send"
 SCHEDULE = "/mail/compose/schedule"
 DISCARD = "/mail/compose/discard"
+SUGGEST = "/mail/compose/suggest"
 
 
 def _tree(element: Any) -> list[Any]:
@@ -46,7 +47,7 @@ class Request:
 
     def __init__(self, number: int, record: dict[str, Any]) -> None:
         self.id = number
-        self.path: str = record["url"]
+        self.path, _, self.query = record["url"].partition("?")
         self.kind: str = record["kind"]
         self.headers: dict[str, str] = record["headers"]
         self.body: str | None = record.get("body")
@@ -70,7 +71,7 @@ class Composer:
     def __init__(self, harness: WebHarness, engine: str) -> None:
         self.harness = harness
         self.engine = engine
-        #: Every request the page made, in order (the suggestions left out).
+        #: Every request the page made, in order (those for suggestions left out).
         self.requests: list[Request] = []
         #: The paths whose requests stay with the test (``held``), and those whose next answer is
         #: lost after the server did the work, or whose next request never arrives.
@@ -137,10 +138,8 @@ class Composer:
 
     async def _requested(self, record: dict[str, Any]) -> None:
         request = Request(record["request"], record)
-        if request.path.startswith("/mail/compose/suggest"):
-            await self._tell(reply=request.id, status=200, text="[]")
-            return
-        self.requests.append(request)
+        if request.path != SUGGEST:
+            self.requests.append(request)
         if request.path in self.hold:
             self.held.append(request)
             await self._tell(reply=request.id, held=True)
@@ -164,6 +163,10 @@ class Composer:
 
     async def arrive(self, request: Request) -> None:
         """The server gets the request and does the work. The page has no answer yet."""
+        if request.path == SUGGEST:
+            response = await self.harness.client.get(f"{request.path}?{request.query}")
+            request.answer = {"status": response.status, "text": await response.text()}
+            return
         data: Any = (request.body or "").encode()
         if request.kind == "upload":
             data = FormData(quote_fields=False)
@@ -217,6 +220,20 @@ class Composer:
         await self._do("fill", selector=f"#compose-{field}", text=text)
         await self._do("key", selector=f"#compose-{field}", key="Enter")
 
+    async def type(self, text: str, field: str = "to") -> None:
+        """Key by key, and so fast that the suggestions for it have not been asked for yet."""
+        await self._do("type", selector=f"#compose-{field}", text=text)
+
+    async def compose(self, *steps: str, taken: str | None, field: str = "to", **key: Any) -> None:
+        """An input method puts a word together in ``steps``, and Enter takes it over (``key``: what
+        the browser says of that key)."""
+        await self._do(
+            "compose", selector=f"#compose-{field}", steps=list(steps), taken=taken, more=key
+        )
+
+    async def paste(self, text: str, field: str = "to") -> None:
+        await self._do("paste", selector=f"#compose-{field}", text=text)
+
     async def subject(self, text: str) -> None:
         await self._do("fill", selector="#compose-subject", text=text)
 
@@ -228,8 +245,9 @@ class Composer:
         """The same with a finger, on a phone: the focus stays in the message."""
         await self._do("tap", selector=f'[data-compose="{name}"]')
 
-    async def key(self, name: str, selector: str | None = None, **more: Any) -> None:
-        await self._do("key", selector=selector, key=name, more=more)
+    async def key(self, name: str, selector: str | None = None, **more: Any) -> bool:
+        """Whether the page left the key to the browser."""
+        return await self._do("key", selector=selector, key=name, more=more)
 
     async def choose(self, name: str) -> None:
         """The answer to "Save this message as a draft?": ``save``, ``discard`` or ``cancel``."""

@@ -224,6 +224,13 @@ class Element extends Node {
   set value(text) {
     this.typed = String(text);
   }
+  // (the cursor is at the end of what was typed)
+  get selectionStart() {
+    return this.value.length;
+  }
+  get selectionEnd() {
+    return this.value.length;
+  }
   get elements() {
     return new Proxy({}, { get: (_, name) => this.querySelector('[name="' + name + '"]') });
   }
@@ -328,11 +335,19 @@ function press(el) {
   if (el.dispatchEvent(new Event("mousedown"))) focusOn(focusable(el));
   if (el.isConnected && !(el.closest("button") || el).disabled) click(el);
 }
-function key(el, name, more) {
-  if (!el.dispatchEvent(new Event("keydown", { key: name, ...more }))) return;
+// Whether the browser was left to do with the key what it does. (Nothing, with one that belongs to
+// an input method.)
+function key(el, name, more = {}) {
+  if (!el.dispatchEvent(new Event("keydown", { key: name, ...more }))) return false;
+  if (more.isComposing || more.keyCode === 229) return true;
   const form = name === "Enter" && el.localName === "input" ? el.closest("form") : null;
   if (form) form.querySelectorAll("button").find((button) => button.type === "submit").click();
   else if (name === "Enter" && el.localName === "button") el.click();
+  return true;
+}
+function put(el, text, more) {
+  el.value += text;
+  el.dispatchEvent(new Event("input", more));
 }
 
 // ---- time ---------------------------------------------------------------------------------------
@@ -570,6 +585,12 @@ function state() {
         ),
       ]),
     ),
+    typed: Object.fromEntries(
+      all("[data-chip-input]").map((el) => [el.getAttribute("data-chip-input"), el.value]),
+    ),
+    suggestions: all(".compose-suggest li").filter(shown).map((item) =>
+      (item.getAttribute("aria-selected") === "true" ? "> " : "") + item.getAttribute("data-address")
+    ),
     files: all(".compose-files li").map((item) => ({
       name: item.querySelector(".compose-file-name").textContent,
       line: item.textContent.replace("×", ""),
@@ -597,6 +618,41 @@ const commands = {
     el.value = text;
     el.dispatchEvent(new Event("input"));
   },
+  // key by key, as a person does it
+  type({ selector, text }) {
+    const el = find(selector);
+    focusOn(el);
+    for (const letter of text) {
+      if (key(el, letter)) put(el, letter);
+    }
+  },
+  // A word an input method puts together: every step of it is in the field, and the page is told.
+  // ``taken``: what came of it; the key that takes it over belongs to the input method.
+  compose({ selector, steps, taken, more }) {
+    const el = find(selector);
+    const before = el.value;
+    focusOn(el);
+    for (const step of steps) {
+      el.value = before;
+      put(el, step, { isComposing: true });
+    }
+    if (taken === null) return;
+    el.dispatchEvent(new Event("keydown", { key: "Enter", ...more }));
+    if (el.value !== before + taken) {
+      el.value = before;
+      put(el, taken, { isComposing: true });
+    }
+    el.dispatchEvent(new Event("compositionend"));
+  },
+  // A field of one line has no line breaks: a browser leaves them out, or makes blanks of them.
+  paste({ selector, text }) {
+    const el = selector ? find(selector) : document.activeElement;
+    focusOn(el);
+    const clipboardData = { getData: (type) => (type === "text/plain" ? text : "") };
+    if (el.dispatchEvent(new Event("paste", { clipboardData }))) {
+      put(el, text.replace(/[\r\n]+$/, "").replace(/[\r\n]+/g, " "));
+    }
+  },
   press({ selector }) {
     press(find(selector));
   },
@@ -607,7 +663,7 @@ const commands = {
   key({ selector, key: name, more }) {
     const el = selector ? find(selector) : document.activeElement;
     if (selector) focusOn(el);
-    key(el, name, more);
+    return key(el, name, more);
   },
   away() {
     focusOn(null);

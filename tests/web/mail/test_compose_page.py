@@ -27,8 +27,8 @@ from pyexchangeserver.store.service import folder_by_role
 from ..harness import WebFactory, dev_config
 from ..jsrunner import NO_RUNTIME, NODE
 from . import composer as tab
-from .composer import ATTACH, DISCARD, REMOVE, SAVE, SCHEDULE, SEND, Composer, composer
-from .helpers import Mail, tomorrow
+from .composer import ATTACH, DISCARD, REMOVE, SAVE, SCHEDULE, SEND, SUGGEST, Composer, composer
+from .helpers import Mail, add_contacts, tomorrow
 
 pytestmark = pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
 
@@ -145,6 +145,133 @@ async def test_a_name_arrives_as_it_was_written(mail_web, name) -> None:
         (queued,) = session.scalars(select(OutboundMessage)).all()
         out = message_from_bytes(bytes(queued.mime_blob), policy=policy.default)
         assert [(a.display_name, a.addr_spec) for a in out["To"].addresses] == [(name, FAR)]
+
+
+ANNA, JOANN = "anna@example.com", "joann@example.net"
+BOOK = [("Joann", "Smith", "", JOANN), ("Anna", "Bell", "Bell, Anna", ANNA)]
+
+
+def chosen(page: Composer) -> tuple[list[str], str]:
+    """The chips in To, and what still stands in the field."""
+    return page.chips["to"], page.typed["to"]
+
+
+@pytest.mark.parametrize("key", ["Tab", "Enter", ",", ";"])
+@pytest.mark.parametrize("looked", [True, False], ids=["the list is there", "typed on"])
+async def test_an_address_is_the_one_that_was_typed(mail_web, looked, key) -> None:
+    """The list has whoever has the text somewhere, and its first line is marked by itself:
+    ann@example.net and Tab put Joann into To. So did anna@example.org, typed briskly, with the
+    list for "anna@example." still there."""
+    harness, mail = mail_web
+    add_contacts(mail, *BOOK)
+    async with composer(harness) as page:
+        typed = "ann@example.net" if looked else "anna@example.org"
+        for letter in typed if looked else "anna@example.":
+            await page.type(letter)
+            await page.tick(0.2)
+        assert page.suggestions == ([f"> {JOANN}"] if looked else [f"> {ANNA}"])
+        if not looked:
+            await page.type("org")
+            assert page.suggestions == [], "nobody in the list has what stands there now"
+        assert await page.key(key, "#compose-to") is False
+        assert chosen(page) == ([typed], "") and page.suggestions == []
+
+
+@pytest.mark.parametrize("key", ["Tab", "Enter"])
+async def test_a_part_of_a_name_takes_the_first_suggestion(mail_web, key) -> None:
+    """Also when it is one letter further than the list that is on the screen."""
+    harness, mail = mail_web
+    add_contacts(mail, *BOOK)
+    async with composer(harness) as page:
+        await page.type("an")
+        await page.tick(0.2)
+        assert page.suggestions == [f"> {ANNA}", JOANN]
+        await page.type("na b")
+        assert page.suggestions == [f"> {ANNA}"]
+        await page.key(key, "#compose-to")
+        assert chosen(page) == (["Anna Bell"], "")
+        # nobody of that name: it is what was typed, in red
+        await page.type("zoe")
+        await page.tick(0.2)
+        assert page.suggestions == []
+        await page.key(key, "#compose-to")
+        assert chosen(page) == (["Anna Bell", "red zoe"], "")
+        # and with nothing typed Tab goes to the next field
+        await page.type("a")
+        await page.tick(0.2)
+        await page._do("fill", selector="#compose-to", text="")
+        assert page.suggestions == []
+        assert await page.key("Tab", "#compose-to") is True
+        assert len(page.chips["to"]) == 2
+
+
+@pytest.mark.parametrize("key", ["Tab", "Enter", ","])
+async def test_whoever_moves_to_a_suggestion_means_it(mail_web, key) -> None:
+    harness, mail = mail_web
+    ball, bell = "anna@mail.test.example", "anna@mail.testing.example"
+    add_contacts(mail, ("Anna", "Bell", "", bell), ("Anna", "Ball", "", ball))
+    async with composer(harness) as page:
+        # a whole address, and yet a longer one is chosen
+        await page.type("anna@mail.test")
+        await page.tick(0.2)
+        assert page.suggestions == [f"> {ball}", bell]
+        await page.key("ArrowDown", "#compose-to")
+        assert page.suggestions == [ball, f"> {bell}"]
+        await page.key(key, "#compose-to")
+        assert chosen(page) == (["Anna Bell"], "")
+        # who goes on typing after that means the text again
+        await page.type("anna@mail.test")
+        await page.tick(0.2)
+        await page.key("ArrowUp", "#compose-to")
+        await page.type("i")
+        assert page.suggestions == [f"> {bell}"]
+        await page.type("ng.test")
+        await page.key(key, "#compose-to")
+        assert chosen(page) == (["Anna Bell", "anna@mail.testing.test"], "")
+
+
+async def test_the_list_stays_while_the_user_chooses_from_it(mail_web) -> None:
+    """The answer for the last letter comes when the arrow key was pressed already: it does not
+    put somebody else under the next Enter. Nor does one come after Escape."""
+    harness, mail = mail_web
+    add_contacts(mail, *BOOK, ("Ann", "Zed", "", "zed@example.net"))
+    async with composer(harness) as page:
+        await page.type("an")
+        await page.tick(0.2)
+        assert page.suggestions == ["> zed@example.net", ANNA, JOANN]
+        page.hold.add(SUGGEST)
+        await page.type("n")
+        await page.tick(0.2)
+        await page.key("ArrowDown", "#compose-to")
+        await page.answer(SUGGEST)
+        assert page.suggestions == ["zed@example.net", f"> {ANNA}", JOANN]
+        await page.key("Enter", "#compose-to")
+        assert chosen(page) == (["Anna Bell"], "")
+        await page.type("ann")
+        await page.tick(0.2)
+        await page.key("Escape", "#compose-to")
+        await page.answer(SUGGEST)
+        assert page.suggestions == [] and page.typed["to"] == "ann"
+
+
+async def test_somebody_with_the_very_address_has_a_name(mail_web) -> None:
+    harness, mail = mail_web
+    add_contacts(mail, *BOOK)
+    async with composer(harness) as page:
+        await page.type("Joann@Example.net")
+        await page.tick(0.2)
+        await page.key("Enter", "#compose-to")
+        await page.type(f"Jo at work <{JOANN}>")  # (she has another one here)
+        await page.tick(0.2)
+        await page.key("Enter", "#compose-to")
+        assert chosen(page) == (["Joann Smith", "Jo at work"], "")
+
+
+async def test_a_comma_in_quotes_belongs_to_the_name(mail_web) -> None:
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await page.type(f'"Moor, Ben" <{FAR}>,ann@example.net;')
+        assert chosen(page) == (["Moor, Ben", "ann@example.net"], "")
 
 
 # --------------------------------------------------------------------------------------------
