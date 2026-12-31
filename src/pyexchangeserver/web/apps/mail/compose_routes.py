@@ -37,7 +37,8 @@ still under way). A page that was open before the server was updated sends none 
 judged by ``cn`` alone.
 
 JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"note"`` when something the user should
-read came with the save), ``409 {"conflict", "cn"}`` (and ``"mid"``, when the request named no
+read came with the save; a file that a forward's first save took along has its number in the
+original, ``forwarded``), ``409 {"conflict", "cn"}`` (and ``"mid"``, when the request named no
 draft), ``410 {"gone"}`` (the draft was deleted elsewhere: it is never made again from a request
 that names it, the page offers "Save as New Draft"), ``422 {"error"}``, ``413 {"error"}`` (an upload
 over the cap). What is refused after a save has stored the draft has ``mid``, ``cn`` and
@@ -279,11 +280,10 @@ def _attachments(files: Iterable[AttachmentInfo]) -> list[dict[str, object]]:
 
 def _draft(outcome: DraftOutcome) -> dict[str, object]:
     """The draft as the page has to know it for its next request."""
-    return {
-        "mid": outcome.mid,
-        "cn": outcome.change_number,
-        "attachments": _attachments(outcome.attachments),
-    }
+    files = _attachments(outcome.attachments)
+    for file, number in zip(files, outcome.forwarded, strict=False):
+        file["forwarded"] = number
+    return {"mid": outcome.mid, "cn": outcome.change_number, "attachments": files}
 
 
 def _refusal(error: str, saved: DraftOutcome | None) -> web.Response:

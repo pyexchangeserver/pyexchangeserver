@@ -892,6 +892,9 @@ class DraftOutcome:
     note: str = ""
     #: The files of the original, by number, for want of which a forward was not sent.
     left_out: tuple[int, ...] = ()
+    #: When a forward's first save has made the draft: the number each of its ``attachments`` has in
+    #: the original.
+    forwarded: tuple[int, ...] = ()
     became: Became | None = field(default=None, compare=False)
 
 
@@ -2106,12 +2109,14 @@ def write_save(
         if left_out and sending:
             return _without(left_out)
         item = _create(session, mailbox_id, user_id, data, identity, config, files, planned, ids)
+        kept = sorted(set(data.forward_keep) - set(left_out.numbers)) if files else []
         return DraftOutcome(
             "ok",
             item.mid,
             item.change_number,
             attachments=_attachment_infos(item),
             note=left_out.why,
+            forwarded=tuple(kept),
         )
     if not force and change_number is not None and item.change_number != change_number:
         return DraftOutcome("conflict", item.mid, item.change_number)

@@ -684,7 +684,8 @@
       if (this.mid !== null) {
         const files = earlier.attachments.slice();
         for (const line of this.lines().filter(goesAlong)) {
-          const at = files.findIndex((file) => shows(line, file));
+          const own = files.findIndex((file) => isLineOf(line, file));
+          const at = own < 0 ? files.findIndex((file) => shows(line, file)) : own;
           if (at < 0) {
             this.fail(line, "not attached");
           } else {
@@ -710,6 +711,10 @@
     // place there. (The answer shows which files it has.)
     cancelSending() {
       this.goOnWith(this.held.mid);
+      for (const line of this.lines().filter(isForwarded)) {
+        line.setAttribute("data-number", line.getAttribute("data-forward-number"));
+        line.removeAttribute("data-forward-number");
+      }
       this.cn = this.held.cn;
       this.unhold = true;
       return this.turn("save", () => this.store(), true).then((ok) => {
@@ -828,9 +833,9 @@
         this.removeFile(line);
         return;
       }
-      const old = this.lines().find((other) => !goesAlong(other) && shows(other, file));
-      if (old) {
-        old.remove();
+      const old = this.lines().filter((other) => !goesAlong(other) && shows(other, file));
+      if (old.length > 0) {
+        (old.find((other) => other.classList.contains("is-uploading")) || old[0]).remove();
       }
     }
 
@@ -1908,7 +1913,11 @@
   }
 
   function fileOf(line) {
-    return { name: nameOf(line), size: sizeOf(line) };
+    const file = { name: nameOf(line), size: sizeOf(line) };
+    if (isForwarded(line)) {
+      file.forwarded = Number(line.getAttribute("data-forward-number"));
+    }
+    return file;
   }
 
   function isAttached(line) {
@@ -1933,14 +1942,19 @@
     return isAttached(line) || isForwarded(line);
   }
 
+  // The numbers of two files in the original of a forward tell which they are. Where one has none
+  // (the draft was made by a request whose answer was lost), the name and the size have to do.
   function sameFile(one, other) {
+    if (one.forwarded !== undefined && other.forwarded !== undefined) {
+      return one.forwarded === other.forwarded;
+    }
     return (one.name || "attachment") === (other.name || "attachment") && one.size === other.size;
   }
 
   // (a panel from a server that has been set back to an older version states no sizes)
   function shows(line, file) {
     const size = line.hasAttribute("data-size") ? sizeOf(line) : file.size;
-    return sameFile({ name: nameOf(line), size }, file);
+    return sameFile({ ...fileOf(line), size }, file);
   }
 
   function isLineOf(line, file) {

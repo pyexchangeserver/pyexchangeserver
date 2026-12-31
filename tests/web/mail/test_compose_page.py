@@ -594,6 +594,19 @@ async def test_a_file_that_is_not_attached_says_so_until_the_user_has_dealt_with
     assert sent(mail)[0]["files"] == ["plan.txt", "tickets.txt"]
 
 
+async def test_of_two_files_that_look_the_same_the_one_that_failed_says_so(mail_web) -> None:
+    """The line of the first went with that of the second, and one of the two was sent."""
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        page.offline.append(ATTACH)
+        await page.attach(("scan.pdf", b"page one"), ("scan.pdf", b"page two"))
+        assert page.attached == ["scan.pdf"] == stored(mail)[0]["files"]
+        assert [f["line"] for f in page.files if f["failed"]] == ["scan.pdf— could not upload"]
+        await page.press("send")
+        assert page.open and page.status.startswith("“scan.pdf” is not attached.")
+
+
 async def test_a_file_that_had_got_there_is_attached_once(mail_web) -> None:
     """The answer to its upload was lost. The user attaches it again, as the panel asks for, and the
     page finds the first one when it looks how the draft is."""
@@ -886,6 +899,35 @@ async def test_a_forwarded_file_taken_off_during_the_first_save_stays_off(
         await page.press("send")
         assert page.toasts == ["Message sent"]
     assert sent(mail)[0]["files"] == ["offer.pdf"]
+
+
+@pytest.mark.parametrize("nth", [0, 1])
+async def test_of_two_files_that_look_the_same_the_one_that_was_taken_off_stays_off(
+    make_web: WebFactory, nth
+) -> None:
+    """The same name and the same size. The page told them apart by nothing else, and sent the one
+    that had been taken off. (The third does not fit, and is none of the two.)"""
+    harness = await make_web(config=dev_config(web_max_body_bytes=1024 * 1024))
+    mail = Mail(harness)
+    big = [("film.mov", "video/quicktime", b"m" * 1_100_000)]
+    twins = [("scan.pdf", "application/pdf", text) for text in (b"salaries", b"contract")]
+    mid = mail.deliver(subject="Scans", text="see", attachments=[*big, *twins])
+    async with composer(harness, f"forward={mid}") as page:
+        page.hold.add(SAVE)
+        await page.to(FAR)
+        await page.tick(6)
+        await page.take_off("scan.pdf", nth)
+        page.hold.clear()
+        await page.answer(SAVE)
+        assert page.attached == ["scan.pdf"]
+        await page.take_off("film.mov")
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    with session_scope(harness.factory) as session:
+        folder = folder_by_role(session, mail.mailbox_id, SpecialFolder.SENT)
+        assert folder is not None
+        (item,) = session.scalars(select(Item).where(Item.folder_id == folder.id))
+        assert [a.content for a in item.attachments] == [twins[1 - nth][2]]
 
 
 @ENGINES

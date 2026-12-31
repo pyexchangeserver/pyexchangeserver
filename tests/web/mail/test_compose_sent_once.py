@@ -494,6 +494,30 @@ async def test_a_version_that_has_gone_cannot_be_cancelled_any_more(mail_web, lo
 
 
 @needs_page
+@pytest.mark.parametrize("off", [0, 1])
+async def test_of_two_files_that_look_the_same_the_one_that_was_taken_off_stays_off(
+    mail_web, off
+) -> None:
+    """The files of the version that waits are those of the draft that it is again."""
+    harness, mail = mail_web
+    twins = [("scan.pdf", b"salaries"), ("scan.pdf", b"contract")]
+    async with composer(harness) as page:
+        await begin(page, LETTER)
+        await page.attach(*twins)
+        page.lose.append(SCHEDULE)
+        await page.schedule(tomorrow())
+        await page.key("Escape", "#compose-later-when")
+        await page.take_off("scan.pdf", off)
+        assert page.gone
+        await page.press("unhold")
+        assert page.attached == ["scan.pdf"] and len(page.files) == 1
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    (raw,) = wires(harness)
+    assert files_of(raw) == {"scan.pdf": twins[1 - off][1]}
+
+
+@needs_page
 async def test_what_was_cancelled_and_changed_elsewhere_is_not_written_over(mail_web) -> None:
     """**Edit** in Scheduled, in another window, had brought it back to Drafts already."""
     harness, mail = mail_web
