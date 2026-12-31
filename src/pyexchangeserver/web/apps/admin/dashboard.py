@@ -17,14 +17,23 @@ def health_summary(report: Report) -> HealthSummary:
     return HealthSummary(report.status, tuple(problems), report.helper_present)
 
 
-def launch_items(facts: LaunchFacts, status: ServerStatus | None) -> list[LaunchItem]:
+def launch_items(
+    facts: LaunchFacts, status: ServerStatus | None, *, own_alerts: bool | None = None
+) -> list[LaunchItem]:
+    """``own_alerts``: whether a container can send alerts, which it does without a helper; ``None``
+    outside of one, where the helper knows."""
+
     def judged(done: bool) -> str:
         return "done" if done else "todo"
 
     unknown = "needs the helper, which is not running"
+    if own_alerts is not None:
+        unknown = "they run in a container of their own, which this page cannot see"
     backups = bool(status and status.configured.get("s3") and status.configured.get("ssec_key"))
     backups = backups and bool(status and status.services.get("litestream") == "active")
-    alerts = bool(status and status.configured.get("ntfy"))
+    alerts = own_alerts
+    if alerts is None and status is not None:
+        alerts = bool(status.configured.get("ntfy"))
     return [
         LaunchItem(
             "Publish MX, last",
@@ -49,7 +58,7 @@ def launch_items(facts: LaunchFacts, status: ServerStatus | None) -> list[Launch
             "Set up alerts",
             "Backups",
             "/admin/backups",
-            "unknown" if status is None else judged(alerts),
-            unknown if status is None else "",
+            "unknown" if alerts is None else judged(alerts),
+            unknown if alerts is None else "",
         ),
     ]

@@ -99,14 +99,26 @@ def rspamd_command(checkout: str = "/opt/pyexchangeserver") -> str:
 
 def monitor_command() -> str:
     if _MODE.docker:
-        return (
-            "Not needed in a container: the Health page and the container's health status "
-            "(docker ps) show it."
-        )
+        return "docker compose --profile monitor up -d"
     return "sudo systemctl enable --now pyx-monitor.timer"
+
+
+def alerts_command() -> str:
+    """How the address of the alerts is entered by hand. A container has it in its environment,
+    which ``up`` makes anew from the file; a restart does not."""
+    if _MODE.docker:
+        return (
+            "mkdir -p -m 700 secrets\n"
+            "printf '\\nPYX_NTFY_URL=https://ntfy.sh/YOUR-TOPIC\\n' >> secrets/monitor.env\n"
+            "docker compose up -d"
+        )
+    return (
+        "Put the ntfy server and topic in /etc/pyexchangeserver/backup/ntfy.env "
+        "(docs/operations.md)."
+    )
 
 
 def backup_command() -> str:
     if _MODE.docker:
-        return "docker compose --profile backup up -d (docs/install-docker.md, section 7)"
+        return "docker compose --profile backup up -d"
     return "See deployment/ops/litestream.yml and docs/operations.md (Backups)."

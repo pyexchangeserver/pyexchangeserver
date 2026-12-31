@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from lxml import html as lxml_html
 
 from pyexchangeserver import clientaddr
 from pyexchangeserver.adminops import deployment, selfrestart, settings
@@ -22,6 +24,7 @@ from pyexchangeserver.web.apps.admin import settings_panel
 from ..harness import WebFactory, dev_config
 from .fake_helper import FakeHelper
 from .support import Admin, make_ready_admin, post
+from .test_dashboard import items
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +64,74 @@ async def test_the_logs_and_antispam_panels_give_docker_commands(
     assert "run_rspamd_docker.sh" not in anti and "PYEXCHANGE_RSPAMD_URL" in anti
     # the helper's socket is not tried in a container
     assert helper.calls == []
+
+
+TOPIC = "a-topic-nobody-can-guess"
+
+
+@pytest.mark.parametrize(
+    ("address", "state", "says"),
+    [
+        (f"https://ntfy.example.org/{TOPIC}", "Done", "Set up"),
+        (None, "To do", "PYX_NTFY_URL is not set."),
+        (f"ntfy.example.org/{TOPIC}", "To do", "PYX_NTFY_URL is not a web address."),
+    ],
+)
+async def test_the_panel_knows_whether_a_container_has_an_address_for_its_alerts(
+    make_web: WebFactory,
+    helper: FakeHelper,
+    tmp_path: Path,
+    address: str | None,
+    state: str,
+    says: str,
+) -> None:
+    """It needs no helper to send them, so "needs the helper, which is not running" was wrong. The
+    address is as good as a password: no page shows it."""
+    admin = await make_ready_admin(make_web, config=container_config(tmp_path, ntfy_url=address))
+    home = await _page(admin, "/admin")
+    assert items(home)["Set up alerts"] == state
+    assert items(home)["Turn on backups"] == "Not known" and "needs the helper" not in home
+    page = await _page(admin, "/admin/backups")
+    tree = lxml_html.fromstring(page)
+    assert "No helper in a container" in page
+    assert tree.xpath("string(//pre)") == "docker compose --profile backup up -d"
+    [card] = [
+        " ".join(card.text_content().split())
+        for card in tree.xpath("//div[contains(@class, 'admin-card')]")
+        if card.xpath("string(h2)") == "Alerts"
+    ]
+    assert says in card
+    if state == "To do":
+        assert "Not set up" in card and "docker compose up -d" in card
+        # (whoever has the file already must not be told to add a second address to it)
+        assert (">> secrets/monitor.env" in card) == (address is None)
+        assert ("If the monitor already sends alerts" in card) == (address is None)
+        assert ("“Give the containers read access”" in card) == (address is None)
+        assert ("Correct the line in secrets/monitor.env" in card) == (address is not None)
+    else:
+        assert "The monitor, a container of its own" in card and "secrets/" not in card
+    for text in (home, page):
+        assert TOPIC not in text and "systemd" not in text
+    assert helper.calls == []
+
+
+def test_the_address_of_the_alerts_gets_a_line_of_its_own(tmp_path: Path) -> None:
+    """The commands of the page, run as they are: beside a line that has no end, and in no file."""
+    deployment.configure(Config(deployment="docker"))
+    *commands, start = deployment.alerts_command().splitlines()
+    assert start == "docker compose up -d"
+    for name, before in (("used", "PYX_HEALTHCHECK_URL=https://ping.example/1"), ("new", None)):
+        folder = tmp_path / name
+        folder.mkdir()
+        if before:
+            (folder / "secrets").mkdir()
+            (folder / "secrets" / "monitor.env").write_text(before)
+        subprocess.run(["/bin/sh", "-ec", "\n".join(commands)], cwd=folder, check=True)
+        lines = (folder / "secrets" / "monitor.env").read_text().split("\n")
+        assert [x for x in lines if x] == [
+            *([before] if before else []),
+            "PYX_NTFY_URL=https://ntfy.sh/YOUR-TOPIC",
+        ]
 
 
 async def test_apply_in_a_container_records_the_marker_and_ends_the_process(

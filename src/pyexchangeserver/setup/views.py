@@ -588,20 +588,25 @@ def components_body(
     notices: list[str],
     secrets_shown: list[tuple[str, str]],
     commands: dict[str, str],
+    *,
+    container: bool = False,
 ) -> Element:
+    by_hand = (
+        # (after the setup: `up` with a new setting would end the container this page comes from)
+        "This server runs in a container, so this is done on its host. When you have finished the "
+        "setup, go to the folder with compose.yaml:"
+        if container
+        else "The helper service is not running on this machine, so this cannot be done from here. "
+        "Run this in a terminal instead:"
+    )
+
     def block(key: str, title: str, text: str, *forms: Node) -> Element:
         return details(".setup-fold")[
             summary[title, icon("chevron-down")],
             p[text],
             forms
             if helper_ok
-            else [
-                p(".setup-notice")[
-                    "The helper service is not running on this machine, so this cannot be done "
-                    "from here. Run this in a terminal instead:"
-                ],
-                pre(".setup-code")[commands[key]],
-            ],
+            else [p(".setup-notice")[by_hand], pre(".setup-code")[commands[key]]],
         ]
 
     def post(action: str, label_: str, *fields: Node) -> Element:
@@ -611,7 +616,12 @@ def components_body(
 
     return div(".setup-card")[
         h2["Optional extras"],
-        p["Choose the services you need now. You can add any of these later in Admin."],
+        p[
+            "You can add any of these when the setup is done. Section 10 of docs/install-docker.md "
+            "has the details."
+            if container
+            else "Choose the services you need now. You can add any of these later in Admin."
+        ],
         [p(".setup-notice")[n] for n in notices],
         [
             div(".setup-warning")[
@@ -625,7 +635,11 @@ def components_body(
             "rspamd",
             "Spam filter (rspamd)",
             "A filter that scores incoming mail. It runs in Docker."
-            + ("" if docker else " Docker is not installed here, so you may want to skip this."),
+            + (
+                ""
+                if docker or container
+                else " Docker is not installed here, so you may want to skip this."
+            ),
             post("/step/components/rspamd", "Turn on the spam filter"),
         ),
         block(
@@ -637,7 +651,15 @@ def components_body(
         block(
             "alerts",
             "Alerts",
-            "Phone alerts through ntfy when a check fails.",
+            "Phone alerts through ntfy, for example when a health check fails, an admin role is "
+            "given or a rule starts to forward mail."
+            + (
+                " The topic is like a password: choose a name nobody can guess. The first kind "
+                "comes from the health checks above, which need permission to read the file "
+                "(docs/install-docker.md, section 10). The others come from the server itself."
+                if container
+                else ""
+            ),
             post(
                 "/step/components/alerts",
                 "Save alert settings",
@@ -649,7 +671,11 @@ def components_body(
             "backup",
             "Backups",
             "Continuous encrypted backup of the mail database to an S3 bucket."
-            + ("" if litestream else " " + LITESTREAM_HELP),
+            + (
+                " Set up the bucket and the key first: docs/install-docker.md, section 7."
+                if container
+                else ("" if litestream else " " + LITESTREAM_HELP)
+            ),
             post(
                 "/step/components/backup",
                 "Save and turn on backups",

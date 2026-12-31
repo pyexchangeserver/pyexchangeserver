@@ -675,12 +675,7 @@ def commands() -> dict[str, str]:
     return {
         "rspamd": deployment.rspamd_command("/opt/pyexchangeserver"),
         "monitor": deployment.monitor_command(),
-        "alerts": (
-            "Not available in a container: the alert settings are kept by a host service."
-            if deployment.in_docker()
-            else "Put the ntfy server and topic in /etc/pyexchangeserver/backup/ntfy.env "
-            "(docs/operations.md)."
-        ),
+        "alerts": deployment.alerts_command(),
         "backup": deployment.backup_command(),
     }
 
@@ -703,7 +698,14 @@ async def components_page(
     ctx = _ctx(request)
     helper_ok, docker, litestream = await _helper_up(ctx)
     body = views.components_body(
-        _csrf(request), helper_ok, docker, litestream, notices or [], shown or [], commands()
+        _csrf(request),
+        helper_ok,
+        docker,
+        litestream,
+        notices or [],
+        shown or [],
+        commands(),
+        container=deployment.in_docker(),
     )
     return render(request, "Extras", body, current="components")
 

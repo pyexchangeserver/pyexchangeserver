@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from pyexchangeserver.admin import cli
+from pyexchangeserver.adminops import deployment
 from pyexchangeserver.config import Config
 from pyexchangeserver.setup import certificate, preflight, state, token
 from pyexchangeserver.store import create_user, session_scope
@@ -139,6 +140,21 @@ async def test_preflight_problems_are_plain(tmp_path: Path) -> None:
     assert {c.key for c in preflight.blocking(checks)} == {"clock", "disk"}
     # the 203.0.113.0/24 test net is not global; 8.8.8.8 is the first public answer
     assert addresses.ipv4 == "8.8.8.8" and addresses.found_by == "dns"
+
+
+async def test_a_server_in_a_container_is_not_told_to_install_docker(tmp_path: Path) -> None:
+    """There is no docker program inside, and rspamd runs beside the server, not from its panel."""
+    deployment.configure(Config(deployment="docker"))
+    try:
+        checks, _addresses = await preflight.run_preflight(_probes(which=lambda _n: None), tmp_path)
+    finally:
+        deployment.configure(Config())
+    [docker] = [check for check in checks if check.key == "docker"]
+    assert (docker.status, docker.text, docker.fix) == (
+        preflight.OK,
+        "This server runs in Docker.",
+        "",
+    )
 
 
 async def test_no_public_address(tmp_path: Path) -> None:

@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from lxml import html as lxml_html
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from adminops.fake_dns import FakeResolver
 from adminops.test_dnscheck import good_dns
+from pyexchangeserver.adminops import deployment
 from pyexchangeserver.adminops.dnscheck import answer_txt
 from pyexchangeserver.adminops.settings import config_from_database
 from pyexchangeserver.config import Config
@@ -281,6 +284,42 @@ async def test_components_without_the_helper_show_the_commands(
         assert resp.status == 200 and "helper service" in resp.body_text
         assert (await b.post("/step/components/nonsense", {})).status in (404, 405)
         assert (await b.post("/step/components")).status == 303
+
+
+@pytest.fixture
+def _in_a_container() -> Iterator[None]:
+    deployment.configure(Config(deployment="docker"))
+    yield
+    deployment.configure(Config())
+
+
+@pytest.mark.usefixtures("_in_a_container")
+async def test_components_in_a_container_say_what_to_do_on_its_host(
+    tmp_path: Path, factory: sessionmaker[Session]
+) -> None:
+    """The page said that health checks were not needed there and alerts not to be had. compose.yaml
+    has a profile for the one, and the file for the other."""
+    async with running(tmp_path, factory) as b:
+        await b.sign_in()
+        page = (await b.get("/step/components")).body_text
+    shown = {
+        fold.xpath("string(summary)").strip(): fold.xpath("string(pre)").splitlines()
+        for fold in lxml_html.fromstring(page).xpath("//details[@class='setup-fold']")
+    }
+    assert shown["Health checks"] == ["docker compose --profile monitor up -d"]
+    assert shown["Spam filter (rspamd)"] == ["docker compose --profile rspamd up -d"]
+    assert shown["Backups"] == ["docker compose --profile backup up -d"]
+    make, enter, start = shown["Alerts"]
+    assert make == "mkdir -p -m 700 secrets"
+    line = r"printf '\\nPYX_NTFY_URL=https://\S+\\n' >> secrets/monitor.env"
+    assert re.fullmatch(line, enter)
+    assert start == "docker compose up -d"  # (a restart would keep the old environment)
+    compose = (Path(__file__).parents[2] / "compose.yaml").read_text(encoding="utf-8")
+    assert "profiles: [monitor]" in compose and "- path: ./secrets/monitor.env" in compose
+    text = " ".join(lxml_html.fromstring(page).text_content().split())
+    assert "When you have finished the setup" in text and "docs/install-docker.md" in text
+    for untrue in ("Not available", "Not needed", "not installed", "not running", "later in Admin"):
+        assert untrue not in text, untrue
 
 
 async def test_components_with_a_helper_store_the_rspamd_secret_and_show_the_backup_key_once(

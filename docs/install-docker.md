@@ -162,8 +162,9 @@ certificate challenge run at first, so you can finish configuration before accep
 4. Choose Let's Encrypt for the port mappings above. Keep port 80 open for renewals.
    [Using your own proxy](operations.md#8-the-web-ui-behind-a-proxy-or-on-its-own) needs
    different port mappings and an SMTP certificate.
-5. Create your first account. It's the administrator. Set up two-step sign-in, save your
-   recovery codes somewhere outside this server, and choose any optional services.
+5. Create your first account. It's the administrator. Set up two-step sign-in and save your
+   recovery codes somewhere outside this server. The **Extras** page shows the commands for
+   [optional services](#10-optional-components). Run them after the next step.
 6. Choose **Finish**. The server exits successfully and Docker restarts it in normal mode.
    Keep `restart: unless-stopped` so this works. Close the 8445 firewall rule.
 
@@ -451,10 +452,10 @@ new address, gave a role, added an account or [a rule that forwards mail](operat
    gets it when its container is made, so a restart isn't enough. The monitor reads the file
    at each run.
 
-`docker compose logs pyexchange` then says `alerts to the phone on`. To try it, open Admin from
-an address you haven't used, such as your phone's mobile network. Treat the topic's address as
-a secret. Anyone with it may read alerts. What the server sends is a fixed sentence without
-names or addresses. The details are in your Inbox.
+`docker compose logs pyexchange` then says `alerts to the phone on`, and **Admin → Backups**
+says **Set up**. To try it, open Admin from an address you haven't used, such as your phone's
+mobile network. Treat the topic's address as a secret. Anyone with it may read alerts. What
+the server sends is a fixed sentence without names or addresses. The details are in your Inbox.
 
 **If you maintain your own `compose.yaml`,** the server gets the address only with the second
 file in this list. You can also add it in `compose.override.yaml`. Without it the server runs

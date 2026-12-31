@@ -21,6 +21,8 @@ import dns.asyncresolver
 import dns.exception
 import dns.resolver
 
+from ..adminops import deployment
+
 OK, WARN, FAIL = "ok", "warn", "fail"
 
 #: Domains whose mail servers are asked for a port-25 connection (any large public provider).
@@ -220,8 +222,10 @@ async def run_preflight(probes: Probes, state_dir: Path) -> tuple[list[Check], P
         checks.append(Check("ram", "Memory", WARN, f"{mib} MB of memory: tight; skip rspamd."))
     else:
         checks.append(Check("ram", "Memory", OK, f"{mib} MB of memory."))
-    # docker
-    if probes.which("docker"):
+    # docker (there is none to find inside a container)
+    if deployment.in_docker():
+        checks.append(Check("docker", "Docker", OK, "This server runs in Docker."))
+    elif probes.which("docker"):
         checks.append(
             Check("docker", "Docker", OK, "Docker is installed (needed only for rspamd).")
         )

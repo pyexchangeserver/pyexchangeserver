@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from htpy import Element, Node, code, div, form, h2, label, li, p, span, ul
+from htpy import Element, Node, code, div, form, h2, label, li, p, pre, span, ul
 from htpy import input as html_input
 
+from ....adminops import deployment
 from ....adminops.helperclient import ServerStatus
+from ....adminops.pushhook import NOT_AN_ADDRESS
 from .ui import banner, csrf, submit, text_field
 from .views import page_head
 
@@ -112,17 +114,78 @@ def _alerts_form(csrf_token: str, configured: bool, typed: Mapping[str, str]) ->
     ]
 
 
+def _entering_the_address(problem: str) -> list[Node]:
+    """What to do on the host of a container that cannot send alerts."""
+    if problem == NOT_AN_ADDRESS:
+        return [
+            p[
+                f"{problem}. Correct the line in secrets/monitor.env, in the folder with "
+                "compose.yaml, and run:"
+            ],
+            pre(".admin-command")[code["docker compose up -d"]],
+        ]
+    return [
+        p[
+            f"{problem}. If the monitor already sends alerts to your phone, your compose.yaml is "
+            "from an older version: docs/install-docker.md, section 10, shows the lines to add. "
+            "If not, run this next to compose.yaml, with a topic of your own:"
+        ],
+        pre(".admin-command")[code[deployment.alerts_command()]],
+        p(".admin-note")[
+            "The topic is like a password: pick a long random one. If the monitor runs, or is to "
+            "run, it has to be able to read the file as well: docs/install-docker.md, “Give the "
+            "containers read access”."
+        ],
+    ]
+
+
+def _container_alerts(problem: str | None) -> Element:
+    """The alerts of a container, which has their address from its host. ``problem``: why it can
+    send none (``None``: it can). The address itself is not shown."""
+    return div(".admin-card")[
+        h2["Alerts"],
+        p[
+            span(".admin-badge.admin-badge-warn" if problem else ".admin-badge.admin-badge-ok")[
+                "Not set up" if problem else "Set up"
+            ],
+            " Alerts reach your phone through ntfy.",
+        ],
+        _entering_the_address(problem)
+        if problem
+        else p(".admin-note")[
+            "This server sends one when an admin role, an alias, a domain or a forwarding rule "
+            "changes, an account is added or the admin is opened from a new address. The monitor, "
+            "a container of its own, sends one when a health check fails."
+        ],
+    ]
+
+
 def backups_content(
     *,
     csrf_token: str,
     status: ServerStatus | None,
     problem: str,
+    alerts_problem: str | None = None,
     typed: Mapping[str, str] | None = None,
     notice: str | None = None,
     error: str | None = None,
 ) -> Element:
     typed = typed or {}
     body: list[Node] = []
+    if deployment.in_docker():
+        body.append(
+            div(".admin-card.admin-warn")[
+                h2["No helper in a container"],
+                p[problem],
+                p[
+                    "To turn on backups, set up the bucket and the key first "
+                    "(docs/install-docker.md, section 7). Then run this on the host:"
+                ],
+                pre(".admin-command")[code[deployment.backup_command()]],
+            ]
+        )
+        body.append(_container_alerts(alerts_problem))
+        return _page(notice, error, body)
     if status is None:
         body.append(
             div(".admin-card.admin-warn")[

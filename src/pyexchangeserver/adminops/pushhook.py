@@ -111,7 +111,7 @@ NOT_AN_ADDRESS = "PYX_NTFY_URL is not a web address"
 
 def container_problem(config: Config) -> str | None:
     """Why this container cannot send alerts; ``None`` when it can. (What it was given is a secret:
-    the log says this and never the address.)"""
+    the log and the admin panel say this and never show the address.)"""
     if not config.ntfy_url:
         return "PYX_NTFY_URL is not set"
     return None if is_web_address(config.ntfy_url) else NOT_AN_ADDRESS

@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 
 from aiohttp import web
 
-from ....adminops import deployment, launch
+from ....adminops import deployment, launch, pushhook
 from ....adminops.jobs import JobRunner
 from ...core.sessions import request_prefs
 from ..context import AppContext
@@ -48,7 +48,8 @@ class AdminRoutes:
         lines, facts = await self.context.dbwork.read(
             lambda s: (model.recent_audit(s), launch.read_facts(s)), key=state.info.id_hash
         )
-        report = await health_report.gather(self.context.dbwork, self.context.config)
+        config = self.context.config
+        report = await health_report.gather(self.context.dbwork, config)
         helper = await helper_access.probe()
         prefs = request_prefs(request)
         content = dashboard_content(
@@ -57,7 +58,11 @@ class AdminRoutes:
             clock=prefs.clock,
             zone=prefs.zone,
             health=dashboard.health_summary(report),
-            launch=dashboard.launch_items(facts, helper.status),
+            launch=dashboard.launch_items(
+                facts,
+                helper.status,
+                own_alerts=pushhook.container_problem(config) is None if config.in_docker else None,
+            ),
         )
         return admin_page(request, "dashboard", content)
 

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from sqlalchemy.orm import Session
 
-from ....adminops import audit
+from ....adminops import audit, pushhook
 from ....adminops.helperclient import (
     ComponentResult,
     HelperRefused,
@@ -84,6 +84,7 @@ class BackupsPanel:
             csrf_token=state.info.csrf_token,
             status=helper.status,
             problem=helper.problem,
+            alerts_problem=pushhook.container_problem(self.config),
             typed=typed,
             notice=notice,
             error=error,
