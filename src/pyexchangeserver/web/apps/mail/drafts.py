@@ -95,7 +95,7 @@ import secrets
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
-from email.message import EmailMessage, Message
+from email.message import EmailMessage, Message, MIMEPart
 from email.utils import getaddresses
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -113,11 +113,13 @@ from ....compose import (
     header_safe,
     is_mail_note,
     message_references,
+    protection,
     refresh_mime,
+    stored_head,
 )
 from ....config import Config
 from ....content.conversation import message_id_tokens
-from ....content.headeredit import edit_headers
+from ....content.headeredit import CRLF, edit_headers
 from ....content.headerguard import (
     DEFAULT_LIMITS,
     DEFAULT_POLICY,
@@ -141,6 +143,7 @@ from ....content.mime import (
 from ....content.reading import MessageReading
 from ....content.textconv import html_to_text, text_to_html
 from ....delivery import PreparedDelivery, deliver, file_sent_copy, prepare_delivery, store_delivery
+from ....mailaddr import fold_address
 from ....outgoing import (
     DraftAttachment,
     DraftProperty,
@@ -214,6 +217,18 @@ MAX_RECIPIENTS = 200
 MAX_RECIPIENT_VALUES = 2 * MAX_RECIPIENTS
 MAX_RECIPIENT_CHARS = 40_000
 SUBJECT_MAX = 500
+#: What the panel says of a draft that another program signed or encrypted.
+SIGNED_NOTICE = (
+    "This message was signed on another device. If you change it here, the signature is removed."
+)
+SEALED_NOTICE = "This message is encrypted. You can send it as it is, but not change it here."
+_SIGNATURE_TYPES = frozenset(
+    {
+        "application/pkcs7-signature",
+        "application/x-pkcs7-signature",
+        "application/pgp-signature",
+    }
+)
 #: An address: no whitespace, brackets, quotes or control characters (a control character in an
 #: address would be stored, mailed and written into the Mac's XML).
 _ADDRESS = re.compile(
@@ -438,6 +453,9 @@ class ComposeSeed:
     forward_files: tuple[AttachmentInfo, ...] = ()
     title: str = "New Message"
     size_cap: int = 0
+    #: What the user has to know of a signed or encrypted draft, and whether it can be changed.
+    notice: str = ""
+    locked: bool = False
 
 
 def _signature_html(prefs: MailPrefs) -> str:
@@ -532,7 +550,7 @@ def new_compose(
     prefs = model.mail_prefs(session, user_id)
     signature = _signature_html(prefs)
     if draft is not None:
-        return _open_draft(session, mailbox_id, user_id, draft, ids, size_cap)
+        return _open_draft(session, mailbox_id, draft, ids, size_cap)
     chosen = reply or replyall or forward
     if chosen is None:
         people, _bad = parse_people(to)
@@ -645,12 +663,7 @@ def new_compose(
 
 
 def _open_draft(
-    session: Session,
-    mailbox_id: int,
-    user_id: int,
-    mid: int,
-    ids: tuple[Identity, ...],
-    size_cap: int,
+    session: Session, mailbox_id: int, mid: int, ids: tuple[Identity, ...], size_cap: int
 ) -> ComposeSeed | None:
     item = find_draft(session, mailbox_id, mid)
     if item is None:
@@ -659,14 +672,7 @@ def _open_draft(
         (r.email_address for r in item.recipients if r.recipient_type == RecipientType.ORIG), ""
     )
     chosen = next((i for i in ids if i.address.casefold() == sender.casefold()), ids[0])
-    detail = model.message_detail(session, mailbox_id, user_id, mid)
-    assert detail is not None
-    body = item.body or ""
-    html = (
-        clean_html(body, allow_remote=False, compose=True).html
-        if item.native_body_type == 2
-        else text_to_html(body, document=False)
-    )
+    guarded = _protection(item)
     message_id = item.internet_message_id or ""
     compose_id = _compose_id_of(message_id) or new_compose_id()
     source = _stored(item, SOURCE_KEY) or ""
@@ -677,10 +683,20 @@ def _open_draft(
     )
     return ComposeSeed(
         compose_id, item.mid, item.change_number, chosen.address, ids,
-        to, cc, bcc, item.subject or "", html, _as_listed(detail.attachments),
+        to, cc, bcc, item.subject or "", _for_the_editor(item), _attachment_infos(item),
         in_reply_to=headers_reply, references=message_references(item) or "", source=source,
         source_id=_source_id(session, item), title=item.subject or "New Message", size_cap=size_cap,
+        notice={"signed": SIGNED_NOTICE, "sealed": SEALED_NOTICE}.get(guarded, ""),
+        locked=guarded == "sealed",
     )  # fmt: skip
+
+
+def _for_the_editor(item: Item) -> str:
+    """The text of a stored message as the editor is given it."""
+    body = item.body or ""
+    if item.native_body_type != 2:
+        return text_to_html(body, document=False)
+    return clean_html(body, allow_remote=False, compose=True).html
 
 
 def _answered(session: Session, item: Item) -> tuple[int | None, Item | None]:
@@ -799,6 +815,9 @@ class DraftData:
     source_id: str | None = None
     forward_from: int | None = None
     forward_keep: tuple[int, ...] = ()
+    #: The page says that nothing in the panel was changed since it was given the draft with the
+    #: change number it posts: the draft stays, and goes out, as it is stored.
+    unchanged: bool = False
     #: Send later: the time the user chose, as the form posted it (``datetime-local`` text in
     #: their zone); only the schedule route reads it.
     when: str = ""
@@ -988,9 +1007,12 @@ def _threaded(properties: Iterable[DraftProperty], data: DraftData) -> tuple[Dra
 
 
 def _attachment_infos(item: Item) -> tuple[AttachmentInfo, ...]:
+    """The files of a draft as the panel lists them. The signature of a signed message is none."""
+    signed = any(_is_signature(a) for a in item.attachments) and _protection(item) == "signed"
     return _as_listed(
         AttachmentInfo(a.attach_number, a.name, a.content_type, a.size, a.content_id, a.is_inline)
         for a in sorted(item.attachments, key=lambda a: a.attach_number)
+        if not (signed and _is_signature(a))
     )
 
 
@@ -1029,6 +1051,48 @@ def _as_file(row: DraftAttachment) -> DraftAttachment:
     if not row.is_inline:
         return row
     return replace(row, content_id=None, content_location=None, is_inline=False)
+
+
+# -- drafts that another program signed or encrypted ------------------------------------------
+
+
+def _protection(item: Item) -> str:
+    """How the stored message of ``item`` is protected (:func:`~pyexchangeserver.compose.
+    protection`)."""
+    head = stored_head(item)
+    return "" if head is None else protection(parse_headers(head).get_content_type())
+
+
+def _is_signature(row: Attachment | DraftAttachment) -> bool:
+    return base_type(row.content_type) in _SIGNATURE_TYPES
+
+
+def _unsigned(head: bytes) -> bytes:
+    """The header block of a signed message for the ordinary one that is written in its place."""
+    return edit_headers(head, remove=("Content-Type",))
+
+
+def _ordinary(snapshot: DraftSnapshot) -> DraftSnapshot:
+    """``snapshot`` of a draft that is changed here. A signed message is not the one that was signed
+    any more: it is written anew from its fields and the signature goes, as when a phone changes
+    it."""
+    head = b"" if snapshot.mime_blob is None else header_section(snapshot.mime_blob)
+    if protection(parse_headers(head).get_content_type()) != "signed":
+        return snapshot
+    files = tuple(a for a in snapshot.attachments if not _is_signature(a))
+    return replace(snapshot, mime_blob=_unsigned(head), attachments=files)
+
+
+def _make_ordinary(item: Item, *, planned: bool) -> None:
+    """What :func:`_ordinary` does, to the stored draft: before its MIME is written, which was
+    composed beforehand (``planned``) or is composed from ``item`` next."""
+    head = stored_head(item)
+    if head is None or _protection(item) != "signed":
+        return
+    for row in [a for a in item.attachments if _is_signature(a)]:
+        item.attachments.remove(row)
+    if not planned:
+        item.mime_blob = _unsigned(head)
 
 
 def _mailbox(session: Session, mailbox_id: int) -> Mailbox:
@@ -1380,6 +1444,7 @@ def _update(
     # large): a flush before it (the lazy load of the property rows makes one) would UPDATE the
     # row for the subject and the body alone, which reads the old MIME back to build the record.
     with session.no_autoflush:
+        _make_ordinary(item, planned=planned is not None)
         _replace_rows(item, rows)
         for row in item.attachments:  # (as :func:`_as_file`)
             row.name = _file_label(row.name, row.content_type)
@@ -1589,16 +1654,80 @@ def read_save(
         )
     if not force and change_number is not None and item.change_number != change_number:
         return SaveFacts(outcome=DraftOutcome("conflict", item.mid, item.change_number))
-    if _unchanged(item, data, _row_records(data, identity)):
-        return SaveFacts(
-            outcome=DraftOutcome(
-                "ok", item.mid, item.change_number, attachments=_attachment_infos(item)
-            )
-        )
+    settled = _settled(item, data, identity)
+    if settled is not None:
+        return SaveFacts(outcome=settled)
     if not snapshot:
         weight = outgoing.draft_sizes(session, item.id).wire(body=len(data.body))
         return SaveFacts(identity=identity, draft_id=item.id, size=weight)
     return SaveFacts(identity=identity, snapshot=outgoing.read_draft_snapshot(session, item))
+
+
+def _settled(item: Item, data: DraftData, identity: Identity) -> DraftOutcome | None:
+    """The answer to a save that has nothing to write to ``item`` or may not write it: the draft
+    says what the page holds already, or it is encrypted. ``None`` when there is something to
+    save."""
+    guarded = _protection(item)
+    # (Its people are looked at all the same: nobody who is not in the panel gets it on the page's
+    # word. The panel of an encrypted draft has no way to change them.)
+    if data.unchanged and (guarded == "sealed" or _goes_to(item) == _addressed(data)):
+        return _as_it_is(item)
+    if _unchanged(item, data, _row_records(data, identity)):
+        return _as_it_is(item)
+    # (a page from before the update does not say that nothing was changed)
+    if guarded and _says_the_same(item, data, identity.address):
+        return _as_it_is(item)
+    return _locked(item) if guarded == "sealed" else None
+
+
+def _as_it_is(item: Item) -> DraftOutcome:
+    return DraftOutcome("ok", item.mid, item.change_number, attachments=_attachment_infos(item))
+
+
+def _locked(item: Item) -> DraftOutcome:
+    return DraftOutcome("invalid", item.mid, item.change_number, SEALED_NOTICE)
+
+
+def _says_the_same(item: Item, data: DraftData, sender: str) -> bool:
+    """Whether the stored message ``item`` says what the page holds: from the same address, to the
+    same people, the same subject and text. (Not its looks: the editor writes what another program
+    wrote in its own way. A page knows by itself whether it was changed since,
+    :attr:`DraftData.unchanged`.)"""
+
+    def squeezed(text: str | None) -> str:
+        return " ".join((text or "").split())
+
+    senders = {
+        fold_address(r.email_address)
+        for r in item.recipients
+        if r.recipient_type == RecipientType.ORIG
+    }
+    if senders != {fold_address(sender)} or _goes_to(item) != _addressed(data):
+        return False
+    if squeezed(item.subject) != squeezed(data.subject):
+        return False
+    text = html_to_text(_for_the_editor(item))
+    return squeezed(text) == squeezed(html_to_text(data.body))
+
+
+def _goes_to(item: Item) -> set[tuple[int, str]]:
+    """Everybody the stored message ``item`` goes to: in which line, and the address."""
+    kinds = (RecipientType.TO, RecipientType.CC, RecipientType.BCC)
+    return {
+        (int(r.recipient_type), fold_address(r.email_address))
+        for r in item.recipients
+        if r.recipient_type in kinds
+    }
+
+
+def _addressed(data: DraftData) -> set[tuple[int, str]]:
+    """Everybody the page's message goes to, as :func:`_goes_to`."""
+    groups = (
+        (RecipientType.TO, data.to),
+        (RecipientType.CC, data.cc),
+        (RecipientType.BCC, data.bcc),
+    )
+    return {(int(kind), fold_address(p.address)) for kind, group in groups for p in group}
 
 
 def _cut(mime: bytes | None) -> Mime | None:
@@ -1625,7 +1754,7 @@ def _plan_update(
         attachments=tuple(_as_file(a) for a in snapshot.attachments),
         properties=_threaded(snapshot.properties, data),
     )
-    draft = outgoing.draft_from_snapshot(updated)
+    draft = outgoing.draft_from_snapshot(_ordinary(updated))
     with large_message_slot(updated.wire_size, wait=wait):
         refreshed = refresh_mime(draft.folder.mailbox, draft)
     mime = draft.mime_blob if refreshed else None
@@ -1811,8 +1940,11 @@ def write_save(
         )
     if not force and change_number is not None and item.change_number != change_number:
         return DraftOutcome("conflict", item.mid, item.change_number)
+    settled = _settled(item, data, identity)
+    if settled is not None:
+        return settled
     _update(session, mailbox_id, item, data, identity, plan)
-    return DraftOutcome("ok", item.mid, item.change_number, attachments=_attachment_infos(item))
+    return _as_it_is(item)
 
 
 def save_draft(
@@ -1981,9 +2113,23 @@ def _upload_refusal(
     stale = _stale(item, change_number)
     if stale is not None:
         return stale
+    if _protection(item) == "sealed":
+        return _locked(item)
     if attachments_total(item) + size > min(cap, MAX_ATTACHMENTS_BYTES):
         return DraftOutcome("invalid", item.mid, item.change_number, "The attachments are too big.")
     return None
+
+
+def _removal_answer(item: Item, number: int, change_number: int | None) -> DraftOutcome | None:
+    """The answer when nothing is taken off ``item``: the page's change number is stale, the file
+    ``number`` is not there, or the message is encrypted; else ``None``. Asked by the read step and
+    the write alike, as :func:`_upload_refusal`."""
+    stale = _stale(item, change_number)
+    if stale is not None:
+        return stale
+    if not any(file.number == number for file in _attachment_infos(item)):
+        return _as_it_is(item)
+    return _locked(item) if _protection(item) == "sealed" else None
 
 
 def read_upload(
@@ -2029,13 +2175,9 @@ def read_removal(
     item = find_draft(session, mailbox_id, mid)
     if item is None:
         return AttachmentFacts(DraftOutcome("gone"))
-    stale = _stale(item, change_number)
-    if stale is not None:
-        return AttachmentFacts(stale)
-    if not any(a.attach_number == number for a in item.attachments):
-        return AttachmentFacts(
-            DraftOutcome("ok", item.mid, item.change_number, attachments=_attachment_infos(item))
-        )
+    answer = _removal_answer(item, number, change_number)
+    if answer is not None:
+        return AttachmentFacts(answer)
     if not snapshot:
         weight = outgoing.draft_sizes(session, item.id, without=number).wire()
         return AttachmentFacts(draft_id=item.id, size=weight)
@@ -2063,8 +2205,8 @@ def plan_upload(
     """COMPUTE of :func:`add_file`, with no session: the draft's MIME composed from the snapshot
     with the new file added exactly as the write will store it (its number is the next one,
     ``store.add_attachment``'s; its other columns are those :func:`add_file` gives the row)."""
-    snapshot = facts.snapshot
-    assert snapshot is not None
+    assert facts.snapshot is not None
+    snapshot = _ordinary(facts.snapshot)
     number = max((a.attach_number for a in snapshot.attachments), default=-1) + 1
     row = DraftAttachment(
         number, _file_name(name), content_type, None, None, False, len(content), content
@@ -2079,8 +2221,8 @@ def plan_upload(
 def plan_removal(facts: AttachmentFacts, number: int, *, wait: bool = True) -> AttachmentPlan:
     """COMPUTE of :func:`remove_file`, with no session: the draft's MIME composed from the snapshot
     without the file ``number``."""
-    snapshot = facts.snapshot
-    assert snapshot is not None
+    assert facts.snapshot is not None
+    snapshot = _ordinary(facts.snapshot)
     left = tuple(a for a in snapshot.attachments if a.attach_number != number)
     return _plan_attachments(snapshot, replace(snapshot, attachments=left), wait=wait)
 
@@ -2249,11 +2391,12 @@ def add_file(
         content=hashed if hashed is not None and hashed.is_of(content) else content,
     )
     planned = _plan_for(plan, item, mailbox, "upload")
+    _make_ordinary(item, planned=planned is not None)
     if planned is None:
         attach_to_draft(session, mailbox, item, attachment, touch="always")
     else:
         _attach_planned(session, item, attachment, as_stored(planned.mime, planned.cut))
-    return DraftOutcome("ok", item.mid, item.change_number, attachments=_attachment_infos(item))
+    return _as_it_is(item)
 
 
 def remove_file(
@@ -2269,18 +2412,18 @@ def remove_file(
     item = find_draft(session, mailbox_id, mid)
     if item is None:
         return DraftOutcome("gone")
-    stale = _stale(item, change_number)
-    if stale is not None:
-        return stale
-    target = next((a for a in item.attachments if a.attach_number == number), None)
-    if target is not None:
-        mailbox = _mailbox(session, mailbox_id)
-        planned = _plan_for(plan, item, mailbox, "removal")
-        if planned is None:
-            detach_from_draft(session, mailbox, target, touch="always")
-        else:
-            _detach_planned(session, target, as_stored(planned.mime, planned.cut))
-    return DraftOutcome("ok", item.mid, item.change_number, attachments=_attachment_infos(item))
+    answer = _removal_answer(item, number, change_number)
+    if answer is not None:
+        return answer
+    target = next(a for a in item.attachments if a.attach_number == number)
+    mailbox = _mailbox(session, mailbox_id)
+    planned = _plan_for(plan, item, mailbox, "removal")
+    _make_ordinary(item, planned=planned is not None)
+    if planned is None:
+        detach_from_draft(session, mailbox, target, touch="always")
+    else:
+        _detach_planned(session, target, as_stored(planned.mime, planned.cut))
+    return _as_it_is(item)
 
 
 # --------------------------------------------------------------------------------------------
@@ -2323,8 +2466,10 @@ def finalize_for_send(raw: bytes, message_id: str, *, date: str | None = None) -
 
     The Message-ID is a change of the header block (:func:`~pyexchangeserver.content.headeredit.
     edit_headers`): a message with no HTML body part comes out with its body's own bytes and is
-    not parsed whole at all. A message with one (a web compose always has) is parsed once, to give
-    its body the plain-text part, and written once, under the SMTP policy: its line ends are CRLF,
+    not parsed whole at all, and neither is a signed one, whose text must stay as it was signed. A
+    message with one (a web compose always has) is parsed once, to give its body the plain-text part
+    if it has none (else it keeps its shape, and its body's own bytes), and written once, under the
+    SMTP policy: its line ends are CRLF,
     which is what :func:`~pyexchangeserver.smtp.submission._prepare_for_transmission` wants, so the
     wire message is not parsed and written a second time to make them so.
 
@@ -2387,8 +2532,9 @@ def _finalize(
     date: str | None,
 ) -> tuple[bytes, MessageReading | None]:
     """The wire message of the message in ``held`` and the reading of it (None where it cannot be
-    shown). The HTML way empties ``held``: nothing of the message is read once its skeleton is. If
-    the attachments cannot be put back the draft is rewritten whole from ``whole()``."""
+    shown). ``held`` is emptied when there is a tree or a skeleton of the message to write from:
+    nothing of it is read then. If the attachments cannot be put back the draft is rewritten whole
+    from ``whole()``."""
     try:
         return _finalize_with(held, message_id, skeleton, tokens=True, date=date)
     except RunsError:
@@ -2406,8 +2552,10 @@ def _finalize_with(
     ids = _ids_to_write_plain(head)
     stamps = [("Message-ID", message_id), *ids, *dated]
     message = html_part = runs = None
-    if head.get_content_type() == "text/html" or head.get_content_maintype() == "multipart":
-        # (any other top-level type has no HTML body part to be found)
+    kind = head.get_content_type()
+    if kind == "text/html" or (kind.startswith("multipart/") and not protection(kind)):
+        # (any other top-level type has no HTML body part to be found, and the text of a signed
+        # message is not written again: it would not be what was signed)
         if not tokens:
             message = parse_bytes(raw, SMTP_POLICY)
         elif skeleton is not None:
@@ -2418,8 +2566,16 @@ def _finalize_with(
             message, runs = parse_skeleton(raw, SMTP_POLICY, factory=SkeletonMessage)
         assert isinstance(message, EmailMessage)
         html_part = message.get_body(preferencelist=("html",))
-    if message is None or html_part is None or html_part.get_content_type() != "text/html":
-        return edit_headers(raw, remove=[name for name, _ in stamps], add=stamps), None
+    if message is None or html_part is None or not _needs_plain_text(html_part, message):
+        replaced = [name for name, _ in stamps]
+        if skeleton is None:
+            return edit_headers(raw, remove=replaced, add=stamps), None
+        # (the same edit of the skeleton, and the attachments back in their place to the byte)
+        held.clear()
+        del raw
+        written = edit_headers(skeleton.text, remove=replaced, add=stamps)
+        wire = skeleton.runs.fill(written, CRLF)
+        return wire, MessageReading.of_skeleton(skeleton, written, wire)
     # (the tree holds the message now, or its skeleton does: the message is read no more)
     held.clear()
     del raw
@@ -2457,6 +2613,17 @@ def _ids_to_write_plain(head: Message) -> list[tuple[str, str]]:
         for name in ("In-Reply-To", "References")
         if any(found == name.lower() and "=?" in text for found, text in written)
     ]
+
+
+def _needs_plain_text(html_part: MIMEPart, message: EmailMessage) -> bool:
+    """Whether ``message`` lacks the plain-text part that goes with its HTML. One that another
+    program wrote may have it, and then goes out in the shape it has."""
+    return html_part.get_content_type() == "text/html" and not any(
+        part is html_part
+        for holder in message.walk()
+        if holder.get_content_type() == "multipart/alternative"
+        for part in holder.walk()
+    )
 
 
 #: What each :class:`outgoing.SendRefused` reason says on the page. ``send_as_denied`` cannot happen

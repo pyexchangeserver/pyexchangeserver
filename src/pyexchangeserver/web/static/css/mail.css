@@ -544,6 +544,11 @@
 .compose-status { margin: 0; padding: 2px var(--space-4) var(--space-2); min-height: 20px; color: var(--text-secondary); font-size: var(--text-small); }
 .compose-conflict, .compose-gone { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--accent-soft); }
 .compose-conflict[hidden], .compose-gone[hidden] { display: none; }
+.compose-notice { flex: none; margin: 0; padding: var(--space-2) var(--space-4); background: var(--accent-soft); }
+/* A draft that cannot be changed here: nothing to take off, and nothing to save. */
+[data-locked] .chip { padding-right: 10px; }
+[data-locked] .compose-file { padding-right: 8px; }
+[data-locked] .compose-status:empty::before { content: none; }
 .compose-conflict > span, .compose-gone > span { flex: 1; }
 .compose-dialog { position: absolute; border-radius: var(--radius-l); z-index: 3; }
 .compose-dialog[hidden] { display: none; }

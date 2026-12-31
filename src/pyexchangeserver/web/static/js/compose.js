@@ -153,6 +153,9 @@
       const forward = panel.getAttribute("data-forward-from");
       this.forwardFrom = forward ? parseInt(forward, 10) : null;
       this.cap = parseInt(panel.getAttribute("data-size-cap") || "0", 10);
+      // A draft that can be sent as it is and not changed (an encrypted one): the panel has no
+      // buttons to change it with.
+      this.locked = panel.hasAttribute("data-locked");
       this.timer = null;
       this.lastSaveAt = 0;
       this.jobs = []; // asked for, and not begun
@@ -183,6 +186,9 @@
       this.editor = new window.Squire(panel.querySelector("#compose-editor"), options);
       this.root = this.editor.getRoot();
       this.editor.setHTML(panel.querySelector("#compose-initial").value);
+      if (this.locked) {
+        this.root.setAttribute("contenteditable", "false");
+      }
       this.initialKeep = this.forwardKeep().join(",");
       this.savedText = this.text();
       this.wire();
@@ -287,6 +293,8 @@
       const params = this.stamp();
       if (this.mine) {
         params.set("force", "1");
+      } else if (this.mid !== null && !this.unsure && !this.unsaved()) {
+        params.set("unchanged", "1"); // (what is stored goes out, as another program wrote it)
       }
       params.set("from", values.from);
       for (const field of FIELDS) {
@@ -328,7 +336,9 @@
     }
 
     focusStart() {
-      if (this.people("to").length === 0) {
+      if (this.locked) {
+        this.$('[data-compose="close"]').focus();
+      } else if (this.people("to").length === 0) {
         this.$('[data-chip-input="to"]').focus();
       } else {
         this.editor.moveCursorToStart();
@@ -536,9 +546,13 @@
     // What the user has to choose before anything goes, or "".
     question() {
       if (this.gone) {
-        return "This draft was deleted elsewhere. Choose Save as New Draft first.";
+        const deleted = "This draft was deleted elsewhere.";
+        return this.locked ? deleted : deleted + " Choose Save as New Draft first.";
       }
-      return this.conflict ? "Choose Keep mine or Reload first." : "";
+      if (this.conflict) {
+        return this.locked ? "Choose Reload first." : "Choose Keep mine or Reload first.";
+      }
+      return "";
     }
 
     // The panel's text goes over what was written elsewhere, and what waited goes on.
@@ -716,6 +730,10 @@
     }
 
     attach(files) {
+      if (this.locked) {
+        this.status("This message cannot be changed here.");
+        return;
+      }
       for (const file of Array.from(files)) {
         const old = this.lines().find(
           (line) => line.hasAttribute("data-failed") && shows(line, file),
@@ -1111,7 +1129,7 @@
         return;
       }
       this.commitRecipients();
-      if (!this.busy() && !this.unsure && !this.obstacle()) {
+      if (this.locked || (!this.busy() && !this.unsure && !this.obstacle())) {
         this.close();
         return;
       }

@@ -532,6 +532,8 @@ function state() {
     mid: page.mid,
     cn: page.cn,
     html: editor.html,
+    writable: editor.root.getAttribute("contenteditable") === "true",
+    notice: text(".compose-notice"),
     status: text(".compose-status"),
     toasts,
     loads,
@@ -540,6 +542,9 @@ function state() {
     question: all(".compose-dialog").some(shown),
     later: all(".compose-later").some(shown),
     refusal: text('[data-later="error"]'),
+    buttons: all("button").filter(shown).map((el) =>
+      el.getAttribute("aria-label") || el.textContent
+    ),
     chips: Object.fromEntries(
       ["to", "cc", "bcc"].map((
         field,

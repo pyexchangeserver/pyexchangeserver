@@ -1886,8 +1886,8 @@ def test_one_large_file_is_read_in_about_its_own_size() -> None:
 
 
 def web_draft_mime(rng: random.Random, kind: str) -> bytes:
-    """What a web draft's stored MIME can be: a text note, an HTML body alone or beside a plain
-    one, with inline images, with files of any size, in any line ends."""
+    """What the stored MIME of a draft that webmail sends can be: a text note, an HTML body alone or
+    beside a plain one, with inline images, with files of any size, in any line ends."""
     message = EmailMessage()
     message["From"] = "Alice <alice@example.com>"
     message["To"] = "bob@example.com, carol@remote.example"
@@ -1932,15 +1932,18 @@ def test_a_draft_is_finalized_to_the_bytes_the_whole_tree_made(
     ``GOLDEN_FINALIZED``, a digest recorded from it): over drafts of every shape, with files up to
     1.2 MiB (the runs of
     base64 lines are taken out of the tree from 64 KiB), CRLF, LF and lone-CR line ends. (Offline,
-    the same corpus ran over 180 more.)"""
+    the same corpus ran over 180 more.)
+
+    A draft that has its plain text beside its HTML already (a phone wrote it) was given a second
+    one, inside the ``multipart/alternative`` it had. It keeps its shape: the header block gets the
+    two fields, and nothing else of it changes but the line ends."""
     from pyexchangeserver.smtp import submission
 
-    monkeypatch.setattr(
-        submission, "format_datetime", lambda _moment: "Mon, 26 Oct 2026 10:00:00 +0000"
-    )
+    now = "Mon, 26 Oct 2026 10:00:00 +0000"
+    monkeypatch.setattr(submission, "format_datetime", lambda _moment: now)
     monkeypatch.setattr(submission, "make_msgid", lambda domain=None, **_kw: f"<stamp@{domain}>")
     rng = random.Random(31)
-    taken = 0
+    taken = kept = 0
     wires: list[bytes] = []
     from pyexchangeserver.content import headerguard
 
@@ -1953,14 +1956,23 @@ def test_a_draft_is_finalized_to_the_bytes_the_whole_tree_made(
 
     monkeypatch.setattr(headerguard._Runs, "add", counting)
     for case in range(40):
-        raw = web_draft_mime(rng, rng.choice(["text", "html", "html-only", "related", "html-only"]))
+        kind = rng.choice(["text", "html", "html-only", "related", "html-only"])
+        random.seed(-1 - case)  # (the boundaries the draft has)
+        raw = web_draft_mime(rng, kind)
         random.seed(case)  # (the boundary the generator draws)
         got = submission.stamp_for_sender(
             drafts.finalize_for_send(raw, "<web-id@example.com>"), "alice@example.com"
         )
-        wires.append(got)
+        if kind != "html":
+            wires.append(got)
+            continue
+        head, _, body = b"\r\n".join(raw.splitlines()).partition(b"\r\n\r\n")
+        dated = b"" if b"\r\nDate: " in head else b"\r\nDate: " + now.encode()
+        stamped = head + b"\r\nMessage-ID: <web-id@example.com>" + dated
+        assert got == stamped + b"\r\n\r\n" + body + b"\r\n"
+        kept += 1
     assert _sha(b"\0".join(wires)) == GOLDEN_FINALIZED
-    assert taken, "the corpus has runs in it"
+    assert taken and kept, "the corpus has runs in it, and drafts that have their plain text"
 
 
 @pytest.mark.parametrize(("files", "each", "bound"), [(8, MIB * 3 // 4, 2.0), (1, 35 * MIB, 2.0)])
@@ -2029,6 +2041,76 @@ def test_the_wire_message_a_draft_is_written_as_is_read_from_the_skeleton_it_was
         fresh = MessageReading.of(done.wire)
         assert done.reading.parsed == fresh.parsed
         assert done.reading._facts == fresh._facts
+        assert done.reading.automatic == fresh.automatic
+        assert done.reading.calendar() == fresh.calendar()
+        seen += 1
+    assert seen >= 5, "the corpus has drafts with runs in it"
+
+
+def signed_draft_mime(rng: random.Random) -> bytes:
+    """A draft that was signed where it was written: what is signed, and the signature after it."""
+    content = web_draft_mime(rng, "html")
+    crlf = b"\r\n".join(content.splitlines())
+    fields, _, body = crlf.partition(b"\r\n\r\n")
+    ours = b"\r\n".join(x for x in fields.split(b"\r\n") if x.startswith((b"Content-", b" ")))
+    lines = [
+        b"From: Alice <alice@example.com>",
+        b"To: bob@example.com",
+        b"Subject: Signed",
+        b"MIME-Version: 1.0",
+        b'Content-Type: multipart/signed; protocol="application/pkcs7-signature";',
+        b' micalg=sha-256; boundary="=_signed"',
+        b"",
+        b"--=_signed",
+        ours,
+        b"",
+        body,
+        b"--=_signed",
+        b'Content-Type: application/pkcs7-signature; name="smime.p7s"',
+        b"Content-Transfer-Encoding: base64",
+        b"",
+        b"MIIB",
+        b"--=_signed--",
+        b"",
+    ]
+    return b"\r\n".join(lines)
+
+
+@pytest.mark.parametrize("kind", ["text", "html", "signed"])
+def test_a_draft_that_keeps_its_shape_is_written_from_its_skeleton_to_the_same_bytes(
+    kind: str,
+) -> None:
+    """A draft that gets no plain text (it is text, or has one, or was signed) is its own bytes
+    behind the new header block, also where they are put together from its skeleton and the message
+    itself is not held any more. What was signed is there to the byte."""
+    from pyexchangeserver.content.reading import MessageReading
+    from pyexchangeserver.outgoing import Finalized
+
+    rng = random.Random(23)
+    given = {"message_id": "<web-id@example.com>", "date": "Mon, 26 Oct 2026 10:00:00 +0000"}
+    seen = 0
+    for _ in range(14):
+        raw = signed_draft_mime(rng) if kind == "signed" else web_draft_mime(rng, kind)
+        if kind == "text":  # (a text draft of the corpus has no files)
+            message = EmailMessage()
+            message["From"], message["Subject"] = "alice@example.com", "Photos"
+            message.set_content("Here they are.\n")
+            photo = rng.randbytes(rng.choice([90_000, 400_000]))
+            message.add_attachment(photo, maintype="image", subtype="jpeg", filename="a.jpg")
+            raw = message.as_bytes()
+        skeleton = MessageReading.of(raw, keep=True).take_skeleton()
+        if skeleton is None:
+            continue
+        held = [raw]
+        with lock_probe() as probe:
+            done = drafts.finalize_held(held, skeleton=skeleton, **given)
+        assert isinstance(done, Finalized) and done.reading is not None and held == []
+        assert [op for op in probe.whole_parses() if op.size > 0.5 * len(raw)] == []
+        assert done.wire == drafts.finalize_for_send(raw, **given)
+        _, _, body = b"\r\n".join(raw.splitlines()).partition(b"\r\n\r\n")
+        assert done.wire.endswith(b"\r\n\r\n" + body + b"\r\n")
+        fresh = MessageReading.of(done.wire)
+        assert done.reading.parsed == fresh.parsed and done.reading._facts == fresh._facts
         assert done.reading.automatic == fresh.automatic
         assert done.reading.calendar() == fresh.calendar()
         seen += 1
@@ -2204,9 +2286,10 @@ def test_one_reading_costs_a_fraction_of_the_six_reads_it_replaces() -> None:
 
 
 #: Digests (SHA-256, 24 hex) of what ``one_reading_before`` (retired)
-#: made: the 40 stamped wire messages of the finalize test, the 6000 redirects, and the draft of the
-#: whole-rewrite test with its boundaries made one.
-GOLDEN_FINALIZED = "3c70c3b84281f79e089615d7"
+#: made: the stamped wire messages of the finalize test (of the 40, those that are given their plain
+#: text or have no HTML), the 6000 redirects, and the draft of the whole-rewrite test with its
+#: boundaries made one.
+GOLDEN_FINALIZED = "481523da5dfded009dc8aec6"
 GOLDEN_REDIRECTS = "ba27480e3873f7ebb5e91fcc"
 GOLDEN_WHOLE = "98dc5eb33157f4c9e34307a0"
 

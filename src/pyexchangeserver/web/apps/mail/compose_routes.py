@@ -22,7 +22,9 @@ change number once it exists; ``cn`` is checked: ``409`` and the current ``cn`` 
 changed elsewhere, unless ``force=1``), ``from``, ``to`` / ``cc`` / ``bcc`` (repeated), ``subject``,
 ``body`` (the editor's HTML), ``in_reply_to``, ``references``, ``source`` (``102|103|104:<mid>``),
 ``source_id`` (that message's Message-ID, by which it is found when it was moved meanwhile),
-``forward`` (the original's mid) and ``forward_keep`` (its attachment numbers to take along).
+``forward`` (the original's mid) and ``forward_keep`` (its attachment numbers to take along), and
+``unchanged=1`` when nothing was changed in the panel since the draft had the ``cn`` it names: the
+draft stays as it is stored, and is sent so (which matters for one that another program wrote).
 
 Every request also says whose it is: ``page``, a random name that one open panel gives itself (two
 windows can have one draft open, with one ``compose_id``), and ``step``, the number of the request,
@@ -446,6 +448,7 @@ class ComposeRoutes:
             source_id=None if source_id is None else strip_xml_illegal(str(source_id))[:998],
             forward_from=parse_id(form.get("forward")),
             forward_keep=parse_mids(form.get("forward_keep")),
+            unchanged=form.get("unchanged") == "1",
             when=str(form.get("when", ""))[:40],
         )
         return (
@@ -586,6 +589,8 @@ class ComposeRoutes:
         """:meth:`_save` for a request that has its ``turn``: the page's own last write is no
         conflict, and what is stored now is its last write."""
         known = turn.change_number(mid, cn)
+        if force or cn is None or cn != known:  # (not the draft in which it changed nothing)
+            data = replace(data, unchanged=False)
         saved = await self._save(info, data, mid=mid, cn=known, force=force, sending=sending)
         if saved.status == "ok":
             turn.wrote(saved.mid, saved.change_number)

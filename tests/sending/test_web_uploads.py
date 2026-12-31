@@ -18,7 +18,7 @@ which the
 * the bytes, against a verbatim copy of the functions as they were: every case of a corpus (the
   first file and the fifth, a name with non-ASCII characters, a long one, a type nobody knows, an
   HTML draft and a plain one, an inline image, a reply with threading headers, a forward that
-  copied files, a signed and an encrypted draft that keep their MIME, a removal of the first, a
+  copied files, an invitation that keeps its MIME, a removal of the first, a
   middle and the last file, a number that is not there) leaves the same MIME, rows, change numbers
   and answer on a twin database. The boundary of a multipart message is random, so it is made a
   function of its text in these tests, and the two MIMEs are then equal byte for byte. These pass
@@ -713,6 +713,15 @@ ENCRYPTED = (
     + b'Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"\r\n'
     + b"Content-Transfer-Encoding: base64\r\n\r\nAAAAAAAAAAAAAAAA\r\n"
 )
+INVITATION = (
+    HEAD
+    + b"Subject: An invitation\r\nMessage-ID: <invite@t.invalid>\r\nMIME-Version: 1.0\r\n"
+    + b"Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\nBEGIN:VCALENDAR\r\n"
+    + b"VERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:invite@t.invalid\r\n"
+    + b"DTSTAMP:20261026T100000Z\r\nDTSTART:20261102T100000Z\r\nDTEND:20261102T110000Z\r\n"
+    + b"SUMMARY:An invitation\r\nORGANIZER:mailto:alice@example.invalid\r\n"
+    + b"ATTENDEE:mailto:far@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
 INLINE = build_message(
     sender="Alice <alice@example.invalid>",
     to=FAR,
@@ -815,11 +824,10 @@ SCENARIOS: dict[str, tuple[Callable[[Session, int, int], int], list[tuple[Any, .
         forward_draft,
         [add("c.txt", 3_000, "text/plain"), drop(0), add("d.txt", 3_000, "text/plain")],
     ),
-    "a signed draft keeps its MIME": (
-        delivered_draft(SIGNED),
-        [add("a.pdf", 5_000), drop(0), drop(1)],
+    "an invitation another program left in Drafts keeps its MIME": (
+        delivered_draft(INVITATION),
+        [add("a.pdf", 5_000), drop(0)],
     ),
-    "an encrypted draft keeps its MIME": (delivered_draft(ENCRYPTED), [add("a.pdf", 5_000)]),
     "removing the first file": (web_draft(), [*THREE, drop(0)]),
     "removing a middle file": (web_draft(), [*THREE, drop(1), add("d.bin", 1_000)]),
     "removing the last file, then adding one": (
@@ -864,6 +872,62 @@ async def test_the_routes_leave_the_rows_the_old_functions_left(twin: Twin, scen
     twin.build(builder)
     for step in steps:
         await twin.run(step)
+
+
+async def test_a_signed_draft_that_is_given_a_file_is_an_ordinary_message(
+    mail_web,  # noqa: ANN001
+) -> None:
+    """The signature is of the message without the file. The draft kept the message that was signed,
+    and the file that the page had listed did not go; the message is written anew from the rows
+    now, with the headers it had, as when the phone changes such a draft. The signature is not
+    listed as a file, and goes."""
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        mid = delivered_draft(SIGNED)(session, mail.mailbox_id, mail.user_id)
+    cn = stored(mail, mid)["cn"]
+    pdf = content_of("a.pdf", 5_000)
+
+    status, answer = await upload(harness, mid, cn, "a.pdf", pdf, "application/pdf")
+
+    assert (status, answer["cn"]) == (200, cn + 2)
+    assert [(a["number"], a["name"]) for a in answer["attachments"]] == [(0, "a.pdf")]
+    raw = stored(mail, mid)["mime"]
+    assert b"The signed text" in raw and b"pkcs7" not in raw
+    message = email.message_from_bytes(raw)
+    kinds = [part.get_content_type() for part in message.walk()]
+    assert kinds == ["multipart/mixed", "text/plain", "application/pdf"]
+    assert [p.get_payload(decode=True) for p in message.walk() if p.get_filename()] == [pdf]
+    assert (message["Message-ID"], message["Subject"], message["To"], message["Date"]) == (
+        "<signed@t.invalid>",
+        "A signed draft",
+        "far@example.invalid",
+        "Mon, 26 Oct 2026 10:00:00 +0000",
+    )
+
+    status, answer = await remove(harness, mid, 0, answer["cn"])
+
+    assert (status, answer["cn"], answer["attachments"]) == (200, cn + 4, [])
+    left = email.message_from_bytes(stored(mail, mid)["mime"])
+    assert left.get_content_type() == "text/plain" and "The signed text" in left.get_payload()
+
+
+async def test_an_encrypted_draft_takes_no_file_and_gives_none(
+    mail_web,  # noqa: ANN001
+) -> None:
+    """Nothing can be written into it, or taken out of it, without the key. It kept the message as
+    it was, and the page listed a file that did not go."""
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        mid = delivered_draft(ENCRYPTED)(session, mail.mailbox_id, mail.user_id)
+    cn = stored(mail, mid)["cn"]
+    numbers = [f[0] for f in stored(mail, mid)["files"]]
+    before = everything(harness.factory)
+
+    answers = [await upload(harness, mid, cn, "a.pdf", b"%PDF", "application/pdf")]
+    answers += [await remove(harness, mid, number, cn) for number in numbers]
+
+    assert answers == [(422, {"error": drafts.SEALED_NOTICE})] * (1 + len(numbers))
+    assert everything(harness.factory) == before
 
 
 # --------------------------------------------------------------------------- #
@@ -1815,17 +1879,33 @@ async def test_the_steps_are_plain_data_and_the_compute_steps_need_no_database(
     assert removed.change_number == cn and removed.mime is not None
     assert b"photo0.jpg" not in removed.mime and b"photo1.jpg" in removed.mime
 
-    # a draft that cannot be recomposed keeps its MIME: the plan says so
+    # a draft that cannot be recomposed keeps its MIME: the plan says so. A signed one is composed
+    # as a message without the signature, and an encrypted one is not read for a plan
     with session_scope(harness.factory) as session:
-        signed = delivered_draft(SIGNED)(session, mail.mailbox_id, mail.user_id)
-    with harness.read_factory() as session:
-        facts = drafts.read_upload(
-            session, mail.mailbox_id, signed, size=10, change_number=None, cap=cap
+        invitation, signed, encrypted = (
+            delivered_draft(raw)(session, mail.mailbox_id, mail.user_id)
+            for raw in (INVITATION, SIGNED, ENCRYPTED)
         )
-    assert facts.snapshot is not None
-    with no_database():
-        kept = drafts.plan_upload(facts, "a.pdf", "application/pdf", b"0123456789")
-    assert kept.mime is None and kept.change_number == facts.snapshot.change_number
+
+    def read(mid: int) -> drafts.AttachmentFacts:
+        with harness.read_factory() as session:
+            return drafts.read_upload(
+                session, mail.mailbox_id, mid, size=10, change_number=None, cap=cap
+            )
+
+    kept, unsigned = [], []
+    for draft, plans in ((invitation, kept), (signed, unsigned)):
+        facts = read(draft)
+        assert facts.snapshot is not None
+        with no_database():
+            plans += [drafts.plan_upload(facts, "a.pdf", "application/pdf", b"0123456789")]
+        assert plans[0].change_number == facts.snapshot.change_number
+    assert kept[0].mime is None
+    assert unsigned[0].mime is not None and b"pkcs7" not in unsigned[0].mime
+    assert b"The signed text" in unsigned[0].mime and b"a.pdf" in unsigned[0].mime
+    refused = read(encrypted)
+    assert refused.snapshot is None and refused.outcome is not None
+    assert (refused.outcome.status, refused.outcome.error) == ("invalid", drafts.SEALED_NOTICE)
 
 
 async def test_the_read_steps_say_gone_conflict_too_big_or_not_there(

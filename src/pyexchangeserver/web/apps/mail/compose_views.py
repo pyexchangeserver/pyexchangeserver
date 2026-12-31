@@ -46,7 +46,7 @@ LOCAL_FORMAT = "%Y-%m-%dT%H:%M"
 PANEL_ID = "compose"
 
 
-def _chip(person: Person) -> Element:
+def _chip(person: Person, *, locked: bool) -> Element:
     return span(
         ".chip",
         data_name=person.name,
@@ -54,13 +54,17 @@ def _chip(person: Person) -> Element:
         title=person.address,
     )[
         span(".chip-label")[person.name or person.address],
-        button(".chip-remove", type="button", aria_label=f"Remove {person.name or person.address}")[
-            icon("x", class_="icon-small")
-        ],
+        None
+        if locked
+        else button(
+            ".chip-remove", type="button", aria_label=f"Remove {person.name or person.address}"
+        )[icon("x", class_="icon-small")],
     ]
 
 
-def _recipient_row(field: str, text: str, people: tuple[Person, ...], *, hidden: bool) -> Element:
+def _recipient_row(
+    field: str, text: str, people: tuple[Person, ...], *, hidden: bool, locked: bool
+) -> Element:
     return div(
         ".compose-row.compose-recipients",
         {"hidden": True} if hidden else {},
@@ -69,7 +73,7 @@ def _recipient_row(field: str, text: str, people: tuple[Person, ...], *, hidden:
     )[
         label(".compose-label", for_=f"compose-{field}")[text],
         div(".chips", data_chips=field)[
-            [_chip(person) for person in people],
+            [_chip(person, locked=locked) for person in people],
             input(
                 f"#compose-{field}.chip-input",
                 type="text",
@@ -83,12 +87,15 @@ def _recipient_row(field: str, text: str, people: tuple[Person, ...], *, hidden:
                 aria_controls="compose-suggestions",
                 aria_label=text.rstrip(":"),
                 data_chip_input=field,
+                disabled=locked,
             ),
         ],
     ]
 
 
-def _attachment(seed_mid: int | None, number: int, name: str, size: int) -> Element:
+def _attachment(
+    seed_mid: int | None, number: int, name: str, size: int, *, locked: bool
+) -> Element:
     base = f"/mail/message/{seed_mid}/attachment/{number}" if seed_mid else ""
     return li(".compose-file", data_number=str(number), data_size=str(size))[
         icon("paperclip", class_="icon-small"),
@@ -96,9 +103,11 @@ def _attachment(seed_mid: int | None, number: int, name: str, size: int) -> Elem
         if base
         else span(".compose-file-name")[name or "attachment"],
         span(".secondary")[size_text(size)],
-        button(".chip-remove", type="button", aria_label=f"Remove {name}", data_remove_file=True)[
-            icon("x", class_="icon-small")
-        ],
+        None
+        if locked
+        else button(
+            ".chip-remove", type="button", aria_label=f"Remove {name}", data_remove_file=True
+        )[icon("x", class_="icon-small")],
     ]
 
 
@@ -207,13 +216,17 @@ def compose_panel(
     now: datetime | None = None,
 ) -> Element:
     """The panel for ``seed`` (a blank message, a reply, a forward or a reopened draft). ``zone``
-    is the user's time zone, which Send later asks the time in."""
+    is the user's time zone, which Send later asks the time in. A ``locked`` seed can be sent as it
+    is and not changed: the panel shows it, and has nothing to change it with."""
     has_extra = bool(seed.cc or seed.bcc)
+    locked = seed.locked
     from_options = [
         option(value=i.address, selected=i.address.casefold() == seed.sender.casefold())[i.text]
         for i in seed.identities
     ]
-    files = [_attachment(seed.mid, a_.number, a_.name, a_.size) for a_ in seed.attachments]
+    files = [
+        _attachment(seed.mid, a_.number, a_.name, a_.size, locked=locked) for a_ in seed.attachments
+    ]
     files += [_forward_file(a_.number, a_.name, a_.size) for a_ in seed.forward_files]
     return div(
         f"#{PANEL_ID}.compose-panel",
@@ -226,6 +239,7 @@ def compose_panel(
         data_source_id=seed.source_id or None,
         data_forward_from=str(seed.forward_from) if seed.forward_from is not None else None,
         data_size_cap=str(seed.size_cap) if seed.size_cap else None,
+        data_locked=locked,
     )[
         form(".compose-form", method="post", action="/mail/compose/send", novalidate=True)[
             input(type="hidden", name=CSRF_FIELD, value=csrf_token),
@@ -258,17 +272,18 @@ def compose_panel(
                     title="Close",
                 )[icon("x")],
             ],
+            p(".compose-notice")[seed.notice] if seed.notice else None,
             div(".compose-fields")[
-                _recipient_row("to", "To:", seed.to, hidden=False),
-                _recipient_row("cc", "Cc:", seed.cc, hidden=not has_extra),
-                _recipient_row("bcc", "Bcc:", seed.bcc, hidden=not has_extra),
+                _recipient_row("to", "To:", seed.to, hidden=False, locked=locked),
+                _recipient_row("cc", "Cc:", seed.cc, hidden=not has_extra, locked=locked),
+                _recipient_row("bcc", "Bcc:", seed.bcc, hidden=not has_extra, locked=locked),
                 div(
                     ".compose-row.compose-from",
                     {"hidden": True} if not has_extra else {},
                     data_extra=True,
                 )[
                     label(".compose-label", for_="compose-from")["From:"],
-                    select("#compose-from", name="from")[from_options],
+                    select("#compose-from", name="from", disabled=locked)[from_options],
                 ],
                 button(
                     ".compose-more",
@@ -286,37 +301,43 @@ def compose_panel(
                         aria_label="Subject",
                         autocomplete="off",
                         maxlength="500",
+                        readonly=locked,
                     )
                 ],
             ],
             ul("#compose-suggestions.compose-suggest", hidden=True, role="listbox"),
-            _format_bar(),
+            None if locked else _format_bar(),
             div(
                 "#compose-editor.compose-editor",
                 aria_label="Message",
                 role="textbox",
                 aria_multiline="true",
+                aria_readonly="true" if locked else None,
             ),
             textarea("#compose-initial", hidden=True, readonly=True, aria_hidden="true")[seed.body],
             ul(".compose-files", hidden=not files)[files],
             p(".compose-status", role="status", aria_live="polite"),
             div(".compose-conflict", hidden=True, role="alert")[
                 span["This draft was changed on another device."],
-                button(".button", type="button", data_compose="keep")["Keep mine"],
+                None
+                if locked
+                else button(".button", type="button", data_compose="keep")["Keep mine"],
                 button(".button", type="button", data_compose="reload")["Reload"],
             ],
             div(".compose-gone", hidden=True, role="alert")[
                 span["This draft was deleted or sent on another device."],
-                button(".button", type="button", data_compose="savenew")["Save as New Draft"],
+                None
+                if locked
+                else button(".button", type="button", data_compose="savenew")["Save as New Draft"],
             ],
-            _compose_tools(),
+            _compose_tools(locked=locked),
         ],
         _save_dialog(),
         _later_dialog(zone or ZoneInfo("UTC"), now or datetime.now(UTC)),
     ]
 
 
-def _compose_tools() -> Element:
+def _compose_tools(*, locked: bool) -> Element:
     def tool(name: str, glyph: str, text: str) -> Element:
         return button(
             ".tool-button",
@@ -327,13 +348,16 @@ def _compose_tools() -> Element:
             aria_pressed="false" if name == "format" else None,
         )[icon(glyph)]
 
-    return div(".compose-tools")[
+    editing = [
         tool("attach", "paperclip", "Attach a file"),
         input("#compose-file", type="file", multiple=True, hidden=True, data_compose="file"),
         tool("format", "type", "Format"),
         span(".fmt-gap"),
         tool("undo", "undo-2", "Undo"),
         tool("redo", "redo-2", "Redo"),
+    ]
+    return div(".compose-tools")[
+        None if locked else editing,
         button(
             ".tool-button.compose-later-button",
             type="button",

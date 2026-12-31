@@ -828,6 +828,15 @@ _PROTECTED_TYPES = frozenset(
 )
 
 
+def protection(content_type: str) -> Literal["", "signed", "sealed"]:
+    """How a message whose top-level type is ``content_type`` is protected: ``signed``, its text can
+    be read beside the signature; ``sealed``, it is encrypted, or signed in a form that has the text
+    in it."""
+    if content_type not in _PROTECTED_TYPES:
+        return ""
+    return "signed" if content_type == "multipart/signed" else "sealed"
+
+
 def is_mail_note(item: Item) -> bool:
     """An IPM.Note message (a meeting / iMIP message is not one: its calendar bytes are exact)."""
     return item.message_class.startswith(_MAIL_CLASS_PREFIX)
