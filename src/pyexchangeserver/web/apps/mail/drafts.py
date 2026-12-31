@@ -595,13 +595,23 @@ def new_compose(
     reply_to = _people_of(original, RecipientType.REPLY_TO)
     originals_to = _people_of(original, RecipientType.TO)
     originals_cc = _people_of(original, RecipientType.CC)
-    own = {i.address.casefold() for i in ids}
-    sender = ids[0].address
-    named = next(
-        (p.address for p in (*originals_to, *originals_cc) if p.address.casefold() in own), ""
+    own = {i.address.casefold(): i.address for i in ids}
+    folder = session.get(Folder, original.folder_id)
+    outgoing = folder is not None and folder.special_role in (
+        SpecialFolder.SENT.value,
+        SpecialFolder.DRAFTS.value,
     )
-    if named:
-        sender = next(i.address for i in ids if i.address.casefold() == named.casefold())
+    # One's own mail is told by its sender: it may lie anywhere by now. But a form on a web page
+    # writes in the owner's name too, and says in Reply-To who filled it in (who may have a copy).
+    known = {p.address.casefold() for p in originals_to} | own.keys()
+    mine = [p for p in senders if p.address.casefold() in own]
+    if mine and all(p.address.casefold() in known for p in reply_to):
+        outgoing = True
+    # From the address it went from, or came to.
+    found = [*(mine if outgoing else ()), *originals_to, *originals_cc]
+    sender = next(
+        (own[p.address.casefold()] for p in found if p.address.casefold() in own), ids[0].address
+    )
     when = long_date(original.date_received or original.created_at, zone, clock=clock)
     who = senders[0] if senders else Person("", "")
     tokens = message_id_tokens(original.internet_message_id or "")
@@ -641,11 +651,6 @@ def new_compose(
             title="Forward",
             size_cap=size_cap,
         )
-    folder = session.get(Folder, original.folder_id)
-    outgoing = folder is not None and folder.special_role in (
-        SpecialFolder.SENT.value,
-        SpecialFolder.DRAFTS.value,
-    )
     target = originals_to if outgoing else (reply_to or senders)
     to_people = _unseen([p for p in target if p.address.casefold() not in own] or target)
     cc_people: tuple[Person, ...] = ()

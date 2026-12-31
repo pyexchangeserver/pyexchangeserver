@@ -9,6 +9,7 @@ import tracemalloc
 from email import message_from_bytes, policy
 from typing import Any
 
+import pytest
 from aiohttp import FormData
 from lxml import html as lxml_html
 from sqlalchemy import select
@@ -223,6 +224,70 @@ async def test_from_offers_the_primary_address_and_every_alias(mail_web) -> None
     assert "sales@example.invalid" in summary and "alice@example.invalid" not in summary
     blank = " ".join(tree.xpath('//button[contains(@class, "compose-more")]//text()'))
     assert "alice@example.invalid" in blank
+
+
+async def answer_of(harness, verb: str, mid: int) -> tuple[str, list[str], list[str]]:  # noqa: ANN001
+    """What the panel for the answer says: the sender, To and Cc."""
+    page = await (await harness.client.get(f"/mail/compose?{verb}={mid}")).text()
+    tree = lxml_html.fromstring(page)
+    (sender,) = tree.xpath('//select[@id="compose-from"]/option[@selected]/@value')
+    chips = '//*[@data-chips="{}"]/span[contains(@class,"chip")]/@data-address'
+    return sender, tree.xpath(chips.format("to")), tree.xpath(chips.format("cc"))
+
+
+ANN, BEN, ALICE = "ann@example.net", "ben@example.net", "alice@example.invalid"
+CLUB, SALES = "club@example.invalid", "sales@example.invalid"  # (two more addresses of hers)
+
+
+@pytest.mark.parametrize("where", ["sent", "inbox", "a folder"])
+@pytest.mark.parametrize("sender", [ALICE, CLUB, "Alice at the club <CLUB@Example.invalid>"])
+async def test_ones_own_mail_is_answered_to_the_people_it_went_to(mail_web, sender, where) -> None:
+    """From the address it went from, wherever it lies: archived, filed with the conversation, or
+    a copy one sent oneself. It was told by its folder, and its sender looked for in To and Cc."""
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, ALICE)
+        assert user is not None
+        add_alias(session, user, SALES)
+        add_alias(session, user, CLUB)
+    fid = mail.new_folder("Club") if where == "a folder" else mail.fid(SpecialFolder(where))
+    mid = mail.deliver(sender=sender, to=f"{ANN}, {SALES}", cc=BEN, fid=fid)
+    own = CLUB if "club" in sender.lower() else ALICE
+    assert await answer_of(harness, "reply", mid) == (own, [ANN], [])
+    assert await answer_of(harness, "replyall", mid) == (own, [ANN], [BEN])
+    assert await answer_of(harness, "forward", mid) == (own, [], [])
+
+
+async def test_whose_mail_it_is_when_the_sender_does_not_say_so(mail_web) -> None:
+    harness, mail = mail_web
+    with session_scope(harness.factory) as session:
+        user = user_by_address(session, ALICE)
+        assert user is not None
+        add_alias(session, user, CLUB)
+    # a note to oneself stays one
+    note = mail.deliver(sender=ALICE, to=ALICE)
+    assert await answer_of(harness, "reply", note) == (ALICE, [ALICE], [])
+    assert await answer_of(harness, "replyall", note) == (ALICE, [ALICE], [])
+    # one's own post to a list that asks for the answers itself
+    post_ = {"to": "walks@lists.example", "extra_headers": {"Reply-To": "walks@lists.example"}}
+    listed = mail.deliver(sender=CLUB, **post_)
+    assert await answer_of(harness, "reply", listed) == (CLUB, ["walks@lists.example"], [])
+    # the form of a web page writes in the owner's name; who filled it in is in Reply-To
+    form_ = {"to": f"{CLUB}, {BEN}", "extra_headers": {"Reply-To": f"Ann <{ANN}>"}}
+    filled = mail.deliver(sender=ALICE, **form_)
+    assert await answer_of(harness, "reply", filled) == (CLUB, [ANN], [])
+    assert await answer_of(harness, "replyall", filled) == (CLUB, [ANN], [BEN])
+    # (who may have a copy of it)
+    copied = {"to": CLUB, "cc": ANN, "extra_headers": {"Reply-To": f"Ann <{ANN}>"}}
+    asked = mail.deliver(sender=CLUB, **copied)
+    assert await answer_of(harness, "reply", asked) == (CLUB, [ANN], [])
+    assert await answer_of(harness, "replyall", asked) == (CLUB, [ANN], [])
+    # what lies in Sent went from here, whatever it says
+    sent = mail.deliver(sender=ALICE, role=SpecialFolder.SENT, **form_)
+    assert await answer_of(harness, "reply", sent) == (ALICE, [BEN], [])
+    # and somebody else's mail is answered to them, from the address it came to
+    theirs = mail.deliver(sender=ANN, to=f"{BEN}, {CLUB}")
+    assert await answer_of(harness, "replyall", theirs) == (CLUB, [ANN], [BEN])
 
 
 async def test_the_first_save_makes_the_draft_and_later_saves_update_it(mail_web) -> None:
