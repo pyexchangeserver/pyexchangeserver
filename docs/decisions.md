@@ -16,8 +16,124 @@ or a test.
 | Names, alerts or repeating tasks | [PD-14 through PD-12](#pd-14-keep-a-custom-contact-filing-name) |
 | Speed of the database, or what a power cut may cost | [PD-27](#pd-27-put-a-change-on-the-disk-before-answering) |
 | Mail that breaks a length limit | [PD-28](#pd-28-take-long-lines-and-pass-them-on-as-they-came) |
+| Conversations in other people's mail programs | [PD-29](#pd-29-write-the-ids-of-a-mail-as-they-are) |
+| Alerts on the phone and notices in the Inbox | [PD-30](#pd-30-tell-the-phone-that-something-happened-and-the-inbox-what) |
+| Writing mail in webmail | [PD-31 through PD-34](#pd-31-send-what-the-composer-shows) |
 | Time zones or outgoing mail | [PD-10](#pd-10-describe-every-offset-change-in-a-year) and [PD-9](#pd-9-retry-recipient-limits-on-the-same-connection) |
 | Installation, DNS or the first public release | [PD-5 through PD-1](#pd-5-keep-code-and-mail-in-separate-places) |
+
+## PD-34 Go Back beside the mail that is being written
+
+In webmail, Back and Forward replace what is in `<main>` and nothing else. The composer hangs beside
+it and stays, as it does when you open another folder. Back to the address a composer was opened at
+brings the page without a second composer. On a phone the composer covers the page, so Back would
+seem to do nothing. There it does what the composer's **x** does.
+
+htmx puts a page it got for Back in the place of the whole body unless an element has
+`hx-history-elt`. `components.js` writes that word into the page on its way in, and the markup doesn't
+have it. A tab that was opened before an update has a `<main>` without it, and would put the content
+of `<main>` in the place of everything, the top bar included.
+
+## PD-33 Put into To what was typed
+
+The suggestions under **To**, **Cc** and **Bcc** help with a part of a name: Enter and Tab take the
+first of them. An address is taken as it stands, and the beginning of one stands for an address that
+begins so. What looks like a whole address counts as a beginning too, if a longer one is known and
+another part of its domain is still missing, unless it ends with `.com`, `.net`, `.org` or the like.
+Before, `ann@example.net` and Tab could put Joann into **To**, because her address contains it. The
+suggestion that is marked is the one Enter takes, and there may be none. The arrow keys, the mouse and
+a finger choose any of them.
+
+The price is that Tab no longer corrects a slip at the end of a whole address. `Compose.meant()` in
+`compose.js` is the one place that decides.
+
+## PD-32 Send a draft once, and as it stands
+
+A message in Drafts was not sent: the transaction that sends it deletes it. So webmail goes by the
+draft and not by its `Message-ID`, which a copy made on the Mac or a sent mail moved back to Drafts has
+as well. Such a draft goes out under a new one. When the draft is gone, webmail looks for what became
+of it, in Sent and in the Outbox, and compares. The same sender, people, subject and text mean that it
+went. Anything else is an earlier version, and the page keeps what was written since. Looks and files
+are left out of the comparison: the editor writes another program's HTML in its own way, and the page
+itself says whether they were changed.
+
+A draft in which nothing was changed goes out as it is stored, because another program may have
+written or signed it. Only the date, the `Message-ID` and the sender are written anew: the date is the
+time it is sent, and the sender the one webmail shows. The iPhone, for one, stores its drafts without
+the user's name. A message with HTML alone gets a plain text beside it. A mail that was received and
+is used again loses the marks of its first way.
+
+Webmail puts a new frame around the same text, files and pictures when the stored message can't go as
+it is: when a line is longer than a mail server has to take, or nothing says how its letters are
+written. One that holds a mail or the report of a bounce goes as it is all the same, because the
+composer can't write those as they were. An EWS program that sends its own draft gets what it wrote.
+
+A signed draft that is changed goes out without its signature. An encrypted one can't be changed.
+After a change in webmail the pictures in the text of a draft from a phone or a Mac are ordinary files,
+on every device: the editor shows no pictures, and the list has to name every file that goes along.
+
+A forwarded invitation is a mail and invites nobody. Its calendar file goes along as
+`application/ics`, because a `text/calendar` part would invite whoever gets it.
+
+An EWS program can't send a draft that names somebody without an address either. The iPhone's own way
+of sending and the release of a scheduled message still reach the others and end in a report to the
+sender. To refuse when the time has come would lose the mail for everybody.
+
+## PD-31 Send what the composer shows
+
+The composer's requests all read and write one draft, so they take turns. Each is made when the one
+before it has ended, with the text and the draft as they are then. A save goes before the files that
+wait, and beside the one that is uploading, because that can take minutes. It names that upload, so
+the server doesn't refuse it for coming after a newer request. Nothing is waited for longer than two
+minutes, plus the time a long text takes on a slow line, and an upload no longer than one minute
+without progress.
+
+**Send**, **Send later** and **Save** on closing come last. They look at the files first and stop at
+one that isn't attached or couldn't be removed. Such a file keeps its line in red until the user
+removes it or attaches it again.
+
+A page knows its own writes by a name it gives itself and a number that counts up. The server
+remembers the last write of a thousand pages, in memory, and goes by the draft's change number alone
+after a restart.
+
+While a draft was changed on another device, nothing is saved or sent until the user chooses **Keep
+mine** or **Reload**. **Don't Save** deletes a draft only if this page made it, nobody saved it on
+request and nobody has changed it since.
+
+Somebody in **To** who has no address yet stays in the draft as a recipient made of words, as in a
+draft from the iPhone. **Send** refuses it by name.
+
+## PD-30 Tell the phone that something happened, and the Inbox what
+
+A new account, a password reset by an admin and a change to an admin role, an alias, a domain or a rule
+that sends mail put a notice in the Inbox of those concerned and send the phone one of a few fixed
+sentences. The alert service is often a public server where anybody who knows the topic can read along.
+So the sentence names no account, address or rule, and the notice has the details.
+`adminops/pushhook.py` holds the sentences.
+
+On systemd only the root helper knows the address of the alert service. A container has no helper, so
+`compose.yaml` gives the server `secrets/monitor.env`, the monitor's own file. Don't give the server
+any other file of `secrets/`: the backup's keys are there.
+
+The alert leaves once, after the change is stored. One that fails is a single warning and isn't
+repeated, because the notice is in the Inbox anyway. A redirect counts as a failure: followed, it looks
+like a success and delivers nothing. `pyexchange-admin` waits up to ten seconds for its alert, since
+its process ends with it.
+
+New accounts and alias changes from the command line aren't reported while every admin still has an
+unused enrollment code. Whoever makes them is setting up the server, and the Interop suites count what
+is in the first account's Inbox.
+
+## PD-29 Write the ids of a mail as they are
+
+`Message-ID`, `In-Reply-To`, `References` and the other fields that hold ids are never encoded or cut,
+however long an id is. Mail programs compare the bytes, and an encoded id is another id to them. Two
+kinds are the exception. An id longer than 997 characters is left out, because no line may hold it and
+a strict server would refuse the mail. One with letters beyond ASCII is encoded in every field but
+`Message-ID`: written raw it would need `SMTPUTF8` of every server on the way.
+
+Ids that an earlier version stored in their encoded or cut form are not rewritten. A repeated mail or
+Send is looked for under both forms.
 
 ## PD-28 Take long lines, and pass them on as they came
 

@@ -9,6 +9,126 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+### Fixed
+
+Mail, certificates and alerts:
+
+- Mail is on the disk before the server confirms it, and so is every other change. Before, a power
+  cut or a reset of the machine could take back the last half minute. The senders didn't send that
+  mail again, and the iPhone and the Mac silently skipped the messages that came next.
+  A full disk no longer makes the server confirm a change it couldn't store.
+- Mail with a very long line now arrives. Some newsletters are written that way, and so are long
+  threads from Outlook. The server refused them for good, and only the sender heard of it. A
+  message that is refused for its size now leaves a line in the log.
+- A renewed TLS certificate is stored only if the server can start with it. A download that broke
+  off could leave a damaged certificate, and the next start failed. The running server now
+  replaces certificate files that are damaged or gone, and so does `tls-order`. If it can't, the
+  monitor alerts at once and warns you not to restart.
+- Replies to mail from Microsoft 365, Outlook.com and services that use Amazon SES now join the
+  conversation in the other person's mail program. A reply from webmail, an automatic reply or a
+  rule's reply used to start a new one there, and so did forwarding from a phone.
+- Mail from some versions of Outlook now stays in one conversation. If its server delivers a
+  message twice, you get it once.
+- Names with accents, or in Chinese or another script, now appear as names above a quoted
+  message, at the top of a forward and in webmail's **From** menu. They used to read
+  `=?utf-8?b?...?=`.
+- A mail begun on the iPhone or the Mac and sent later from webmail, or by an EWS program, has the
+  date it was sent. It used to have the date it was begun, and landed far down in the recipient's
+  list.
+- Nobody outside can cancel or move a meeting in a colleague's name by writing your domain in
+  another way. Such a message is now filed as ordinary mail and leaves the calendar alone.
+- Marking hundreds of messages as read on the Mac no longer holds up your other devices for long.
+  For 500 messages they wait two to three seconds, not ten.
+- When you choose another of your addresses as the sender of a draft on the iPhone, webmail and the
+  Mac use it too.
+- An EWS program can no longer send a draft that names somebody without an address. It gets an
+  error, and the draft stays. Before, the mail went to the others only.
+- A search in the server's directory from the iPhone or an EWS program finds people by first and
+  last name in any order.
+- On Docker your phone now hears when an admin opens **Admin** from a new address, when an account
+  is created, when a role, an alias or a domain changes, when an admin resets a password and when a
+  rule starts to send mail. The guide promised most of this, but only the monitor's alerts ever
+  arrived. An alert that can't be sent now leaves one warning in the log, on systemd too.
+- Changes made with `pyexchange-admin` are now reported like those made in **Admin**: a new role,
+  new accounts, alias changes, and a password reset to the user concerned. Accounts you create
+  while still setting up the server aren't reported.
+- Admins now get a notice when somebody adds or turns on a rule that sends mail. It names the
+  account, the rule and where the mail goes. Before, only the mailbox's owner was told, and someone
+  who had taken over the account could delete that.
+- The setup now shows how to turn on alerts, health checks and backups on Docker, and **Admin →
+  Backups** the alerts and the backups. The setup used to say that alerts weren't available there.
+- On systemd, **Admin** no longer says that the helper isn't running when a log is long or when
+  the helper refuses a request. It shows the log, or the reason.
+
+Writing mail in webmail:
+
+- A message no longer goes out without a file it shows. If a file was still uploading, was too big
+  or had failed, **Send** said "Message sent" and left it out. Now **Send**, **Send later** and
+  **Save** on closing wait for uploads, and if a file isn't attached, the message stays open and
+  names it. The notice about such a file stays in the list, in red, until you remove the file or
+  attach it again.
+- A file you remove from a message is no longer sent all the same. A forward that is too large no
+  longer goes out without the files that don't fit.
+- Webmail says "Message sent" only for the mail that went. A copy of a draft, or a sent mail you
+  moved back to Drafts, is now sent. If the connection drops while you send and you change the
+  text, webmail tells you that an earlier version has gone and keeps the new one.
+- The same for **Send later**: if the connection drops, the message is scheduled once, for the time
+  you chose last. If you change the text, you can cancel the version that waits right there.
+  Before, both could go out.
+- What you write while a file uploads is saved, and no longer lost when you close the message. It
+  is also saved when you lock the phone or switch to another app. The browser asks before you leave
+  while a file is uploading or a message is being sent.
+- The message you're writing stays on the screen when you open a folder, even with a double click,
+  when you close **Scheduled** and when you go **Back** in the browser. Before, it could vanish
+  without a word, and its text was only in **Drafts**. On a phone, where it covers the page, **Back**
+  closes it and asks whether to keep it.
+- When a draft was changed on another device, webmail waits for your answer. Before, its next
+  automatic save wrote over what you had written on the phone. It no longer asks when only its own
+  last answer was lost.
+- **Don't Save** no longer deletes a draft you had saved yourself, or one that was changed on
+  another device in the meantime.
+- After you send a draft, webmail no longer shows it beside the list as "not sent". After a save,
+  it shows the new text.
+- Photos in the text of a draft from the iPhone or the Mac no longer vanish when you change the
+  draft. If you change nothing, they stay where they are.
+- A draft that was signed on another device goes out as it was signed. If you change it, your
+  changes are sent and the signature is removed. An encrypted draft can be sent from webmail but
+  not changed. Before, webmail took your changes and sent the old text.
+- A forward brings the photos in the text of the original along, as files you can take off. Before,
+  they were lost without a word. It keeps its files when you archive, move or delete the original
+  while you write. If they are gone for good, **Send** says so. The original is marked as replied
+  or forwarded wherever it is by then.
+- **Reply**, **Reply All** and **Forward** work on invitations and on answers to them. A forwarded
+  invitation is an ordinary mail that invites nobody. Its calendar file goes along if it has one.
+- **Reply** and **Reply All** on a mail you sent yourself go to the people it went to, from the
+  address you sent it from, in whatever folder it is. Before, the answer came from your main
+  address, and outside **Sent** it went to yourself.
+- The address you type in **To** is the one that gets the mail. Before, Tab or Enter after
+  `ann@example.net` could put Joann into **To**, because her address contains it. The highlighted
+  suggestion is the one Enter takes, and the arrow keys still pick any other.
+- Suggestions for recipients and meeting guests now find people by first and last name together, and
+  names with accents in small or capital letters. People whose name begins with what you type come
+  first. Contacts you deleted on the iPhone are no longer offered.
+- Names keep their commas and colons. "Moor, Ben" went out as "Moor Ben", and "10:30" as "30". A
+  contact filed as "Moor, Ben" is now addressed as Ben Moor.
+- Addresses pasted into **To**, **Cc** or **Bcc** from several lines or from spreadsheet cells
+  become one person each, with the names beside them. They used to end up as one red entry.
+- A name in **To**, **Cc** or **Bcc** that isn't an address yet stays in the draft, in red. Webmail
+  used to drop it without a word, also from a draft begun on the iPhone. An address with a stray
+  dot, such as `ben@example..com`, is red as well.
+- Webmail works better with Chinese and Japanese input. The Enter that takes over a word no longer
+  adds a recipient, and the Escape that takes it back no longer closes the event editor and loses
+  what you typed. A contact is found by the whole name as people write it, without a blank.
+- **Bold**, **Italic**, the lists and **Quote** can be switched off again, and the buttons show what
+  is on where the cursor is.
+- In dark mode you write on a light sheet, as the reader shows mail, so dark letters in a quoted
+  message can be read. Words copied from Calendar or Contacts no longer reach the recipient on a
+  dark bar.
+- Files keep names with a quotation mark or several semicolons, and web pages saved from Chrome or
+  Edge (`.mhtml`) can be attached. Cells pasted from a spreadsheet no longer bring the notice that
+  pasted images aren't supported.
+- A webmail tab no longer keeps every message you have written in memory until you close it.
+
 ## [0.1.7]
 
 One refusal from another mail server can no longer stop everybody's outgoing mail, and the
