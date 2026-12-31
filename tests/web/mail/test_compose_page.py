@@ -8,6 +8,7 @@ draft, and each went its own way. Now they take turns."""
 from __future__ import annotations
 
 import json
+import re
 from email import message_from_bytes, policy
 from typing import Any
 
@@ -23,6 +24,8 @@ from pyexchangeserver.store import (
     touch_item,
 )
 from pyexchangeserver.store.service import folder_by_role
+from pyexchangeserver.web.apps.mail.sanitize import body_document
+from pyexchangeserver.web.core.static import STATIC_ROOT
 
 from ..harness import WebFactory, dev_config
 from ..jsrunner import NO_RUNTIME, NODE
@@ -501,6 +504,22 @@ async def test_the_format_bar_shows_what_the_cursor_is_in(mail_web, engine) -> N
         assert page.asked[2:] == ["makeOrderedList"] and page.pressed == ["Numbered list"]
         await page.cursor_in()
         assert page.pressed == []
+
+
+# --------------------------------------------------------------------------------------------
+# What is written, and what is pasted into it
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_mail_is_written_on_the_sheet_it_is_read_on() -> None:
+    """Also in dark mode: on the dark panel a quoted mail with black letters could not be read."""
+    css = (STATIC_ROOT / "css" / "mail.css").read_text()
+    (sheet,) = re.findall(r"^\.compose-editor \{ (color-scheme: .*) \}$", css, re.MULTILINE)
+    scheme, color, ground = sheet.rstrip(";").split("; ")
+    assert scheme == "color-scheme: light"
+    reader = body_document("").replace(":", ": ")
+    assert "html{color-scheme: light}" in reader
+    assert f"{ground};{color};" in reader
 
 
 # --------------------------------------------------------------------------------------------
