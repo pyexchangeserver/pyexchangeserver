@@ -206,13 +206,15 @@ class _Step:
 class _Written:
     """What a page did last: the number of the request, the draft, and the change number the draft
     had after it (``None``: the draft is gone, sent or thrown away); the number of its last upload
-    that was ``stored``, and of the ``upload`` it still waits for, if that was a save beside one."""
+    that was ``stored``, and of the ``upload`` it still waits for, if that was a save beside one;
+    and the change number the page ``knew`` before a save in which it had changed nothing."""
 
     number: int
     mid: int | None
     change_number: int | None
     stored: int = 0
     upload: int = 0
+    knew: int | None = None
 
 
 class _Turn:
@@ -250,7 +252,21 @@ class _Turn:
             return posted
         return max(posted or 0, last.change_number)
 
-    def wrote(self, mid: int | None, change_number: int | None, *, file: bool = False) -> None:
+    def knows(self, posted: int | None, known: int | None) -> bool:
+        """Whether the page has seen what is in the draft with the change number ``known``. One that
+        posts an older number has not, unless its own last save wrote nothing but the sender
+        (``drafts._write_sender``) and the answer that said so was lost."""
+        own = self.last is not None and self.last.knew == posted
+        return posted is not None and (posted == known or own)
+
+    def wrote(
+        self,
+        mid: int | None,
+        change_number: int | None,
+        *,
+        file: bool = False,
+        knew: int | None = None,
+    ) -> None:
         """The draft has this request now (``file``: an upload)."""
         if self._pages is None or self._key is None:
             return
@@ -262,6 +278,7 @@ class _Turn:
             change_number,
             stored=stored,
             upload=step.upload if step.upload > stored else 0,
+            knew=knew,
         )
         self._pages.move_to_end(self._key)
         while len(self._pages) > MAX_PAGES:
@@ -680,11 +697,12 @@ class ComposeRoutes:
         """:meth:`_save` for a request that has its ``turn``: the page's own last write is no
         conflict, and what is stored now is its last write."""
         known = turn.change_number(mid, cn)
-        if force or cn is None or cn != known:  # (not the draft in which it changed nothing)
+        if force or not turn.knows(cn, known):  # (not the draft in which it changed nothing)
             data = replace(data, unchanged=False)
         saved = await self._save(info, data, mid=mid, cn=known, force=force, sending=sending)
         if saved.status == "ok":
-            turn.wrote(saved.mid, saved.change_number)
+            knew = cn if data.unchanged else None
+            turn.wrote(saved.mid, saved.change_number, knew=knew)
         return saved
 
     async def _save(

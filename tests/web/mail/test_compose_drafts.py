@@ -20,12 +20,14 @@ from pyexchangeserver.content.textconv import html_to_text
 from pyexchangeserver.scheduledsend import now_utc, release_steps
 from pyexchangeserver.slotsteps import run_blocking
 from pyexchangeserver.store import (
+    Mailbox,
     OutboundMessage,
     SpecialFolder,
     User,
     add_alias,
     delete_item,
     session_scope,
+    set_delegate,
     update_item,
 )
 
@@ -84,7 +86,23 @@ SEALED = {
 }
 
 
-def drafted(mail: Mail, kind: str, body: bytes, **headers: str) -> int:
+PICTURE = part(
+    'image/png; name="house.png"',
+    b"the picture",
+    'Content-Disposition: inline; filename="house.png"',
+    "Content-Id: <house@phone.example>",
+)
+SHOWN = b'Content-Type: text/html\r\n\r\n<p>The house:</p><img src="cid:house@phone.example">\r\n'
+WITH_PICTURE = (
+    b'Content-Type: multipart/related; boundary="R"\r\n\r\n--R\r\n'
+    + SHOWN
+    + b"--R\r\n"
+    + PICTURE
+    + b"--R--\r\n"
+)
+
+
+def drafted(mail: Mail, kind: str, body: bytes, **headers: str | None) -> int:
     """A draft another program saved, with a message of that type; its ``mid``."""
     fields = {
         "From": "Alice <alice@example.invalid>",
@@ -98,7 +116,7 @@ def drafted(mail: Mail, kind: str, body: bytes, **headers: str) -> int:
     }
     if kind.startswith("application/"):
         fields["Content-Transfer-Encoding"] = "base64"
-    head = "".join(f"{name}: {value}\r\n" for name, value in fields.items()).encode()
+    head = "".join(f"{n}: {value}\r\n" for n, value in fields.items() if value).encode()
     return mail.deliver(head + b"\r\n" + body, role=SpecialFolder.DRAFTS)
 
 
@@ -364,16 +382,176 @@ async def test_nobody_gets_an_unchanged_draft_who_is_not_in_the_panel(mail_web, 
 
 
 # --------------------------------------------------------------------------------------------
+# Who a draft is from
+# --------------------------------------------------------------------------------------------
+
+#: The From of a draft that is not what the panel shows, "Alice Example <alice@example.invalid>".
+SENDERS = {
+    "an alias that was taken away": "Alice <old@example.invalid>",
+    "another account of the program": "Alice <alice@other.example>",
+    "somebody whose mail is used again": "Ann <ann@sender.example>",
+    "nobody": None,
+    "the address without the name": "alice@example.invalid",
+    "a name that was corrected since": "Alice Exmaple <alice@example.invalid>",
+}
+AS_SHOWN = "Alice Example <alice@example.invalid>"
+
+
+def named(mail: Mail) -> None:
+    with session_scope(mail.harness.factory) as session:
+        user = session.get(User, mail.user_id)
+        assert user is not None
+        user.display_name = "Alice Example"
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("lost", [False, True], ids=["", "the first answer is lost"])
+@pytest.mark.parametrize("whose", SENDERS)
+async def test_a_draft_goes_from_the_sender_the_panel_shows(mail_web, whose, lost, how) -> None:
+    """Nothing was changed, so it was to go as it is stored: "Scheduled for ...", and when its time
+    came it was refused for its sender. One that went at once came without the name."""
+    harness, mail = mail_web
+    named(mail)
+    mid = drafted(mail, "text/html; charset=utf-8", LETTER.encode(), From=SENDERS[whose])
+    async with composer(harness, f"draft={mid}") as page:
+        if lost:
+            page.lose.append(SEND if how == "Send" else SCHEDULE)
+            await (page.press("send") if how == "Send" else page.schedule(tomorrow()))
+            assert page.open and not page.gone
+        await finish(page, how, harness)
+    wire, _ = wire_of(harness)
+    assert (wire["From"], wire["Sender"]) == (AS_SHOWN, None)
+    assert texts_of(wires(harness)[0]) == {"The price is 400."}
+    assert len(sent(mail)) == 1 and stored(mail) == []
+
+
+@needs_page
+async def test_a_draft_in_the_name_of_a_colleague_goes_from_the_sender_the_panel_shows(
+    mail_web,
+) -> None:
+    """Alice may send for Bob, but not from webmail, which offers her own addresses alone."""
+    harness, mail = mail_web
+    named(mail)
+    bob = harness.add_user("bob@example.invalid")
+    with session_scope(harness.factory) as session:
+        mailbox, alice = session.get(Mailbox, bob.mailbox_id), session.get(User, mail.user_id)
+        assert mailbox is not None and alice is not None
+        set_delegate(session, mailbox, alice, can_send_on_behalf=True)
+    mid = drafted(mail, "text/html", LETTER.encode(), From="Bob <bob@example.invalid>")
+    async with composer(harness, f"draft={mid}") as page:
+        await finish(page, "Send", harness)
+    wire, _ = wire_of(harness)
+    assert (wire["From"], wire["Sender"]) == (AS_SHOWN, None)
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("whose", [*SENDERS, "a program beside the user", "two people"])
+@pytest.mark.parametrize("which", ["a phone's", "signed", "encrypted"])
+async def test_a_draft_keeps_all_but_its_sender(mail_web, which, whose, how) -> None:
+    """The iPhone writes the address without the name. A draft with photos in its text was written
+    anew for that, and they came as files below it. A signed text keeps its signature."""
+    harness, mail = mail_web
+    named(mail)
+    kind, body = {
+        "a phone's": boxed("multipart/alternative", PLAIN_TEXT, WITH_PICTURE),
+        "signed": SIGNED["html"],
+        "encrypted": SEALED["S/MIME"],
+    }[which]
+    sender: dict[str, str | None] = {"From": SENDERS.get(whose, "Alice <alice@example.invalid>")}
+    if whose == "a program beside the user":
+        sender["Sender"] = "Robot <robot@program.example>"
+    elif whose == "two people":
+        sender["From"] = "Alice <alice@example.invalid>, Ann <ann@sender.example>"
+    mid = drafted(mail, kind, body, **sender)
+    async with composer(harness, f"draft={mid}") as page:
+        await finish(page, how, harness)
+    wire, as_sent = wire_of(harness)
+    assert (wire["From"], wire["Sender"], wire["Subject"]) == (AS_SHOWN, None, "Offer")
+    assert wire["Content-Type"] == kind and as_sent == body
+    assert [m["to"] for m in sent(mail)] == [[FAR]] and stored(mail) == []
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("which", ["a phone's", "signed"])
+@pytest.mark.parametrize("lost", ["the save", "two saves", "the save and the Send", "the Send"])
+async def test_a_draft_keeps_all_but_its_sender_on_a_broken_line(
+    mail_web, which, lost, how
+) -> None:
+    """The server had written the sender into the draft, and the answer that said so was lost. The
+    page came with the change number from before: its draft was written anew from the panel, and
+    the photos in its text came as files below it."""
+    harness, mail = mail_web
+    named(mail)
+    phone = boxed("multipart/alternative", PLAIN_TEXT, WITH_PICTURE)
+    kind, body = phone if which == "a phone's" else SIGNED["html"]
+    mid = drafted(mail, kind, body, From="alice@example.invalid")
+    async with composer(harness, f"draft={mid}") as page:
+        if lost != "the Send":
+            page.offline.append(SEND)
+            await page.press("send")  # (it does not arrive: the page asks what became of it)
+            for _ in range(2 if lost == "two saves" else 1):
+                page.lose.append(SAVE)
+                await page.press("send")
+                assert page.open and SAVE not in page.lose
+        if "Send" in lost:
+            page.lose.append(SEND if how == "Send" else SCHEDULE)
+            await (page.press("send") if how == "Send" else page.schedule(tomorrow()))
+            assert page.open and page.lose == []
+        await finish(page, how, harness)
+    wire, as_sent = wire_of(harness)
+    assert wire["From"] == AS_SHOWN and wire["Content-Type"] == kind and as_sent == body
+    assert len(sent(mail)) == 1 and stored(mail) == []
+
+
+async def test_only_the_sender_of_an_unchanged_draft_is_written(mail_web) -> None:
+    """A Send or a Send later begins with a save, which writes it into the draft: every other
+    device sees the draft as it was."""
+    harness, mail = mail_web
+    named(mail)
+    kind, body = boxed("multipart/alternative", PLAIN_TEXT, WITH_PICTURE)
+    others = {"Cc": "ben@example.net", "Reply-To": "Desk <desk@example.net>", "X-Mailer": "Phone"}
+    mid = drafted(mail, kind, body, From="alice@example.invalid", **others)
+
+    def as_stored() -> tuple[Any, bytes]:
+        with session_scope(harness.factory) as session:
+            item = mail.item(session, mid)
+            raw = bytes(item.mime_blob or b"")
+            assert item.size == len(raw)
+            texts = (item.subject, item.body, item.native_body_type, item.body_preview)
+            files = [(a.name, a.content_id, a.is_inline, a.content) for a in item.attachments]
+            people = {
+                (int(r.recipient_type), r.email_address, r.display_name) for r in item.recipients
+            }
+            return (texts, files, people), raw
+
+    async def save() -> None:
+        fields = posted(
+            mail, mid, cc=["ben@example.net"], unchanged="1", body="<div>As shown</div>"
+        )
+        assert (await post(harness, SAVE, fields)).status == 200
+
+    (texts, files, people), raw = as_stored()
+    await save()
+    (texts_now, files_now, people_now), raw_now = as_stored()
+    assert (texts_now, files_now) == (texts, files)
+    alice = (0, "alice@example.invalid")
+    assert (*alice, "") in people
+    assert people_now == people - {(*alice, "")} | {(*alice, "Alice Example")}
+    was, now = message_from_bytes(raw), message_from_bytes(raw_now)
+    assert now["From"] == AS_SHOWN and raw_now.partition(b"\r\n\r\n")[2] == body
+    del was["From"], now["From"]
+    assert now.items() == was.items()
+    await save()  # (and there is nothing to write any more)
+    assert as_stored()[1] == raw_now
+
+
+# --------------------------------------------------------------------------------------------
 # Any other draft
 # --------------------------------------------------------------------------------------------
 
-PICTURE = part(
-    'image/png; name="house.png"',
-    b"the picture",
-    'Content-Disposition: inline; filename="house.png"',
-    "Content-Id: <house@phone.example>",
-)
-SHOWN = b'Content-Type: text/html\r\n\r\n<p>The house:</p><img src="cid:house@phone.example">\r\n'
 OTHERS = {
     "both texts": boxed("multipart/alternative", PLAIN_TEXT, HTML_TEXT),
     "a picture between texts": boxed("multipart/mixed", SHOWN, PICTURE, HTML_TEXT),

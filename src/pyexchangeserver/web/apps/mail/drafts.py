@@ -146,6 +146,7 @@ from ....content.mime import (
     header_section,
     part_text,
     readable_address,
+    straighten_headers,
 )
 from ....content.reading import MessageReading
 from ....content.textconv import html_to_text, text_to_html
@@ -166,6 +167,7 @@ from ....sendidentity import (
     aligned_envelope_sender,
     gate_send_identity,
     read_caller_identity,
+    read_identity_headers,
 )
 from ....smtp.submission import (
     LargeMessageSlot,
@@ -979,7 +981,7 @@ def _rows(data: DraftData, identity: Identity) -> list[Recipient]:
 
 
 def _replace_rows(item: Item, rows: Iterable[Recipient]) -> None:
-    """Give a draft the originator, To, Cc and Bcc ``rows``; it keeps the others it has."""
+    """Give a draft the originator, To, Cc and Bcc ``rows``; of the others it keeps Reply-To."""
     for row in list(item.recipients):
         if row.recipient_type in _EDITED_KINDS:
             item.recipients.remove(row)
@@ -987,11 +989,10 @@ def _replace_rows(item: Item, rows: Iterable[Recipient]) -> None:
 
 
 def _signature_of(rows: Iterable[Recipient | DraftRecipient]) -> list[tuple[int, str, str]]:
-    kinds = {RecipientType.ORIG, RecipientType.TO, RecipientType.CC, RecipientType.BCC}
     return [
         (int(r.recipient_type), r.email_address.casefold(), r.display_name or "")
         for r in rows
-        if r.recipient_type in kinds
+        if r.recipient_type in _EDITED_KINDS
     ]
 
 
@@ -1124,12 +1125,14 @@ def _without_picture(item: Item | DraftSnapshot, number: int) -> str | None:
 # -- drafts that another program signed or encrypted ------------------------------------------
 
 
-def _protection(item: Item) -> str:
+def _protection(item: Item | DraftSnapshot) -> str:
     """How the stored message of ``item`` is protected (:func:`~pyexchangeserver.compose.
     protection`). Only one that has a file such a message is made of is looked at: a save asks this
     before it holds its large-message slot, and reads nothing of the message until then."""
     if not any(base_type(a.content_type) in _PROTECTING_TYPES for a in item.attachments):
         return ""
+    if isinstance(item, DraftSnapshot):
+        return _protection_said(item.mime_blob and header_section(item.mime_blob))
     return _protection_said(stored_head(item))
 
 
@@ -1413,7 +1416,9 @@ class UpdatePlan:
     a draft, its rows included, stamps a new one). ``identity`` is the sender the page chose, as
     the rows were composed with it. ``preview`` is the body's preview. ``mime`` is the draft's MIME
     composed from the rows the edit leaves; ``None`` when the draft cannot be recomposed (a signed
-    or encrypted message keeps its bytes), as ``compose.refresh_mime`` says."""
+    or encrypted message keeps its bytes), as ``compose.refresh_mime`` says. For a draft that stays
+    but for its sender (:func:`_stays`) it is the stored one with that sender, and there is no
+    ``preview``."""
 
     change_number: int
     identity: Identity
@@ -1511,6 +1516,9 @@ def _update(
     Composing the draft's MIME again from its rows is whole-message work: with a ``plan`` for the
     draft as it is now it was done before the transaction and is stored here; without one (a direct
     caller, or a draft that moved since the plan was made) it is done here."""
+    if _stays(item, data, _protection(item)):
+        _write_sender(session, item, identity, _update_plan_for(plan, item, identity))
+        return True
     rows = _rows(data, identity)
     if _unchanged(item, data, rows):
         return False
@@ -1540,6 +1548,38 @@ def _update(
     return True
 
 
+def _write_sender(
+    session: Session, item: Item, identity: Identity, planned: UpdatePlan | None
+) -> None:
+    """Make ``item``, a draft that stays as it is stored (:func:`_stays`), one from ``identity``:
+    in its rows and in the header block of its message, and nowhere else."""
+    rows = [
+        Recipient(
+            recipient_type=r.recipient_type,
+            email_address=r.email_address,
+            display_name=r.display_name,
+        )
+        for r in item.recipients
+        if r.recipient_type in _EDITED_KINDS - _SENDER_KINDS
+    ]
+    sender = Recipient(
+        recipient_type=RecipientType.ORIG,
+        email_address=identity.address,
+        display_name=header_safe(identity.name),
+    )
+    with session.no_autoflush:  # (as :func:`_update`)
+        if planned is not None:
+            mime = planned.mime
+        else:
+            stored = item.mime_blob
+            mime = None if stored is None else _from_the_panel(stored, identity)
+        _replace_rows(item, [sender, *rows])
+        if mime is not None:
+            item.mime_blob = as_stored(mime, planned.cut if planned is not None else None)
+            item.size = len(mime)
+    touch_item(session, item)
+
+
 def _unchanged(item: Item, data: DraftData, rows: Sequence[Recipient | DraftRecipient]) -> bool:
     """Whether ``item`` already says what ``data`` says (``rows`` is the recipients it says)."""
     return (
@@ -1554,9 +1594,10 @@ def _unchanged(item: Item, data: DraftData, rows: Sequence[Recipient | DraftReci
     )
 
 
-_EDITED_KINDS = frozenset(
-    {RecipientType.ORIG, RecipientType.TO, RecipientType.CC, RecipientType.BCC}
-)
+_SENDER_KINDS = frozenset({RecipientType.ORIG, RecipientType.SENDER})
+#: What the panel says of a draft's people. (It has one sender: a second one that another program
+#: gave the draft, its own name or whoever writes for somebody else, goes with the first save.)
+_EDITED_KINDS = _SENDER_KINDS | {RecipientType.TO, RecipientType.CC, RecipientType.BCC}
 
 
 def _stored(item: Item, key: str) -> str | None:
@@ -1838,7 +1879,14 @@ def read_save(
     if not snapshot:
         weight = outgoing.draft_sizes(session, item.id).wire(body=len(data.body))
         return SaveFacts(identity=identity, draft_id=item.id, size=weight)
-    return SaveFacts(identity=identity, snapshot=outgoing.read_draft_snapshot(session, item))
+    return SaveFacts(identity=identity, snapshot=_read_to_save(session, item, data))
+
+
+def _read_to_save(session: Session, item: Item, data: DraftData) -> DraftSnapshot:
+    """The draft ``item`` as :func:`_plan_update` needs it: one that stays but for its sender
+    without its files."""
+    files = not _stays(item, data, _protection(item))
+    return outgoing.read_draft_snapshot(session, item, files=files)
 
 
 def _settled(item: Item, data: DraftData, identity: Identity) -> DraftOutcome | None:
@@ -1846,16 +1894,53 @@ def _settled(item: Item, data: DraftData, identity: Identity) -> DraftOutcome | 
     says what the page holds already, or it is encrypted. ``None`` when there is something to
     save."""
     guarded = _protection(item)
-    # (Its people are looked at all the same: nobody who is not in the panel gets it on the page's
-    # word. The panel of an encrypted draft has no way to change them.)
-    if data.unchanged and (guarded == "sealed" or _goes_to(item) == _addressed(data)):
-        return _as_it_is(item)
+    if _stays(item, data, guarded):
+        return _as_it_is(item) if _is_from(item, identity) else None
     if _unchanged(item, data, _row_records(data, identity)):
         return _as_it_is(item)
     # (a page from before the update does not say that nothing was changed)
     if guarded and _says_the_same(item, data, identity.address):
         return _as_it_is(item)
     return _locked(item) if guarded == "sealed" else None
+
+
+def _stays(item: Item | DraftSnapshot, data: DraftData, guarded: str) -> bool:
+    """Whether the message of the draft ``item`` stays as it is stored but for its sender
+    (:func:`_is_from`): the page says that nothing was changed. (Its people are looked at all the
+    same: nobody who is not in the panel gets it on the page's word. The panel of an encrypted draft
+    has no way to change them.)"""
+    return data.unchanged and (guarded == "sealed" or _goes_to(item) == _addressed(data))
+
+
+def _is_from(item: Item, identity: Identity) -> bool:
+    """Whether the stored draft ``item`` goes out from the sender the panel shows, now or when its
+    time comes. It does not when it names an address that is not the user's (an alias that was taken
+    away, another account of the same program, somebody whose mail is used again), nobody, somebody
+    else beside the user, or the address without the user's name, as the iPhone writes it, or with
+    another one."""
+    named = [r for r in item.recipients if r.recipient_type in _SENDER_KINDS]
+    own = fold_address(identity.address)
+    if [(r.recipient_type, fold_address(r.email_address)) for r in named] != [
+        (RecipientType.ORIG, own)
+    ]:
+        return False
+    if (name := header_safe(identity.name)) and named[0].display_name != name:
+        return False
+    head = stored_head(item)
+    if head is None:
+        return True
+    said = read_identity_headers(head)
+    return [fold_address(a) for a in said.from_addresses] == [own] and not said.has_sender
+
+
+def _from_the_panel(raw: bytes, identity: Identity) -> bytes:
+    """The stored message ``raw`` from the sender ``identity``. The rest of it keeps its bytes: the
+    text, the pictures that stand in it, a signature."""
+    return edit_headers(
+        straighten_headers(raw),
+        remove=("From", "Sender"),
+        add=[("From", format_address(header_safe(identity.name), identity.address))],
+    )
 
 
 def _as_it_is(item: Item) -> DraftOutcome:
@@ -1888,7 +1973,7 @@ def _says_the_same(item: Item, data: DraftData, sender: str) -> bool:
     return squeezed(text) == squeezed(html_to_text(data.body))
 
 
-def _goes_to(item: Item) -> set[tuple[int, str]]:
+def _goes_to(item: Item | DraftSnapshot) -> set[tuple[int, str]]:
     """Everybody the stored message ``item`` goes to: in which line, and the address."""
     kinds = (RecipientType.TO, RecipientType.CC, RecipientType.BCC)
     return {
@@ -1920,6 +2005,11 @@ def _plan_update(
 ) -> UpdatePlan:
     """The draft ``snapshot`` with ``data`` written into it, and its MIME composed from that: what
     :func:`_update` writes into the rows, without a session."""
+    if _stays(snapshot, data, _protection(snapshot)):
+        raw = snapshot.mime_blob
+        with large_message_slot(snapshot.wire_size, wait=wait):
+            mime = None if raw is None else _from_the_panel(raw, identity)
+            return UpdatePlan(snapshot.change_number, identity, "", mime, _cut(mime))
     updated = replace(
         snapshot,
         subject=data.subject,
@@ -2044,7 +2134,7 @@ def plan_saved(
                 item = session.get(Item, facts.draft_id)
                 if item is None:
                     return None, forward
-                snapshot = outgoing.read_draft_snapshot(session, item)
+                snapshot = _read_to_save(session, item, data)
             return plan_save(replace(facts, snapshot=snapshot, draft_id=None), data), forward
     if forward is not None and forward.files and not forward.files_read:
         with large_message_slot(facts.size, wait=True):
