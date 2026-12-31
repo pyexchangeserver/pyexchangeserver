@@ -16,7 +16,8 @@ ErrorInvalidSendItemSaveSettings; one that names no folder is ErrorFolderNotFoun
 item is deleted (Exchange removes it from Drafts). The SMTP envelope is derived from the stored
 recipient rows unioned with the blob's To/Cc/Bcc headers
 (:func:`pyexchangeserver.outgoing.envelope_addresses`), because the ratified rows-only contract
-keeps Bcc out of the stored blob; a message with no recipient at all is ErrorMissingRecipients.
+keeps Bcc out of the stored blob; a message with no recipient at all is ErrorMissingRecipients, and
+one with a recipient who has no address yet is ErrorInvalidRecipients.
 
 Batch semantics apply per id: an unknown id fails alone with ErrorItemNotFound, and an item that
 cannot be sent (a PIM item) with ErrorInvalidItemForOperationSendItem.

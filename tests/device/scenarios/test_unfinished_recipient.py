@@ -9,14 +9,27 @@ place of an address. Every device now has the same people in the draft."""
 from __future__ import annotations
 
 import random
+from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
 from email.utils import getaddresses
 
+import dns.resolver
 import pytest
 from lxml import html as lxml_html
+from sqlalchemy import select
 
 from pyexchangeserver.eas.wbxml import Element
-from scenarios.devices import NS_T, Browser, IPhone, Mac, World, draft
+from pyexchangeserver.scheduledsend import release_steps
+from pyexchangeserver.slotsteps import run_blocking
+from pyexchangeserver.smtp.mx import resolve_mx
+from pyexchangeserver.smtp.outbound import (
+    Disposition,
+    OutboundRelay,
+    RecipientOutcome,
+    direct_mx_sender,
+)
+from pyexchangeserver.store import Folder, Item, OutboundMessage, SpecialFolder, session_scope
+from scenarios.devices import NS_T, Browser, IPhone, Mac, World, draft, mac_update_ok
 from scenarios.mail_flows import mac_fetch_mime
 
 CID = "0123456789abcdef0123456789abcdef"
@@ -136,3 +149,78 @@ async def test_whatever_is_typed_for_a_person_leaves_the_others_alone(web_world:
         for line in (await on_iphone(world.iphone), to):
             addresses = [address for _name, address in getaddresses([line], strict=False)]
             assert addresses[0] == "ann@remote.example" and addresses[-1] == CY, (text, line)
+
+
+# --------------------------------------------------------------------------------------------
+# The mail goes out all the same
+# --------------------------------------------------------------------------------------------
+
+
+async def relayed(world: World) -> tuple[list[str], list[str]]:
+    """The mail on its way is relayed: who it reaches, and the reports the sender finds in the
+    Inbox. (Ann's server takes it. There is none for "Ben Moor".)"""
+    reached: list[str] = []
+
+    async def ann_has_a_server(
+        sender: str, recipients: list[str], _mime: object
+    ) -> dict[str, RecipientOutcome]:
+        others = [r for r in recipients if not r.endswith("@remote.example")]
+        reached.extend(r for r in recipients if r not in others)
+        rest = direct_mx_sender(helo_name="mail.example.org", resolve=no_such_domain)
+        outcomes = await rest(sender, others, b"") if others else {}
+        assert outcomes is not None
+        return {r: RecipientOutcome(Disposition.ACCEPTED) for r in reached} | outcomes
+
+    def no_such_domain(domain: str) -> list[str]:
+        class Resolver:
+            def resolve(self, *_args: object, **_kw: object) -> object:
+                raise dns.resolver.NXDOMAIN
+
+        return resolve_mx(domain, resolver=Resolver())
+
+    await OutboundRelay(world.server.factory, ann_has_a_server).process_once()
+    with session_scope(world.server.factory) as session:
+        inbox = select(Item).join(Folder, Folder.id == Item.folder_id)
+        reports = session.scalars(inbox.where(Folder.special_role == SpecialFolder.INBOX.value))
+        return reached, [bytes(item.mime_blob or b"").decode() for item in reports]
+
+
+async def test_what_the_iphone_sends_comes_back_for_him(world: World) -> None:
+    """iOS sends a draft as a finished message of its own. It reaches Ann, and the sender is told
+    that it did not reach Ben."""
+    mime = (
+        "From: User A <user-a@example.org>\r\nTo: Ann <ann@remote.example>, Ben Moor\r\n"
+        "Subject: Party\r\nMessage-Id: <party-1@phone.example>\r\n\r\nOn Friday\r\n"
+    )
+    assert await world.iphone.eas.send_mail(mime.encode(), client_id="party-1") is None
+    reached, reports = await relayed(world)
+    assert reached == ["ann@remote.example"]
+    assert len(reports) == 1 and "Ben Moor" in reports[0], reports
+
+
+async def test_a_mail_that_waits_goes_to_the_others_at_its_time(web_world: World) -> None:
+    """Webmail does not schedule a message for him, and neither does an EWS program. One can write
+    him into a message that waits already: it is not lost, and he is not passed over in silence."""
+    world = web_world
+    assert world.browser is not None
+    due = (datetime.now(UTC) + timedelta(days=1)).replace(second=0, microsecond=0)
+    letter = [("compose_id", CID), ("subject", "Party"), ("body", "<div>On Friday</div>")]
+    letter += [("to", ANN), ("when", due.strftime("%Y-%m-%dT%H:%M"))]
+    refused = await world.browser.post("/mail/compose/schedule", [*letter, ("cc", "Ben Moor")])
+    assert refused.status == 422 and "“Ben Moor”" in (await refused.json())["error"]
+    assert (await world.browser.post("/mail/compose/schedule", letter)).status == 200
+    held = await world.mac.item("outbox", "Party")
+    ben = "<t:Mailbox><t:Name>Ben</t:Name><t:EmailAddress>Ben Moor</t:EmailAddress></t:Mailbox>"
+    await mac_update_ok(
+        world.mac,
+        held,
+        '<t:SetItemField><t:FieldURI FieldURI="message:CcRecipients"/><t:Message>'
+        f"<t:CcRecipients>{ben}</t:CcRecipients></t:Message></t:SetItemField>",
+    )
+    factory = world.server.factory
+    with session_scope(factory) as session:
+        row_id = session.scalars(select(OutboundMessage.id)).one()
+    assert run_blocking(release_steps(factory, factory, row_id, now=due)) == "sent"
+    reached, reports = await relayed(world)
+    assert reached == ["ann@remote.example"]
+    assert len(reports) == 1 and "Ben Moor" in reports[0], reports

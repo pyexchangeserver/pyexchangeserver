@@ -488,6 +488,79 @@ async def test_send_item_of_a_recipient_less_draft_is_error_missing_recipients(
     assert code_of(still) == "NoError"
 
 
+def draft_for(entries: str, field: str = "To") -> bytes:
+    """A draft with ``entries`` in that field, as they were typed."""
+    head, blank, body = draft_mime(to="" if field == "To" else "cy@example.net").partition(b"\n\n")
+    return head + f"\n{field}: {entries}".encode() + blank + body
+
+
+#: What is typed for a person, and how the draft with it is saved. (The reader of a message leaves
+#: an entry like "ben@" out, so that the draft names nobody there.)
+TYPED = [
+    ("Ben Moor", "as a message"),
+    ("Ben", "as a message"),
+    ("Ben Moor", "field by field"),
+    ("ben@", "field by field"),
+    ("@example.net", "field by field"),
+    ("ben moor@example.net", "field by field"),
+]
+
+
+@pytest.mark.parametrize("field", ["To", "Cc", "Bcc"])
+@pytest.mark.parametrize(("typed", "saved"), TYPED)
+async def test_a_draft_for_somebody_without_an_address_is_not_sent(
+    ews: Fixture, typed: str, saved: str, field: str
+) -> None:
+    """It went to the others, and what was typed for him, on the phone or in webmail, went into the
+    queue as if it were an address. Nobody gets anything now, and the draft stays as it is."""
+    factory, client = ews
+    c = make_client(client)
+    if saved == "as a message":
+        draft_id = await save_draft(c, draft_for(f"Ann <ann@example.net>, {typed}", field))
+    else:
+        draft_id = await save_draft(c, draft_mime(to="cy@example.net"))
+        kind = f"{field}Recipients"
+        people = f"<t:{kind}>{mailboxes('ann@example.net', typed)}</t:{kind}>"
+        done = await update(c, draft_id, set_field(f"message:{kind}", people))
+        assert code_of(done) == "NoError"
+    before = recipient_rows(factory, draft_id)
+    assert typed in [address for found in before.values() for address in found]
+
+    answers = [(await c.send_item(draft_id, save_to_sent=True))[0]]
+    for disposition in ("SendOnly", "SendAndSaveCopy"):
+        answers.append(await update(c, draft_id, subject_field("New"), disposition=disposition))
+
+    assert [code_of(answer) for answer in answers] == ["ErrorInvalidRecipients"] * 3
+    assert queued(factory) == [] and folder_subjects(factory, SpecialFolder.SENT) == []
+    assert folder_subjects(factory, SpecialFolder.DRAFTS) == ["New"], "the edit is kept"
+    assert recipient_rows(factory, draft_id) == before
+
+
+async def test_a_draft_goes_once_everybody_has_an_address(ews: Fixture) -> None:
+    """What an address looks like is not judged beyond that: a name without a dot is one inside a
+    network, and a local part may be quoted."""
+    factory, client = ews
+    c = make_client(client)
+    draft_id = await save_draft(c, draft_for("ann@example.net, Ben Moor"))
+    everybody = ["ann@example.net", "ben@intranet", '"ben moor"@example.net']
+    xml = f"<t:ToRecipients>{mailboxes(*everybody)}</t:ToRecipients>"
+    sent = await update(
+        c, draft_id, set_field("message:ToRecipients", xml), disposition="SendAndSaveCopy"
+    )
+    assert code_of(sent) == "NoError"
+    assert envelopes(factory) == [everybody]
+    assert folder_subjects(factory, SpecialFolder.DRAFTS) == []
+
+
+async def test_a_finished_message_with_such_an_entry_goes_as_ever(ews: Fixture) -> None:
+    """The program that hands it in has decided. The sender gets a report for that entry."""
+    factory, client = ews
+    c = make_client(client)
+    (sent,) = await c.create_item("SendAndSaveCopy", mime=draft_for("ann@example.net, Ben Moor"))
+    assert code_of(sent) == "NoError"
+    assert envelopes(factory) == [["ann@example.net", "Ben Moor"]]
+
+
 async def test_k81_a_mime_drafts_bcc_header_is_a_bcc_row(ews: Fixture) -> None:
     """A SaveOnly draft created from ready-made MIME carried no BccRecipients, so a structured
     client could neither see nor remove the blind recipient (SendItem still sent to it)."""

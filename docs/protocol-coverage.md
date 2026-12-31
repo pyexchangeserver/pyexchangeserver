@@ -98,6 +98,8 @@ same request.
 
 **Sending a stored draft.** `SendItem`, and `UpdateItem` with `SendOnly` or `SendAndSaveCopy`, give the
 message the time it is sent as its `Date`. A finished message passed to `CreateItem` keeps its own.
+A draft can name somebody who has no address yet, as typed on a phone or in webmail. Sending it then
+gets `ErrorInvalidRecipients`. Nobody receives it, and the draft stays.
 
 `UpdateInboxRules` changes the same [rules](rules-editor.md) you see in webmail. Both check and
 limit forward, redirect and reply destinations. Adding or enabling one sends the account and

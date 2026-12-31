@@ -13,7 +13,7 @@ What is decided here, and what is left:
 * a time in the future is held; one that is not (at or before now) sends at once, as Exchange does;
   one beyond the window (a year) is refused with ``ErrorInvalidRequest``, as are the limits
   (``ErrorMessageSizeExceeded`` for the count and the bytes of a user's scheduled messages,
-  ``ErrorInvalidRecipients`` for too many recipients);
+  ``ErrorInvalidRecipients`` for too many recipients, or one who has no address);
 * only the owner of the mailbox (or the account impersonating them) may defer a send: a delegate who
   sends from somebody else's mailbox is refused (``ErrorSendAsDenied``), because a scheduled send is
   checked again at its time as the *owner*, and a delegate's right to send on their behalf is not a
@@ -37,7 +37,7 @@ from ...store import Folder, Item
 from ..extended_property import names_tag, parse_field_uri, read_value
 from ..soap import first_child, local_name
 from .base import EwsContext
-from .sending import SendRefusedError
+from .sending import SendRefusedError, names_nobody
 
 #: What each refusal of the queue answers with.
 _CODES = {
@@ -82,6 +82,8 @@ def defer_instead(
     assert due is not None
     if item.mailbox_id != ctx.mailbox.id:
         raise SendRefusedError(_CODES["not_yours"])
+    if names_nobody(item.recipients):  # (as when it is sent now)
+        raise SendRefusedError("ErrorInvalidRecipients")
     try:
         scheduledsend.hold(
             ctx.session,

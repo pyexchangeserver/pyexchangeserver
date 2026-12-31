@@ -73,6 +73,17 @@ def split_address(address: str) -> tuple[str, str]:
     return (local, domain) if at else (address, "")
 
 
+def is_address(text: str) -> bool:
+    """Whether ``text`` has the shape of a mail address: something on both sides of its last ``@``,
+    and no blank but in a local part that is quoted. Whether mail gets there is for the mail systems
+    to say (``root@localhost`` is one). What was typed for a person who has no address yet, "Ben
+    Moor" or "ben@", is none."""
+    local, domain = split_address(text.strip())
+    quoted = len(local) > 2 and local.startswith('"') and local.endswith('"')
+    blank = any(c.isspace() for c in (domain if quoted else local + domain))
+    return bool(local and domain) and not blank
+
+
 def canonical_address(address: str) -> str:
     """``address`` in the spelling that is stored: trimmed, the domain as its lower-case A-label,
     the local part as given. An address with no ``@`` is returned trimmed.

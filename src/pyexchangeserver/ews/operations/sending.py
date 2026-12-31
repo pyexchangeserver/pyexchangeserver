@@ -17,7 +17,7 @@ this module keeps what is EWS's -- the identity gate that REFUSES, the Sent copy
 response codes. The SMTP envelope is the recipient rows unioned with the To/Cc/Bcc headers
 (:func:`pyexchangeserver.outgoing.envelope_addresses`), because the rows-only contract keeps Bcc
 out of the stored blob. A send with no recipient at all is ErrorMissingRecipients
-([MS-OXWSCDATA] 2.2.5.24).
+([MS-OXWSCDATA] 2.2.5.24), and one that names somebody who has no address is ErrorInvalidRecipients.
 ``SaveItemToFolder`` files the Sent copy in ``m:SavedItemFolderId`` (the Sent role when none is
 named), keeping the blind recipients as rows. Sending **consumes the draft**.
 
@@ -43,6 +43,7 @@ handler a test calls) all of it is done in the caller's transaction, as before.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from xml.etree.ElementTree import Element
 
@@ -60,6 +61,7 @@ from ...content.headerguard import (
 )
 from ...content.mime import header_section
 from ...delivery import file_sent_copy, prepare_delivery
+from ...mailaddr import is_address
 from ...scheduledsend import forget_hold
 from ...slotsteps import Steps, need_slot, run_blocking
 from ...smtp.submission import (
@@ -69,7 +71,7 @@ from ...smtp.submission import (
     large_message_slot,
     prepare_submission,
 )
-from ...store import Folder, Item, Mailbox, RecipientType, User
+from ...store import Folder, Item, Mailbox, Recipient, RecipientType, User
 from ...store.service import delete_item
 from ..access import (
     AccessContext,
@@ -169,6 +171,16 @@ _REFUSAL_CODES = {
 }
 
 
+def names_nobody(recipients: Iterable[Recipient | outgoing.DraftRecipient]) -> bool:
+    """Whether a draft with these recipients is to go to somebody who has no address yet ("Ben
+    Moor"): a phone and webmail keep what was typed there in the draft. Such a draft is not sent
+    ([MS-OXWSCDATA] ErrorInvalidRecipients, "the recipient collection on the message ... is
+    invalid"): it went to the others, and what was typed into the queue, as if it were an
+    address."""
+    kinds = (RecipientType.TO, RecipientType.CC, RecipientType.BCC)
+    return any(r.recipient_type in kinds and not is_address(r.email_address) for r in recipients)
+
+
 def send_stored_item(
     ctx: EwsContext,
     item: Item,
@@ -199,6 +211,7 @@ def send_stored_item_steps(
 
     Raises :class:`SendRefusedError` for ErrorInvalidItemForOperationSendItem (not a sendable item),
     ErrorSendAsDenied (a From the caller may not assert), ErrorMissingRecipients (no recipient),
+    ErrorInvalidRecipients (one who has no address),
     ErrorMessageSizeExceeded (the message's header block is over the limit) and, in the second
     transaction of a send that has one, ErrorItemNotFound (the draft is gone, another request
     having deleted it between the two) and ErrorFolderNotFound (so is the folder the copy is to be
@@ -472,6 +485,8 @@ def prepare_draft(
         )
     except outgoing.SendRefused as refused:
         return PreparedDraft(refusal=_REFUSAL_CODES[refused.reason])
+    if names_nobody(snapshot.recipients) or not all(map(is_address, prepared.recipients)):
+        return PreparedDraft(refusal="ErrorInvalidRecipients")
     raw = prepared.take_raw()
     sender = envelope_sender(identity, raw)
     head = header_section(raw)

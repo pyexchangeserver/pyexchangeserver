@@ -38,6 +38,7 @@ from .test_ews_sendpath import (
     Fixture,
     body_field,
     code_of,
+    draft_for,
     draft_mime,
     envelopes,
     folder_subjects,
@@ -165,6 +166,30 @@ async def test_create_item_a_save_only_with_a_time_is_only_saved(ews: Fixture) -
     assert code_of(await create(c, "SaveOnly", "Draft", in_hours(5), "drafts")) == "NoError"
     assert folder_subjects(factory, SpecialFolder.DRAFTS) == ["Draft"]
     assert rows(factory) == []
+
+
+@pytest.mark.parametrize("how", ["SendItem", "SendOnly", "SendAndSaveCopy"])
+async def test_a_draft_for_somebody_without_an_address_is_not_held(ews: Fixture, how: str) -> None:
+    """It would go to the others at its time, and what was typed for him into the queue."""
+    factory, client = ews
+    c = make_client(client)
+    (created,) = await c.create_item(
+        "SaveOnly", mime=draft_for("carol@example.com, Ben Moor"), saved_folder="drafts"
+    )
+    draft_id = item_id_of(created)
+    field = '<t:ExtendedFieldURI PropertyTag="0x3FEF" PropertyType="SystemTime"/>'
+    later = (
+        f"<t:SetItemField>{field}<t:Message>{deferred_property(in_hours(5))}</t:Message>"
+        "</t:SetItemField>"
+    )
+    if how == "SendItem":
+        assert code_of(await update(c, draft_id, later)) == "NoError"
+        (answer,) = await c.send_item(draft_id)
+    else:
+        answer = await update(c, draft_id, later, disposition=how)
+    assert code_of(answer) == "ErrorInvalidRecipients"
+    assert rows(factory) == [] and folder_subjects(factory, SpecialFolder.OUTBOX) == []
+    assert folder_subjects(factory, SpecialFolder.DRAFTS) == ["Original subject"]
 
 
 async def test_create_item_the_clients_retry_holds_one_message_not_two(ews: Fixture) -> None:
