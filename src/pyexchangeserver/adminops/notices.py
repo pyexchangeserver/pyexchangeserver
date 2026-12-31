@@ -168,6 +168,13 @@ def _after_the_end(session: Session, transaction: SessionTransaction) -> None:
 def send(session: Session, recipients: Sequence[User], notice: Notice) -> int:
     """Deliver ``notice`` to each of ``recipients`` (once each), and push it once the transaction
     has committed. Returns the number of Inboxes it reached."""
+    reached = _store(session, recipients, notice)
+    _push(session, notice)
+    return reached
+
+
+def _store(session: Session, recipients: Sequence[User], notice: Notice) -> int:
+    """The Inbox half of :func:`send`, with no push."""
     seen: set[int] = set()
     reached = 0
     for user in recipients:
@@ -175,7 +182,6 @@ def send(session: Session, recipients: Sequence[User], notice: Notice) -> int:
             continue
         seen.add(user.id)
         reached += deliver_notice(session, user, notice)
-    _push(session, notice)
     return reached
 
 
@@ -398,19 +404,27 @@ def sending_rules_changed(
     ``source`` says through what ("webmail", "an email program (EWS)"); ``client`` is the address
     and program of the request; ``actor`` is the account that signed in to make the change when
     that is not ``user`` itself (an impersonating account). Delivered with ``hooks=False``, so no
-    rule can carry it out."""
+    rule can carry it out.
+
+    Every other admin gets a notice of their own, which names the account and says of the rules what
+    Admin > Forwarding shows: whoever took the account over can delete the owner's."""
     listed = "\n".join(clean(line, 400) for line in lines[:20])
     by = f", by {clean(actor, 120)} acting on this mailbox" if actor else ""
     more = f"\n  ... and {len(lines) - 20} more" if len(lines) > 20 else ""
+    owner = clean(user.primary_address)
+    said = (
+        f"At {_when(now)} a rule on {owner} that sends mail was "
+        f"{'added or changed' if awaiting else 'added, changed or turned on,'} through "
+        f"{clean(source)}{by}.\n"
+        f"From: {clean(client) or 'an unknown address'}\n\n"
+        f"{listed}{more}\n\n"
+    )
     if awaiting:
         notice = Notice(
             kind="sending-rule",
             subject="A rule that sends your mail on is waiting for your confirmation",
             body=(
-                f"At {_when(now)} a rule on {clean(user.primary_address)} that sends mail was "
-                f"added or changed through {clean(source)}{by}.\n"
-                f"From: {clean(client) or 'an unknown address'}\n\n"
-                f"{listed}{more}\n\n"
+                f"{said}"
                 "Because two-step sign-in is on, the rule is stored OFF and sends nothing yet. "
                 "To turn it on, open webmail, Settings, Rules, and confirm it with your password "
                 "and a code; to refuse it, delete it there or in your mail program.\n"
@@ -425,10 +439,7 @@ def sending_rules_changed(
             kind="sending-rule",
             subject="A rule that sends your mail on was added or turned on",
             body=(
-                f"At {_when(now)} a rule on {clean(user.primary_address)} that sends mail was "
-                f"added, changed or turned on, through {clean(source)}{by}.\n"
-                f"From: {clean(client) or 'an unknown address'}\n\n"
-                f"{listed}{more}\n\n"
+                f"{said}"
                 "To undo it: open webmail, Settings, Rules, and turn the rule off or delete it "
                 "(or do the same in the rules of your mail program).\n"
                 "If you did not do this, someone else may have your password: change it now, "
@@ -438,6 +449,28 @@ def sending_rules_changed(
             detail="added or turned on",
         )
     send(session, [user], notice)
+    for_admins = Notice(
+        kind="sending-rule",
+        subject=(
+            f"Sending rule {'waiting for its owner' if awaiting else 'added or turned on'}: "
+            f"{clean(owner, 80)}"
+        ),
+        body=(
+            f"{said}"
+            + (
+                "The rule is stored OFF until the owner confirms it in webmail, with a password "
+                "and a code. "
+                if awaiting
+                else "The owner was told as well. "
+            )
+            + "Admin > Forwarding lists every rule that sends mail, and can block forwarding to "
+            "outside addresses.\n"
+            "If the owner did not do this, someone else may have their password: reset it under "
+            "Admin > Users.\n"
+        ),
+    )
+    # (one event, one push: these go to the Inboxes alone)
+    _store(session, [admin for admin in active_admins(session) if admin.id != user.id], for_admins)
 
 
 def sending_cap_reached(session: Session, user: User, cap: int) -> None:

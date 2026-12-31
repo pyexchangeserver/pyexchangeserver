@@ -4,14 +4,18 @@
   it (same predicate, same ``t:Conditions``), and a rule made through UpdateInboxRules is read by
   the editor (round trip both ways);
 * a rule the editor cannot reproduce exactly is not editable (T14);
-* the notice mail of a change that adds or enables a sending action, on both paths (T3, T4);
+* the notice mail of a change that adds or enables a sending action, on both paths (T3, T4), to
+  the owner and to the admins;
 * the EWS write path applies the shared destination safeguards (T5, T8, T9).
 """
 
 from __future__ import annotations
 
+import email
+import email.policy
 import json
 from collections.abc import AsyncIterator
+from email.message import EmailMessage
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -21,6 +25,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from pyexchangeserver.adminops import notices, pushhook
 from pyexchangeserver.config import Config
 from pyexchangeserver.ews.client import EwsClient
 from pyexchangeserver.ews.soap import NS_M, NS_T
@@ -110,9 +115,9 @@ def _forward_rule(*addrs: str, name: str = "fwd") -> str:
     )
 
 
-def _inbox_notices(factory: sessionmaker[Session]) -> list[Item]:
+def _inbox_notices(factory: sessionmaker[Session], address: str = ALICE) -> list[Item]:
     with session_scope(factory) as session:
-        mailbox = _mailbox(session)
+        mailbox = _mailbox(session, address)
         inbox = folder_by_role(session, mailbox.id, SpecialFolder.INBOX)
         assert inbox is not None
         items = list(session.scalars(select(Item).where(Item.folder_id == inbox.id)))
@@ -327,6 +332,80 @@ async def test_notice_not_repeated_for_unrelated_edit_but_sent_on_enable(
     assert len(_inbox_notices(factory)) == 1  # turning off tells nothing
     await client.call(_update(set_op("<t:IsEnabled>true</t:IsEnabled>")))
     assert len(_inbox_notices(factory)) == 2  # turning on does
+
+
+def _text(notice: Item) -> str:
+    message = email.message_from_bytes(notice.mime_blob or b"", policy=email.policy.default)
+    assert isinstance(message, EmailMessage)
+    return message.get_content()
+
+
+def _make_admins(factory: sessionmaker[Session], *addresses: str) -> None:
+    with session_scope(factory) as session:
+        for address in addresses:
+            _mailbox(session, address).owner.is_admin = True
+
+
+@pytest.fixture
+def pushed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the phone is told, in order."""
+    sentences: list[str] = []
+    monkeypatch.setattr(
+        notices, "NTFY_HOOK", lambda notice: sentences.append(pushhook.sentence_for(notice)[0])
+    )
+    return sentences
+
+
+async def test_the_admins_are_told_of_a_new_sending_rule_too_and_the_phone_once(
+    factory: sessionmaker[Session], ews: TestClient, pushed: list[str]
+) -> None:
+    """Whoever took the account over can delete the owner's notice. The admins' says what Admin >
+    Forwarding shows: the account, the rule and where it sends to."""
+    with session_scope(factory) as session:
+        create_user(session, "carol@example.com", "pw").is_admin = True
+    _make_admins(factory, "bob@example.com")
+    await _client(ews).call(_update(_create(_forward_rule("away@example.net", name="All out"))))
+    assert len(_inbox_notices(factory)) == 1
+    for admin in ("bob@example.com", "carol@example.com"):
+        (notice,) = _inbox_notices(factory, admin)
+        assert notice.subject == f"Sending rule added or turned on: {ALICE}"
+        assert b"X-Pyexchange-Notice: sending-rule" in (notice.mime_blob or b"")
+        text = _text(notice)
+        assert f"a rule on {ALICE} that sends mail was added" in text and "(EWS)" in text
+        assert "All out: forwards a copy to away@example.net" in text
+        assert "Admin > Forwarding" in text and "your mail program" not in text
+    assert pushed == [
+        "A rule that sends mail was added or turned on; see Admin > Forwarding."
+    ]  # one event, however many Inboxes
+    # what is not told to the owner is not told to the admins
+    rule_id = _only_rule(factory).rule_id
+    await _client(ews).call(_update(_set_rule(rule_id, "<t:IsEnabled>false</t:IsEnabled>")))
+    assert len(_inbox_notices(factory, "bob@example.com")) == len(pushed) == 1
+
+
+async def test_a_sending_rule_that_waits_for_its_owner_is_told_to_the_admins_as_that(
+    factory: sessionmaker[Session], ews: TestClient, pushed: list[str]
+) -> None:
+    _make_admins(factory, "bob@example.com")
+    client = _client(ews, _two_step(factory))
+    await client.call(_update(_create(_forward_rule("away@example.net"))))
+    (notice,) = _inbox_notices(factory, "bob@example.com")
+    assert notice.subject == f"Sending rule waiting for its owner: {ALICE}"
+    text = _text(notice)
+    assert "stored OFF until the owner confirms it" in text and "away@example.net" in text
+    assert pushed == [
+        "A rule that sends mail is awaiting its owner's confirmation; see Admin > Forwarding."
+    ]
+
+
+async def test_an_admin_is_told_once_of_a_rule_of_their_own(
+    factory: sessionmaker[Session], ews: TestClient, pushed: list[str]
+) -> None:
+    _make_admins(factory, ALICE)
+    await _client(ews).call(_update(_create(_forward_rule("away@example.net"))))
+    (notice,) = _inbox_notices(factory)
+    assert notice.subject == "A rule that sends your mail on was added or turned on"
+    assert len(pushed) == 1 and _inbox_notices(factory, "bob@example.com") == []
 
 
 def test_notice_is_not_forwarded(factory: sessionmaker[Session]) -> None:

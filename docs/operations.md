@@ -102,7 +102,8 @@ An admin who hasn't set up two-step sign-in needs a one-time enrollment code. Th
 domains. This is on by default. Turning it off blocks new outside rules in webmail and
 Outlook and skips existing ones during delivery. [Rules that send mail](rules-editor.md)
 skip spam and Junk. Limits are five destinations per rule, 20 per mailbox and 100 sends
-per mailbox per hour. Adding or enabling a sending rule triggers an Inbox notice.
+per mailbox per hour. When a sending rule is added or enabled, its owner and the admins
+[get a notice](#notices).
 
 Host actions use [the systemd helper](#3-the-root-helper-systemd-only). Under Docker or
 when the helper is unavailable, the panel gives you a command to run on the host.
@@ -153,7 +154,7 @@ one fixed sentence, without a name or an address.
 | An account was created | Every admin |
 | An alias was added or removed | Every admin and the account that holds it |
 | A domain was added or removed, or its mail is signed with another DKIM key | Every admin |
-| A [rule that sends mail](rules-editor.md) was added, changed or enabled, or waits for confirmation | The mailbox's owner |
+| A [rule that sends mail](rules-editor.md) was added, changed or enabled, or waits for confirmation | The mailbox's owner and every admin |
 | An admin reset a password | The user, with the admin's name |
 | An admin gave somebody access to a mailbox in the panel | The mailbox's owner |
 | A mailbox's rules reached the hourly sending limit | The mailbox's owner |

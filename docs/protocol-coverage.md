@@ -97,7 +97,8 @@ and a subset of Advanced Query Syntax (AQS). Delegate access, folder permissions
 same request.
 
 `UpdateInboxRules` changes the same [rules](rules-editor.md) you see in webmail. Both check and
-limit forward, redirect and reply destinations. Adding or enabling one sends the account a notice.
+limit forward, redirect and reply destinations. Adding or enabling one sends the account and
+the admins a notice.
 
 ### Deferred send (send later)
 

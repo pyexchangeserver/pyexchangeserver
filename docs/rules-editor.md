@@ -97,8 +97,8 @@ success while showing the rule as disabled.
 
 The server delivers a notice to your Inbox when an active sending rule is added,
 changed or enabled, or one needs confirmation. It includes the rule, destinations,
-time, client, source address and how to undo the change. Notices bypass inbox
-rules, automatic replies and outbound relay.
+time, client, source address and how to undo the change. The administrators get one too.
+Notices bypass inbox rules, automatic replies and outbound relay.
 
 <a id="safeguards-owner-decision-outside-forwarding-allowed-for-everyone-with-safeguards"></a>
 
@@ -106,8 +106,13 @@ rules, automatic replies and outbound relay.
 
 **Admin → Forwarding** lists sending rules, including disabled rules and those
 waiting for confirmation. You can see the account, action, destinations, state and
-date. The page doesn't display message bodies. If you use ntfy, the alert tells you
-what happened without naming the account. Open the admin page for details.
+date. The page doesn't display message bodies.
+
+When someone adds, changes or enables a sending rule, or one waits for confirmation, every
+admin gets a [notice](operations.md#notices) that names the account, the rule and its
+destinations. If you've set up alerts, on [Docker](install-docker.md#alerts-on-your-phone) or
+[systemd](operations.md#get-notified-even-if-the-server-stops), your phone tells you what
+happened without naming the account.
 
 Outside forwarding starts enabled. In **Forwarding to outside addresses**, choose
 **Block outside forwarding** for the sending mailbox's domain to keep forwards and redirects

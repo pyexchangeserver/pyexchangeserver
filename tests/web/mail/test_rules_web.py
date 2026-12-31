@@ -8,7 +8,7 @@ from lxml import html as lxml_html
 from sqlalchemy import select
 
 from pyexchangeserver.rules.engine import template_ref
-from pyexchangeserver.store import InboxRule, Item, Mailbox, SpecialFolder, session_scope
+from pyexchangeserver.store import InboxRule, Item, Mailbox, SpecialFolder, User, session_scope
 from pyexchangeserver.store.service import create_item, folder_by_role
 
 from ..harness import ORIGIN, PASSWORD, add_totp, current_code
@@ -39,9 +39,9 @@ def rules(harness) -> list[InboxRule]:  # noqa: ANN001
         return rows
 
 
-def notices(harness) -> list[str]:  # noqa: ANN001
+def notices(harness, user=None) -> list[str]:  # noqa: ANN001
     with session_scope(harness.factory) as session:
-        inbox = folder_by_role(session, harness.user.mailbox_id, SpecialFolder.INBOX)
+        inbox = folder_by_role(session, (user or harness.user).mailbox_id, SpecialFolder.INBOX)
         assert inbox is not None
         return [
             (item.mime_blob or b"").decode()
@@ -118,6 +118,22 @@ async def test_sending_rule_needs_password(mail_web) -> None:  # noqa: ANN001
     assert json.loads(rule.actions_json) == [{"markRead": True}, {"forward": ["away@example.net"]}]
     (notice,) = notices(harness)
     assert "away@example.net" in notice and "webmail" in notice
+
+
+async def test_a_sending_rule_made_in_webmail_is_told_to_the_admins(
+    mail_web,  # noqa: ANN001
+) -> None:
+    harness, _ = mail_web
+    admin = harness.add_user("root@example.invalid")
+    with session_scope(harness.factory) as session:
+        session.get_one(User, admin.user_id).is_admin = True
+    assert (await post(harness, f"{BASE}/new", BASIC)).status == 303  # (sends nothing)
+    assert notices(harness, admin) == []
+    ok = await post(harness, f"{BASE}/new", sending(password=PASSWORD))
+    assert ok.status == 303
+    (notice,) = notices(harness, admin)
+    assert f"Subject: Sending rule added or turned on: {harness.user.address}" in notice
+    assert "away@example.net" in notice and "through webmail" in notice
 
 
 async def test_confirmation_is_per_request(mail_web) -> None:  # noqa: ANN001
