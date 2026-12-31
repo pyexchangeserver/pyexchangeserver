@@ -22,7 +22,8 @@ Two things differ from aiosmtpd, neither on the wire:
 
 * a message's lines are not logged. aiosmtpd logs each at DEBUG (``DATA readline: ...``); the
   content of a message does not belong in a log. That a message was refused does: one line says who
-  wrote to how many, and why, because the client is the only one the reply tells.
+  wrote to how many, and why, because the client is the only one the reply tells. The same goes for
+  one that aiosmtpd refuses at ``MAIL FROM``, for the size it declares (``SIZE=``).
 * nothing is kept twice while a line has not ended. aiosmtpd appends every chunk of a long line to
   a list that it empties only at the next line end (a stream with none is held whole, whatever the
   size limit says); here a chunk goes into the message as it comes, under the size limit.
@@ -133,8 +134,10 @@ class DataStageSMTP(SMTP):
     #: plain ``DataStageSMTP`` has none), see :class:`DataBudget`.
     data_budget: DataBudget | None = None
 
-    #: Whether the command being read is ``MAIL FROM``.
+    #: Whether the command being read is ``MAIL FROM``, and the size it declares when that is over
+    #: the limit (else 0).
     _reading_mail = False
+    _too_large = 0
     #: Whether a parameter that is not known has been logged for this session.
     _unknown_logged = False
 
@@ -151,10 +154,20 @@ class DataStageSMTP(SMTP):
             await self.push("501 5.6.7 Error: the address is not valid UTF-8")
             return
         self._reading_mail = True
+        self._too_large = 0
         try:
             await super().smtp_MAIL(arg)
         finally:
             self._reading_mail = False
+        if self._too_large:
+            sender, _ = self._getaddr(self._strip_command_keyword("FROM:", arg or "") or "")
+            logger.info(
+                "%r message refused (MAIL FROM): from=%r size=%d: 552 over the limit of %d",
+                self.session.peer if self.session is not None else None,
+                sender,
+                self._too_large,
+                self.data_size_limit,
+            )
 
     @syntax("RCPT TO: <address>", extended=" [SP <mail-parameters>]")
     async def smtp_RCPT(self, arg: str | None) -> None:  # noqa: N802 - aiosmtpd name
@@ -180,6 +193,9 @@ class DataStageSMTP(SMTP):
             return None
         if self._reading_mail and isinstance(found.get("AUTH"), str):
             del found["AUTH"]
+        size = found.get("SIZE") if self._reading_mail else None
+        if isinstance(size, str) and size.isdecimal() and self.data_size_limit:
+            self._too_large = int(size) if int(size) > self.data_size_limit else 0
         unknown = found.keys() - (_MAIL_PARAMETERS if self._reading_mail else frozenset())
         if unknown and not self._unknown_logged:
             self._unknown_logged = True

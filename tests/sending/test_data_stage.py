@@ -1347,6 +1347,28 @@ async def test_a_message_refused_after_data_leaves_a_line_in_the_log(
     assert "private" not in text
 
 
+async def test_a_message_refused_for_the_size_it_declares_leaves_a_line_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A mail server says how large the message is (RFC 1870) and is refused before it sends any of
+    it. Each is a mail that did not arrive."""
+    commands = [
+        b"EHLO client.example\r\n",
+        b"MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=1001\r\n",
+        b"MAIL FROM:<other@example.com> size=99999999999\r\n",
+        b"MAIL FROM:<sender@example.com> SIZE=1000\r\n",
+        b"QUIT\r\n",
+    ]
+    with caplog.at_level(logging.INFO, logger="pyexchangeserver.smtp.datastage"):
+        async with serve(_new_class(), data_size_limit=1000) as served:
+            outcome = await play(served, commands)
+    assert outcome.transcript.count(b"552 Error: message size exceeds") == 2
+    records = [r for r in caplog.records if r.name == "pyexchangeserver.smtp.datastage"]
+    first, second = (r.getMessage() for r in records)
+    assert "message refused (MAIL FROM): from='sender@example.com' size=1001: 552" in first
+    assert "message refused (MAIL FROM): from='other@example.com' size=99999999999: 552" in second
+
+
 def test_bytesio_getvalue_hands_over_its_own_buffer() -> None:
     """The reader relies on it: ``getvalue()`` cuts the buffer to its length in place and returns
     it, with no copy of the message (the copy would be a second 1.0 x at the end of every message).
