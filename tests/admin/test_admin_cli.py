@@ -2,22 +2,39 @@
 
 from __future__ import annotations
 
+import email
+import email.policy
+import io
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
+from alert_service import AlertService, alert_service
 from pyexchangeserver.admin.cli import main
+from pyexchangeserver.adminops import notices, pushhook
 from pyexchangeserver.store import (
     Device,
+    Item,
     Mailbox,
     OutboundMessage,
+    SpecialFolder,
     SyncState,
     User,
     create_db_engine,
     create_session_factory,
+    create_user,
     session_scope,
+    user_by_address,
 )
+from pyexchangeserver.store.models import WebTotp
+from pyexchangeserver.store.service import folder_by_role
 
 
 @pytest.fixture
@@ -524,3 +541,225 @@ def test_a_failed_set_password_writes_no_audit_row(
     assert main(["set-password", "nobody@x.test", "--password", "pw"]) == 1
     assert _audit(db_env) == []
     capsys.readouterr()
+
+
+# ---- what the admins, the person concerned and the phone are told ------------------------------
+
+ALEX, SAM, PAT = "alex@home.test", "sam@home.test", "pat@home.test"
+
+
+def _notices(db_url: str, address: str) -> list[EmailMessage]:
+    """The server's notices in the Inbox of ``address``, oldest first."""
+    factory = create_session_factory(create_db_engine(db_url))
+    with session_scope(factory) as session:
+        user = user_by_address(session, address)
+        assert user is not None and user.mailbox is not None
+        inbox = folder_by_role(session, user.mailbox.id, SpecialFolder.INBOX)
+        assert inbox is not None
+        items = session.scalars(select(Item).where(Item.folder_id == inbox.id).order_by(Item.id))
+        found = [
+            email.message_from_bytes(bytes(item.mime_blob or b""), policy=email.policy.default)
+            for item in items
+        ]
+        return [m for m in found if isinstance(m, EmailMessage) and m["X-Pyexchange-Notice"]]
+
+
+def _subjects(db_url: str, address: str) -> list[str]:
+    return [str(message["Subject"]) for message in _notices(db_url, address)]
+
+
+@pytest.fixture
+def home(db_env: str) -> str:
+    """A server that is set up: alex and sam are admins, alex with two-step sign-in; pat has an
+    account."""
+    assert main(["init-db"]) == 0
+    factory = create_session_factory(create_db_engine(db_env))
+    with session_scope(factory) as session:
+        alex = create_user(session, ALEX, "a password for tests")
+        create_user(session, SAM, "a password for tests").is_admin = True
+        create_user(session, PAT, "a password for tests")
+        alex.is_admin = True
+        session.flush()
+        session.add(WebTotp(user_id=alex.id, secret="s"))
+    return db_env
+
+
+@pytest.fixture
+def phone(monkeypatch: pytest.MonkeyPatch) -> Iterator[AlertService]:
+    """The commands run in a container whose monitor.env names this alert service."""
+    with alert_service() as service:
+        monkeypatch.setenv("PYEXCHANGE_DEPLOYMENT", "docker")
+        monkeypatch.setenv("PYX_NTFY_URL", service.url)
+        yield service
+
+
+IN_THE_INBOX = "There is a new notice in the admin Inbox."
+
+
+@pytest.mark.parametrize(
+    ("command", "subject", "pushed"),
+    [
+        (["grant-admin", PAT], f"Admin granted: {PAT}", "An admin role was granted."),
+        (["revoke-admin", SAM], f"Admin revoked: {SAM}", "An admin role was taken away."),
+        (
+            ["add-user", "kim@home.test", "--password-stdin"],
+            "Account created: kim@home.test",
+            IN_THE_INBOX,
+        ),
+        (
+            ["add-user", "reports@home.test", "--no-login"],
+            "Account created: reports@home.test",
+            IN_THE_INBOX,
+        ),
+        (
+            ["add-alias", PAT, "Sales@home.test", "--no-dns"],
+            f"Alias sales@home.test added to {PAT}",
+            IN_THE_INBOX,
+        ),
+    ],
+)
+def test_a_change_made_here_is_told_to_every_admin_and_to_the_phone(
+    home: str,
+    phone: AlertService,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    subject: str,
+    pushed: str,
+) -> None:
+    """As one made in the admin panel is (docs/operations.md, Notices). The process ends with the
+    command, so the push has arrived by then."""
+    monkeypatch.setattr("sys.stdin", io.StringIO("a rather long pass phrase\n"))
+    assert main(command) == 0
+    assert phone.texts == [pushed]
+    assert _subjects(home, ALEX) == [subject] and _subjects(home, SAM) == [subject]
+    body = _notices(home, ALEX)[0].get_content()
+    assert "with pyexchange-admin on the server (cli) at " in body and "audit log" in body
+    assert notices.NTFY_HOOK is None  # (the hook was the command's)
+
+
+def test_an_alias_that_moves_is_told_to_both_accounts_and_the_admins(
+    home: str, phone: AlertService
+) -> None:
+    assert main(["add-alias", SAM, "sales@home.test", "--no-dns"]) == 0
+    assert main(["remove-alias", " SALES@home.test"]) == 0
+    assert main(["add-alias", PAT, "sales@home.test", "--no-dns"]) == 0
+    added, removed = f"Alias sales@home.test added to {SAM}", f"removed from {SAM}"
+    moved = [added, f"Alias sales@home.test {removed}", f"Alias sales@home.test added to {PAT}"]
+    assert _subjects(home, ALEX) == moved and _subjects(home, SAM) == moved  # (sam: each once)
+    assert _subjects(home, PAT) == moved[2:]
+    assert phone.texts == [IN_THE_INBOX] * 3
+
+
+def test_a_domain_that_comes_with_an_address_is_named_in_the_notice(
+    home: str, phone: AlertService
+) -> None:
+    """The command line adds the domain of a new address by itself; the panel has its own page and
+    its own notice for that."""
+    added = "was added to this server's mail domains with it."
+    assert main(["add-user", "kim@home.test", "--no-login"]) == 0
+    assert main(["add-alias", PAT, "pat@shop.test", "--no-dns"]) == 0
+    assert main(["add-alias", PAT, "sales@shop.test", "--no-dns"]) == 0
+    assert main(["add-user", "lee@branch.test", "--no-login"]) == 0
+    bodies = [message.get_content() for message in _notices(home, ALEX)]
+    assert [line for body in bodies for line in body.splitlines() if added in line] == [
+        f"home.test {added}",  # (the first address the command line made there)
+        f"shop.test {added}",
+        f"branch.test {added}",
+    ]
+    assert added not in bodies[2]
+    assert len(phone.texts) == 4  # one for each command, not one more for the domain
+
+
+def test_a_password_reset_here_is_told_to_the_user(
+    home: str, phone: AlertService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("a rather long pass phrase\n"))
+    assert main(["set-password", PAT, "--password-stdin"]) == 0
+    [message] = _notices(home, PAT)
+    assert message["Subject"] == "Your password was reset by an administrator"
+    assert f"The password of {PAT} was reset with pyexchange-admin" in message.get_content()
+    assert "pass phrase" not in message.get_content()
+    assert _subjects(home, ALEX) == []  # as from the panel: the audit log has it
+    assert phone.texts == ["An admin reset a user's password."]
+
+
+def test_what_changes_nothing_is_told_to_nobody(
+    home: str, phone: AlertService, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["grant-admin", ALEX]) == 0  # is one already
+    assert main(["revoke-admin", PAT]) == 0  # is none
+    assert main(["revoke-admin", SAM]) == 0
+    assert main(["revoke-admin", ALEX]) == 1  # the last one: refused
+    assert main(["add-alias", PAT, ALEX, "--no-dns"]) == 1  # taken
+    assert main(["remove-alias", "nobody@home.test"]) == 1
+    assert main(["set-password", "nobody@home.test", "--password", "pw"]) == 1
+    assert main(["list-users"]) == 0
+    assert _subjects(home, ALEX) == [f"Admin revoked: {SAM}"]
+    assert phone.texts == ["An admin role was taken away."]
+    capsys.readouterr()
+
+
+def test_accounts_made_while_the_server_is_being_set_up_are_no_news(
+    db_env: str, phone: AlertService
+) -> None:
+    """Whoever makes the first accounts from a terminal is the admin. A list of them is not what a
+    new Inbox should begin with, and a test bed that counts what is in its first account's Inbox
+    makes its accounts this way. It ends when that admin has set up two-step sign-in."""
+    for address in (ALEX, PAT, SAM):
+        assert main(["add-user", address, "--password", "pw"]) == 0
+    assert main(["add-alias", ALEX, "sales@home.test", "--no-dns"]) == 0
+    assert main(["remove-alias", "sales@home.test"]) == 0
+    assert _subjects(db_env, ALEX) == [] and phone.texts == []
+
+    factory = create_session_factory(create_db_engine(db_env))
+    with session_scope(factory) as session:
+        alex = user_by_address(session, ALEX)
+        assert alex is not None and alex.is_admin
+        session.add(WebTotp(user_id=alex.id, secret="s"))
+    assert main(["add-user", "kim@home.test", "--password", "pw"]) == 0
+    assert _subjects(db_env, ALEX) == ["Account created: kim@home.test"]
+    assert phone.texts == [IN_THE_INBOX]
+    # an admin added meanwhile who has yet to start is told as well
+    assert main(["grant-admin", SAM]) == 0
+    assert main(["add-user", "lee@home.test", "--password", "pw"]) == 0
+    assert _subjects(db_env, SAM) == [f"Admin granted: {SAM}", "Account created: lee@home.test"]
+
+
+def test_an_alert_service_that_is_down_changes_nothing_about_the_command(home: str) -> None:
+    """The real program, for its two streams: the change stands, it says what it always said, and
+    one line on stderr has the reason and not the address."""
+    with alert_service(status=503) as service:
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, "-m", "pyexchangeserver.admin.cli", "revoke-admin", SAM],
+            env={
+                **os.environ,
+                "PYEXCHANGE_DATABASE_URL": home,
+                "PYEXCHANGE_DEPLOYMENT": "docker",
+                "PYX_NTFY_URL": service.url,
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    assert service.texts == ["An admin role was taken away."]
+    assert (done.returncode, done.stdout) == (0, f"{SAM} is no longer an admin\n")
+    assert done.stderr == ("an alert was not sent to the phone: the alert server answered 503\n")
+    assert _subjects(home, SAM) == [f"Admin revoked: {SAM}"]
+
+
+def test_an_alert_service_that_does_not_answer_holds_a_command_up_for_a_moment_only(
+    home: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PYEXCHANGE_DEPLOYMENT", "docker")
+    monkeypatch.setattr(pushhook, "POST_LIMIT", 0.3)
+    with alert_service(hold=True) as service:
+        monkeypatch.setenv("PYX_NTFY_URL", service.url)
+        begun = time.monotonic()
+        assert main(["revoke-admin", SAM]) == 0
+        assert time.monotonic() - begun < pushhook.COMMAND_LIMIT
+    [warning] = [r for r in caplog.records if r.name == pushhook.__name__]
+    assert warning.getMessage() == (
+        "an alert was not sent to the phone: the alert server did not answer in time"
+    )
+    assert _subjects(home, ALEX) == [f"Admin revoked: {SAM}"]

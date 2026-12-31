@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import socket
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -440,3 +441,41 @@ def test_the_server_sets_the_hook_with_the_web_off_too(
     assert hook is not None
     hook(notice("admin-revoked"))
     assert service.wait_for(1) == ["An admin role was taken away."]
+
+
+# -- the command line ---------------------------------------------------------------------------
+
+
+def test_a_command_waits_for_its_push_and_puts_the_hook_back(service: AlertService) -> None:
+    def another(_notice: Notice) -> None: ...
+
+    notices.NTFY_HOOK = another
+    with pushhook.during_a_command(in_a_container(service.url)):
+        assert notices.NTFY_HOOK is not None and notices.NTFY_HOOK is not another
+        notices.NTFY_HOOK(GRANTED)
+    assert service.texts == ["An admin role was granted."]  # there, not on its way
+    assert notices.NTFY_HOOK is another
+
+
+def test_a_command_waits_no_longer_than_its_limit_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(pushhook, "COMMAND_LIMIT", 0.3)
+    with alert_service(hold=True) as service:
+        begun = time.monotonic()
+        with pushhook.during_a_command(in_a_container(service.url)):
+            assert notices.NTFY_HOOK is not None
+            for _ in range(3):
+                notices.NTFY_HOOK(GRANTED)
+        assert 0.3 <= time.monotonic() - begun < 5
+        assert the_only_warning(caplog) == (
+            "an alert may not have reached the phone: no answer in time"
+        )
+        service.release.set()
+        for thread in [t for t in threading.enumerate() if t.name == "ntfy-push"]:
+            thread.join(10)  # (what it logs is not to turn up in the next test)
+
+
+def test_a_post_that_got_no_answer_speaks_before_the_command_gives_up() -> None:
+    """So the reason is in the log, and one failure is one line."""
+    assert pushhook.POST_LIMIT < pushhook.COMMAND_LIMIT <= 10

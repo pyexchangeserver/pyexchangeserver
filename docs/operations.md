@@ -150,18 +150,23 @@ one fixed sentence, without a name or an address.
 | An admin opened Admin from an address that's new for them in the past 30 days | Every admin |
 | An admin role was given or taken away | Every admin and the account concerned |
 | An admin set up two-step sign-in with a one-time code | Every admin |
-| An account was created in the panel | Every admin |
-| An alias was added or removed in the panel | Every admin and the account that holds it |
+| An account was created | Every admin |
+| An alias was added or removed | Every admin and the account that holds it |
 | A domain was added or removed, or its mail is signed with another DKIM key | Every admin |
 | A [rule that sends mail](rules-editor.md) was added, changed or enabled, or waits for confirmation | The mailbox's owner |
-| An admin reset a password in the panel | The user, with the admin's name |
+| An admin reset a password | The user, with the admin's name |
 | An admin gave somebody access to a mailbox in the panel | The mailbox's owner |
 | A mailbox's rules reached the hourly sending limit | The mailbox's owner |
 
+Roles, accounts, aliases and passwords count whether you change them in the panel or with
+`pyexchange-admin`, and the notice says which. There's one exception. Until your first admin
+has set up two-step sign-in, accounts and aliases made from the command line aren't reported,
+because you're still setting up the server.
+
 On Docker the server sends the alert itself. On systemd [the root helper](#3-the-root-helper-systemd-only)
-does. If an alert can't be sent, one warning in [the log](#13-troubleshooting) says so and gives
-the reason: `an alert was not sent to the phone`. The change and the notice in the Inbox don't
-depend on it.
+does. If an alert can't be sent, one warning says so and gives the reason, in
+[the log](#13-troubleshooting) or below the command: `an alert was not sent to the phone`.
+The change and the notice in the Inbox don't depend on it.
 
 ### Recovery
 
@@ -1008,7 +1013,7 @@ Most commands accept a primary address or alias.
 |---|---|
 | `list-users` | Check account status and primary addresses. |
 | `add-user` | Create a mailbox. Options include `--mailbox-type Room`, `--no-login` and `--password-stdin`. |
-| `set-password` | Reset a password interactively or with `--password-stdin`. This revokes app passwords. |
+| `set-password` | Reset a password interactively or with `--password-stdin`. This revokes app passwords and sends the user [a notice](#notices). |
 | `enable-user`, `disable-user` | Allow or block sign-in. Disabled accounts still receive mail. |
 | `delete-user` | Delete a disabled account, mailbox, devices, rules and queue. Repeat the address with `--confirm`. |
 | `add-alias`, `remove-alias`, `list-aliases` | Manage other addresses, including across domains. `--no-dns` skips the MX check. |

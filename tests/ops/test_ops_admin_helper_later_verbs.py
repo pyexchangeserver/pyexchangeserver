@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from pyexchangeserver.admin import cli
 from pyexchangeserver.adminops import helperclient as hc
+from pyexchangeserver.adminops import pushhook
 
 from .admin_helper_env import Box, call, make_box, running
 from .test_ops_admin_helper_verbs import SCRIPT, _Ntfy
@@ -144,6 +146,30 @@ def test_alerts_send_posts_the_notice_and_without_config_says_so(
     reply = call(sock_path, "alerts-send", {**args, "priority": "high"})
     assert reply["ok"] and reply["data"]["sent"] is True
     assert _Ntfy.seen == [("/t-opic", b"An admin was added")]
+
+
+def test_a_role_changed_on_the_command_line_reaches_the_phone_through_the_helper(
+    served: Box,
+    sock_path: Path,
+    ntfy_port: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``pyexchange-admin`` is a process of its own, and the hook used to be the server's alone."""
+    monkeypatch.setattr(pushhook, "HelperClient", lambda: hc.HelperClient(str(sock_path)))
+    monkeypatch.setenv("PYEXCHANGE_DATABASE_URL", f"sqlite+pysqlite:///{tmp_path / 'cli.db'}")
+    for address in ("alex@example.org", "sam@example.org"):
+        assert cli.main(["add-user", address, "--password", "pw"]) == 0
+    assert cli.main(["grant-admin", "sam@example.org"]) == 0
+    assert _Ntfy.seen == []  # no alerts are set up ...
+    assert [r for r in caplog.records if r.name == pushhook.__name__] == []  # ... so none failed
+    served.cfg.backup_dir.mkdir(parents=True)
+    served.cfg.ntfy_env.write_text(
+        f"PYX_NTFY_URL=http://127.0.0.1:{ntfy_port}/t-opic\n", encoding="utf-8"
+    )
+    assert cli.main(["revoke-admin", "sam@example.org"]) == 0
+    assert _Ntfy.seen == [("/t-opic", b"An admin role was taken away.")]
 
 
 def test_the_client_makes_any_text_acceptable_to_the_schema() -> None:

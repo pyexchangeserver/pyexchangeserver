@@ -24,9 +24,11 @@ import asyncio
 import logging
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlsplit
@@ -38,8 +40,11 @@ from .notices import Notice
 
 log = logging.getLogger(__name__)
 
-#: How long a container's POST waits for the alert server, in seconds.
+#: How long a container's POST waits for the alert server, in seconds ...
 POST_LIMIT = 8.0
+#: ... and how long a command that is done waits for its pushes (longer, so that a POST that got no
+#: answer says so itself).
+COMMAND_LIMIT = 10.0
 #: What tells a stopped helper from none: its socket unit takes the socket away when it stops.
 HELPER_UNIT = Path("/etc/systemd/system/pyx-admin-helper.socket")
 
@@ -231,3 +236,28 @@ def install(config: Config) -> None:
             log.info("alerts to the phone on: this server sends its own to PYX_NTFY_URL")
         else:
             log.warning("alerts to the phone OFF: %s (like https://ntfy.sh/a-topic)", problem)
+
+
+@contextmanager
+def during_a_command(config: Config) -> Iterator[None]:
+    """The hook for one command of ``pyexchange-admin``. The process ends with the command and its
+    pushes with it, so they get :data:`COMMAND_LIMIT` seconds at the end. By then the change they
+    tell of is stored, and an alert that does not leave changes nothing about it."""
+    pushes: list[threading.Thread] = []
+
+    def start(work: Callable[[], None]) -> None:
+        thread = threading.Thread(target=work, name="ntfy-push", daemon=True)
+        thread.start()
+        pushes.append(thread)
+
+    before = notices.NTFY_HOOK
+    notices.NTFY_HOOK = hook_for(config, run=start)
+    try:
+        yield
+    finally:
+        notices.NTFY_HOOK = before
+        end = time.monotonic() + COMMAND_LIMIT
+        for push in pushes:
+            push.join(max(0.0, end - time.monotonic()))
+        if any(push.is_alive() for push in pushes):
+            log.warning("an alert may not have reached the phone: no answer in time")

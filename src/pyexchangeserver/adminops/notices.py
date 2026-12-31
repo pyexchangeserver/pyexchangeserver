@@ -12,9 +12,9 @@ Delivery is best effort inside a savepoint: a notice that cannot be stored is lo
 stops the action it reports (a revoked role must stay revoked).
 
 The push to the phone is **NTFY_HOOK**, the one place it plugs in
-(:func:`pyexchangeserver.adminops.pushhook.install`: the server sets it when it starts). It is
-called with every :class:`Notice` when the transaction that raised it has committed; an exception in
-it is logged and ignored.
+(:mod:`pyexchangeserver.adminops.pushhook`: the server sets it when it starts, the command line for
+the length of a command). It is called with every :class:`Notice` when the transaction that raised
+it has committed; an exception in it is logged and ignored.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session, SessionTransaction
 from ..content.headerguard import SMTP_POLICY
 from ..delivery import deliver
 from ..store.models import AdminAudit, User
+from .audit import CLI_ACTOR
 
 log = logging.getLogger(__name__)
 
@@ -200,6 +201,14 @@ def _when(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC")
 
 
+def _by(actor_address: str) -> str:
+    """Who did it. ``cli`` is the audit log's word for the command line; whoever reads a notice is
+    told what that is."""
+    if actor_address == CLI_ACTOR:
+        return "with pyexchange-admin on the server (cli)"
+    return f"by {clean(actor_address)}"
+
+
 def address_seen_recently(
     session: Session, user_id: int, ip: str, now: datetime | None = None
 ) -> bool:
@@ -256,8 +265,8 @@ def role_changed(
         kind=f"admin-{verb}",
         subject=f"Admin {verb}: {clean(target.primary_address, 80)}",
         body=(
-            f"The admin role of {clean(target.primary_address)} was {verb} by "
-            f"{clean(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
+            f"The admin role of {clean(target.primary_address)} was {verb} "
+            f"{_by(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
             "If you did not expect this, check the audit log.\n"
         ),
     )
@@ -272,8 +281,8 @@ def password_reset(session: Session, user: User, *, actor_address: str, ip: str 
         kind="password-reset",
         subject="Your password was reset by an administrator",
         body=(
-            f"The password of {clean(user.primary_address)} was reset by "
-            f"{clean(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
+            f"The password of {clean(user.primary_address)} was reset "
+            f"{_by(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
             "You were signed out of webmail and all app passwords were revoked. Ask the "
             "administrator for your new password. If you use two-step sign-in, open Settings "
             "in webmail and create a new app password for each device. Otherwise, update "
@@ -284,15 +293,25 @@ def password_reset(session: Session, user: User, *, actor_address: str, ip: str 
     send(session, [user], notice)
 
 
-def account_created(session: Session, user: User, *, actor_address: str, ip: str = "") -> None:
-    """Tell every admin that ``actor_address`` made the account ``user`` from the panel."""
+def _domain_added(name: str) -> str:
+    """The line about a domain the command line added on the way (the panel adds one by itself, with
+    a notice of its own)."""
+    return f"{clean(name)} was added to this server's mail domains with it.\n" if name else ""
+
+
+def account_created(
+    session: Session, user: User, *, actor_address: str, ip: str = "", new_domain: str = ""
+) -> None:
+    """Tell every admin that ``actor_address`` made the account ``user``, and its domain with it if
+    that is ``new_domain``."""
     where = f" from {clean(ip)}" if ip else ""
     notice = Notice(
         kind="account-created",
         subject=f"Account created: {clean(user.primary_address, 80)}",
         body=(
-            f"The account {clean(user.primary_address)} was created by "
-            f"{clean(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
+            f"The account {clean(user.primary_address)} was created "
+            f"{_by(actor_address)}{where} at {_when(datetime.now(UTC))}.\n"
+            f"{_domain_added(new_domain)}\n"
             "If you did not expect this, check the audit log.\n"
         ),
     )
@@ -300,18 +319,27 @@ def account_created(session: Session, user: User, *, actor_address: str, ip: str
 
 
 def alias_changed(
-    session: Session, owner: User, alias: str, *, added: bool, actor_address: str, ip: str = ""
+    session: Session,
+    owner: User,
+    alias: str,
+    *,
+    added: bool,
+    actor_address: str,
+    ip: str = "",
+    new_domain: str = "",
 ) -> None:
     """Tell every admin (and the account concerned) that an alias was added to or removed from
-    ``owner``: mail for an alias goes to whoever holds it."""
+    ``owner``: mail for an alias goes to whoever holds it. ``new_domain`` is the alias's domain when
+    it was added to the server with the alias."""
     verb = "added to" if added else "removed from"
     where = f" from {clean(ip)}" if ip else ""
     notice = Notice(
         kind="alias-added" if added else "alias-removed",
         subject=f"Alias {clean(alias, 60)} {verb} {clean(owner.primary_address, 60)}",
         body=(
-            f"The alias {clean(alias)} was {verb} the account {clean(owner.primary_address)} by "
-            f"{clean(actor_address)}{where} at {_when(datetime.now(UTC))}.\n\n"
+            f"The alias {clean(alias)} was {verb} the account {clean(owner.primary_address)} "
+            f"{_by(actor_address)}{where} at {_when(datetime.now(UTC))}.\n"
+            f"{_domain_added(new_domain)}\n"
             "Mail sent to an alias is delivered to the account that holds it.\n"
             "If you did not expect this, check the audit log.\n"
         ),

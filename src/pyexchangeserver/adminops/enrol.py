@@ -68,6 +68,12 @@ def required(session: Session, user: User) -> bool:
     return bool(user.is_admin) and session.get(WebTotp, user.id) is None
 
 
+def waiting(session: Session, user: User) -> bool:
+    """Whether this account was given a code and has yet to enrol with one: an admin who has not
+    been able to open the admin so far (or no longer is, after a reset)."""
+    return required(session, user) and session.get(ServerSetting, _key(user.id)) is not None
+
+
 def issue(session: Session, user: User, *, actor: Actor = CLI, now: datetime | None = None) -> str:
     """Make a code for ``user`` (replacing any older one) and return it, once, in groups of four."""
     now = now or datetime.now(UTC)

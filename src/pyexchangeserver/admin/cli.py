@@ -36,6 +36,10 @@ gives it with ``--password-stdin``: one line of standard input, its line end rem
 is refused). ``--password VALUE`` still works but warns on stderr, because an argument is visible to
 other local processes and in shell history; the two options cannot be combined.
 
+A role, an account, an alias or a password changed here is told to the same people as one changed in
+the admin panel: in their Inbox, and on the phone where alerts are set up (docs/operations.md,
+Notices). For the phone a command may wait a few seconds after it has said what it did.
+
 Safe to run against a database a live server has open: the store engine uses
 WAL journal mode with a ``busy_timeout`` and BEGIN IMMEDIATE transactions
 (see :mod:`pyexchangeserver.store.database`), so this process's short write
@@ -85,10 +89,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from .. import dmarc_reports
-from ..adminops import access, accounts, aliases, audit, enrol, roles, sharing
+from ..adminops import access, accounts, aliases, audit, enrol, notices, pushhook, roles, sharing
 from ..adminops import settings as admin_settings
 from ..adminops.aliases import dns_lookup  # the name tests patch
-from ..adminops.domains import address_domain, ensure_domain
+from ..adminops.domains import address_domain, ensure_domain, has_domain
 from ..config import Config
 from ..security import hash_password
 from ..store import (
@@ -171,6 +175,14 @@ def _print_enrol_code(session: Session, user: User) -> None:
     print(f"  the one-time code is {code}  (valid one hour, works once).")
 
 
+def _is_being_set_up(session: Session) -> bool:
+    """Whether the server is still being set up from here: no admin has used the code this command
+    line gave them to set up two-step sign-in, so nobody can open the admin yet. The accounts and
+    aliases made until then are no news to anybody, and a new Inbox should not begin with a list of
+    them."""
+    return all(enrol.waiting(session, admin) for admin in notices.active_admins(session))
+
+
 def cmd_add_user(config: Config, args: argparse.Namespace) -> int:
     factory, engine = _factory(config)
     ensure_schema_for(engine, config.migrations_dir)
@@ -201,8 +213,9 @@ def cmd_add_user(config: Config, args: argparse.Namespace) -> int:
         kind = "room" if args.mailbox_type == "Room" else "user"
         print(f"created {kind} {user.primary_address} (id={user.id}) with default folders")
         first = session.scalar(select(func.count()).select_from(User)) == 1
-        # The domain's row is made silently (stdout is pinned); the audit row says so.
-        ensure_domain(session, address_domain(user.primary_address))
+        # The domain's row is made silently (stdout is pinned); the audit row and the notice say so.
+        domain = address_domain(user.primary_address)
+        new_domain = domain if ensure_domain(session, domain) else ""
         audit.record(
             session,
             action="user-create",
@@ -217,6 +230,10 @@ def cmd_add_user(config: Config, args: argparse.Namespace) -> int:
             _print_enrol_code(session, user)
         if args.no_login:
             print("  no-login mailbox: it receives mail, but nobody can sign in to it")
+        if not _is_being_set_up(session):
+            notices.account_created(
+                session, user, actor_address=audit.CLI_ACTOR, new_domain=new_domain
+            )
     return 0
 
 
@@ -231,6 +248,7 @@ def cmd_set_password(config: Config, args: argparse.Namespace) -> int:
             return 1
         app_passwords.replace_password(session, user, hash_password(password))
         audit.record(session, action="user-password-reset", target=user.primary_address)
+        notices.password_reset(session, user, actor_address=audit.CLI_ACTOR)
         print(f"password updated for {user.primary_address}")
     return 0
 
@@ -861,7 +879,18 @@ def cmd_add_alias(config: Config, args: argparse.Namespace) -> int:
             if user is None:
                 print(f"no such user: {args.user}", file=sys.stderr)
                 return 1
+            domain = address_domain(args.address)
+            new_domain = "" if has_domain(session, domain) else domain
             address, owner = aliases.add(session, user, args.address), user.primary_address
+            if not _is_being_set_up(session):
+                notices.alias_changed(
+                    session,
+                    user,
+                    address,
+                    added=True,
+                    actor_address=audit.CLI_ACTOR,
+                    new_domain=new_domain,
+                )
     except accounts.AccountError as error:
         print(str(error), file=sys.stderr)
         return 1
@@ -881,8 +910,13 @@ def cmd_remove_alias(config: Config, args: argparse.Namespace) -> int:
     factory, _engine = _factory(config)
     try:
         with session_scope(factory) as session:
+            holder = user_by_address(session, args.address.strip())
             removed = aliases.remove(session, args.address)
             print(f"removed alias {removed}")
+            if holder is not None and not _is_being_set_up(session):
+                notices.alias_changed(
+                    session, holder, removed, added=False, actor_address=audit.CLI_ACTOR
+                )
     except accounts.AccountError as error:
         print(str(error), file=sys.stderr)
         return 1
@@ -1708,7 +1742,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     config = admin_settings.config_from_database(Config.from_env())
-    return int(args.func(config, args))
+    with pushhook.during_a_command(config):
+        return int(args.func(config, args))
 
 
 if __name__ == "__main__":
