@@ -32,7 +32,7 @@
   const STALL_MS = 60000;
   // What a job in the queue ends with when it has to be done again later.
   const AGAIN = {};
-  const ADDRESS = /^[^@\s<>,;"()[\]\\]+@[^@\s<>,;"()[\]\\]+\.[^@\s<>,;"()[\]\\]{2,}$/;
+  const ADDRESS = /^[^@\s<>,;"()[\]\\]+@(?:[^@\s<>,;"()[\]\\.]+\.)+[^@\s<>,;"()[\]\\.]{2,}$/;
   const FIELDS = ["to", "cc", "bcc"];
   const NOBODY = "Add at least one recipient.";
   const RENEW = "Choose Save as New Draft first.";
@@ -136,6 +136,63 @@
 
   function splitEntries(text) {
     return piecesOf(text).map((entry) => entry.trim()).filter((entry) => entry !== "");
+  }
+
+  // The people in a row of cells, as a spreadsheet puts it on the clipboard. The cells with a name
+  // belong to the address after them (Ann | One | ann@x.org), or to the one before, when the row
+  // begins with an address. Anything else, and a name without an address, stands for itself.
+  function peopleInRow(row) {
+    const people = [];
+    let names = [];
+    let last = null; // in a row that begins with an address: the one that is named next
+    const alone = (cells) => people.push(...cells.flatMap(splitEntries).map(parseAddress));
+    const cells = row.split("\t").map((cell) => cell.trim()).filter((cell) => cell !== "");
+    const addressOf = (cell) => cell.replace(/^<?([^<>]*?)>?[,;]?$/, "$1");
+    const isAddress = (cell) => ADDRESS.test(addressOf(cell));
+    for (const cell of cells) {
+      if (isAddress(cell)) {
+        const person = { name: names.join(" "), address: addressOf(cell) };
+        people.push(person);
+        names = [];
+        last = isAddress(cells[0]) ? person : null;
+      } else if (cell.includes("@")) {
+        alone([...names, cell]);
+        names = [];
+        last = null;
+      } else if (!/\p{L}/u.test(cell)) {
+        alone([cell]); // (a number is nobody's name)
+      } else if (last) {
+        last.name = (last.name + " " + cell).trim();
+      } else {
+        names.push(cell.replace(/[,;]$/, ""));
+      }
+    }
+    alone(names);
+    return people;
+  }
+
+  // The people in a text of several lines: rows of cells, or one or more in each line. But a list
+  // with its commas may be wrapped anywhere, also inside a name (a header, a mail in plain text):
+  // if it is a list of addresses when it is read as one line, it is that one.
+  function peopleInText(text) {
+    const line = text.replace(/\s*[\r\n]\s*/g, " ").trim(); // (a header is wrapped with a tab, too)
+    if (line.includes("\t")) {
+      return text.split(/[\r\n]+/).flatMap(peopleInRow);
+    }
+    // (An address in a name is somebody else's, from a line before, if it is not this one.)
+    const isPerson = ({ name, address }) =>
+      ADDRESS.test(address) &&
+      name.toLowerCase().split(/[\s"'()<>,;:]+/).every(
+        (word) => !/.@./.test(word) || word === address.toLowerCase(),
+      );
+    const listed = splitEntries(line).map(parseAddress);
+    const isList = listed.length > 1 || /.@./.test(listed[0]?.name);
+    if (isList && listed.every(isPerson)) {
+      return listed;
+    }
+    // Without a comma one line is one person, whose address may stand in the next.
+    const lines = text.replace(/^([^@\r\n]*[^@\s])\s*[\r\n]\s*</gm, "$1 <");
+    return lines.split(/[\r\n]+/).flatMap(peopleInRow);
   }
 
   // A key that belongs to the word an input method (Chinese, Japanese) is putting together: Enter
@@ -1843,6 +1900,14 @@
       };
       input.addEventListener("input", typed);
       input.addEventListener("compositionend", typed);
+      input.addEventListener("paste", (event) => {
+        // One line of text goes into the field. Of several the browser would make one there.
+        const text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+        if (/[\t\r\n]/.test(text.trim())) {
+          event.preventDefault();
+          this.paste(input, text);
+        }
+      });
       input.addEventListener("blur", () => {
         window.setTimeout(() => {
           if (input.value.trim() !== "" && document.contains(input)) {
@@ -1850,6 +1915,20 @@
           }
         }, 120);
       });
+    }
+
+    // Lines and cells become people at once; what stood in the field beside them is one more.
+    paste(input, text) {
+      const field = input.getAttribute("data-chip-input");
+      const before = input.value.slice(0, input.selectionStart);
+      const after = input.value.slice(input.selectionEnd);
+      input.value = "";
+      const people = [before, text, after].flatMap((part) => peopleInText(part));
+      for (const person of people) {
+        this.addChip(field, person);
+      }
+      this.hideSuggestions();
+      this.changed();
     }
 
     // The list of suggestions, if it is open for this field.

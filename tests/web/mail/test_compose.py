@@ -1164,6 +1164,8 @@ async def test_a_message_with_no_threading_headers_stores_none(mail_web) -> None
     props = stored_draft(mail)["props"]
     assert MSG_REFERENCES not in props and MSG_IN_REPLY_TO not in props
     assert drafts.valid_address("a@example.invalid") and not drafts.valid_address("a@b")
+    for slip in ("a@b.example.", "a@b.example.t", "a@b..example", "a@.b.example"):
+        assert not drafts.valid_address(slip)
     assert drafts.parse_people(["Ada <ada@example.net>, bob@example.net", "junk"]) == (
         [drafts.Person("Ada", "ada@example.net"), drafts.Person("", "bob@example.net")],
         ["junk"],

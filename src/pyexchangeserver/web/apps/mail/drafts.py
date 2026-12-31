@@ -247,10 +247,12 @@ _PROTECTING_TYPES = _SIGNATURE_TYPES | {
     "application/pgp-encrypted",
 }
 #: An address: no whitespace, brackets, quotes or control characters (a control character in an
-#: address would be stored, mailed and written into the Mac's XML).
+#: address would be stored, mailed and written into the Mac's XML), something between any two dots
+#: of its domain, and two letters at least behind the last. (Of ``New <new@example..com>`` a reader
+#: of the header makes the address "New".) ``ADDRESS`` of ``compose.js`` says the same.
 _ADDRESS = re.compile(
-    r"[^@\s<>,;\"()\[\]\\\x00-\x1f\x7f]+@[^@\s<>,;\"()\[\]\\\x00-\x1f\x7f]+\."
-    r"[^@\s<>,;\"()\[\]\\\x00-\x1f\x7f]{2,}\Z"
+    r"[^@\s<>,;\"()\[\]\\\x00-\x1f\x7f]+@(?:[^@\s<>,;\"()\[\]\\.\x00-\x1f\x7f]+\.)+"
+    r"[^@\s<>,;\"()\[\]\\.\x00-\x1f\x7f]{2,}\Z"
 )
 _VERBS = {"reply": REPLY_TO_SENDER, "replyall": REPLY_TO_ALL, "forward": FORWARD}
 _NAME_MAX = 200

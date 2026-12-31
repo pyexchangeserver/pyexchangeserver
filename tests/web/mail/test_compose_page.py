@@ -302,6 +302,148 @@ async def test_the_enter_of_an_input_method_chooses_nobody(mail_web, key) -> Non
         assert chosen(page) == (["田中花子", "red 佐々木", "ann@example.net"], "")
 
 
+PASTED = {
+    "a column": (
+        "ann@one.example\r\nbob@two.example\r\n",
+        ["ann@one.example", "bob@two.example"],
+    ),
+    "lines of a mail": (
+        "Ann One <ann@one.example>\n\nbob@two.example,\n",
+        ["Ann One", "bob@two.example"],
+    ),
+    "cells side by side": (
+        "ann@one.example\tbob@two.example",
+        ["ann@one.example", "bob@two.example"],
+    ),
+    "names and addresses": (
+        "Ann One\tann@one.example\r\nMoor, Ben\tben@two.example\r\n",
+        ["Ann One", "Moor, Ben"],
+    ),
+    "addresses and names": (
+        "ann@one.example\tAnn One\nben@two.example\tMoor, Ben",
+        ["Ann One", "Moor, Ben"],
+    ),
+    "first and last names": (
+        "Ann\tOne\tann@one.example\n\tBen\t<ben@two.example>",
+        ["Ann One", "Ben"],
+    ),
+    "two people in a row": (
+        "Ann\tann@one.example\tBen\tben@two.example\ncy@three.example\tCy\tdee@four.example\tDee",
+        ["Ann", "Ben", "Cy", "Dee"],
+    ),
+    "people with their own names": (
+        "Ann One <ann@one.example>\tben@two.example\tBen",
+        ["Ann One", "ben@two.example", "red Ben"],
+    ),
+    "a number is no name": (
+        "17\tAnn One\t+44 20\tann@one.example",
+        ["red 17", "red +44 20", "Ann One"],
+    ),
+    "what is no address": (
+        "Guests\nann@one.example\nBen Two",
+        ["red Guests", "ann@one.example", "red Ben Two"],
+    ),
+    "a list that was wrapped inside a name": (
+        "Ann One <ann@one.example>, Ben\r\n Two <ben@two.example>,\r\n Cy <cy@three.example>",
+        ["Ann One", "Ben Two", "Cy"],
+    ),
+    "a list that was wrapped before an address": (
+        "Ann One\n<ann@one.example>, ben@two.example",
+        ["Ann One", "ben@two.example"],
+    ),
+    "one person in two lines": ("Ann One\n<ann@one.example>\n", ["Ann One"]),
+    "a header that was wrapped with a tab": (
+        "Ann One <ann@one.example>, Ben\r\n\tTwo <ben@two.example>,\r\n\t<cy@three.example>",
+        ["Ann One", "Ben Two", "cy@three.example"],
+    ),
+    "one person, wrapped with a tab": ('"One, Ann"\r\n\t<ann@one.example>', ["One, Ann"]),
+    # (three people, and not one with a long name)
+    "with and without names": (
+        "ann@one.example\nBen Two <ben@two.example>\n<cy@three.example>",
+        ["ann@one.example", "Ben Two", "cy@three.example"],
+    ),
+    "somebody whose address ends with the next one": (
+        "joann@one.example\nAnn <ann@one.example>, ben@two.example",
+        ["joann@one.example", "Ann", "ben@two.example"],
+    ),
+    "addresses for names, as Outlook has them": (
+        "Ann@One.example <ann@one.example>,\n'ben@two.example' <ben@two.example>",
+        ["Ann@One.example", "'ben@two.example'"],
+    ),
+    "a wrapped list with an address for a name": (
+        "Cy@Three.Example <cy@three.example>, Ann\r\n One <ann@one.example>,"
+        " Sales @ Two <ben@two.example>",
+        ["Cy@Three.Example", "Ann One", "Sales @ Two"],
+    ),
+    "one person with an address for a name": (
+        "'ben@two.example'\n <ben@two.example>",
+        ["'ben@two.example'"],
+    ),
+    "a comma is missing at the end of a line": (
+        "Ann One <ann@one.example>, ben@two.example\nCy <cy@three.example>",
+        ["Ann One", "ben@two.example", "Cy"],
+    ),
+    "a name without an address, and somebody else": (
+        "Ann One\nBen Two <ben@two.example>",
+        ["red Ann One", "Ben Two"],
+    ),
+    "cells with a comma at the end": (
+        "Ann One\tann@one.example,\nBen Two\t<ben@two.example>;",
+        ["Ann One", "Ben Two"],
+    ),
+    "a dot at the end": (
+        "ann@one.example.\nben@two.example",
+        ["red ann@one.example.", "ben@two.example"],
+    ),
+    "two dots": (
+        "Ann One <ann@one..example>\nben@two.example",
+        ["red Ann One", "ben@two.example"],
+    ),
+}
+
+
+@pytest.mark.parametrize("which", PASTED)
+async def test_pasted_lines_and_cells_are_one_person_each(mail_web, which) -> None:
+    """A field of one line makes one text of them, and that was one red chip."""
+    harness, mail = mail_web
+    add_contacts(mail, *BOOK)
+    text, people = PASTED[which]
+    async with composer(harness) as page:
+        await page.paste(text)
+        assert chosen(page) == (people, "")
+        assert page.steps == []
+        # beside somebody who was typed already
+        await page.type("an")
+        await page.tick(0.2)
+        await page.paste(text)
+        assert chosen(page) == ([*people, "red an", *people], "") and page.suggestions == []
+        await page.tick(6)
+        assert page.steps == ["save"], "they are in the draft"
+
+
+async def test_one_pasted_line_goes_into_the_field(mail_web) -> None:
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await page.paste("ann@one.example\r\n")  # (one cell)
+        assert chosen(page) == ([], "ann@one.example")
+        await page.key("Enter", "#compose-to")
+        await page.paste("Ben Two <ben@two.example>; cy@three.example")
+        assert chosen(page) == (["ann@one.example", "Ben Two", "cy@three.example"], "")
+
+
+async def test_the_addresses_of_pasted_cells_are_those_beside_the_names(mail_web) -> None:
+    harness, mail = mail_web
+    async with composer(harness) as page:
+        await page.paste("Moor, Ben\tben@two.example\r\nAnn One\tann@one.example")
+        await page.write(LETTER)
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    with session_scope(harness.factory) as session:
+        (item,) = session.scalars(select(Item).where(Item.mid == sent(mail)[0]["mid"]))
+        people = [(r.display_name, r.email_address) for r in item.recipients if r.recipient_type]
+    assert people == [("Moor, Ben", "ben@two.example"), ("Ann One", "ann@one.example")]
+
+
 # --------------------------------------------------------------------------------------------
 # One request at a time
 # --------------------------------------------------------------------------------------------
