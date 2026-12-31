@@ -298,6 +298,10 @@ class Composer:
     async def click_away(self) -> None:
         await self._do("away")
 
+    async def other_window(self) -> None:
+        """The user goes to another window; this one is still on the screen."""
+        await self._do("otherWindow")
+
     async def tick(self, seconds: float) -> None:
         await self._do("tick", ms=int(seconds * 1000))
 

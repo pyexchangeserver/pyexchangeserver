@@ -1955,7 +1955,9 @@
       });
       input.addEventListener("blur", () => {
         window.setTimeout(() => {
-          if (input.value.trim() !== "" && document.contains(input)) {
+          // (Whoever is back in the field by then goes on with the address that was begun.)
+          const back = document.activeElement === input && document.hasFocus();
+          if (!back && input.value.trim() !== "" && document.contains(input)) {
             this.commit(input);
           }
         }, 120);

@@ -299,6 +299,9 @@ class Document extends Node {
   get activeElement() {
     return active || this.querySelector("body");
   }
+  hasFocus() {
+    return !elsewhere;
+  }
   createElement(tag) {
     return new Element(tag);
   }
@@ -313,6 +316,7 @@ class Document extends Node {
 // ---- the focus, the mouse and the keyboard ------------------------------------------------------
 
 let active = null;
+let elsewhere = false; // another window has the focus
 function focusOn(el) {
   const old = active;
   if (old === el || (el && (el.disabled || !el.isConnected))) return;
@@ -780,6 +784,11 @@ const commands = {
   },
   away() {
     focusOn(null);
+  },
+  // another window gets the focus: the field in this one says "blur", and is the active one still
+  otherWindow() {
+    elsewhere = true;
+    document.activeElement.dispatchEvent(new Event("blur", { bubbles: false }));
   },
   attach({ files }) {
     const el = find("#compose-file");

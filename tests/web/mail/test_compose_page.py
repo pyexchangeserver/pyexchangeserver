@@ -351,6 +351,27 @@ async def test_who_was_found_by_another_name_stays_in_the_list(mail_web, key) ->
             assert page.chips["to"].pop() == whom and page.typed["to"] == ""
 
 
+async def test_an_address_that_is_gone_on_with_stays_one(mail_web) -> None:
+    """The field is looked at a moment after it has lost the focus, as a click on a suggestion comes
+    in between. Whoever was back in it by then found the beginning of the address in red."""
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await page.type("ann")
+        await page.click_away()
+        await page.type("@example")
+        await page.tick(0.2)
+        assert chosen(page) == ([], "ann@example")
+        await page.type(".net")
+        await page.click_away()
+        assert chosen(page) == ([], "ann@example.net")
+        await page.tick(0.2)
+        assert chosen(page) == (["ann@example.net"], "")
+        await page.type("ben@example.net")
+        await page.other_window()
+        await page.tick(0.2)
+        assert chosen(page) == (["ann@example.net", "ben@example.net"], "")
+
+
 async def test_the_list_stays_while_the_user_chooses_from_it(mail_web) -> None:
     """The answer for the last letter comes when the arrow key was pressed already: it does not
     put somebody else under the next Enter. Nor does one come after Escape."""
