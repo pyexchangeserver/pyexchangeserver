@@ -316,17 +316,32 @@ def valid_address(address: str) -> bool:
     return bool(_ADDRESS.match(address)) and len(address) <= 320
 
 
-#: ``Name <a@b>`` with a name that is not quoted: the form the compose panel posts.
+#: ``Name <a@b>``, with a name in quotes or without: the form the compose panel posts.
 _NAME_ANGLE = re.compile(r"^\s*(.*?)\s*<([^<>]*)>\s*$", re.DOTALL)
+
+
+def _named(entry: str) -> tuple[str, str] | None:
+    """The name (without its quotes) and what stands in the angle brackets of one entry."""
+    match = _NAME_ANGLE.match(entry)
+    if match is None:
+        return None
+    name, address = match.group(1), match.group(2)
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        name = re.sub(r"\\(.)", r"\1", name[1:-1])
+    else:
+        name = name.strip('"')
+    return name.strip(), address.strip()
 
 
 def _split_entries(value: str) -> list[str]:
     """``value`` cut at the commas and semicolons outside quotes and angle brackets."""
     entries: list[str] = []
     current: list[str] = []
-    quoted = angle = False
+    quoted = angle = escaped = False
     for ch in value:
-        if ch == '"':
+        if escaped or (quoted and ch == "\\"):
+            escaped = not escaped
+        elif ch == '"':
             quoted = not quoted
         elif not quoted and ch == "<":
             angle = True
@@ -345,19 +360,16 @@ def _addresses_of(value: str) -> list[tuple[str, str]]:
     """``(name, address)`` pairs of one recipient field value.
 
     The strict parser answers ``('', '')`` for the whole value when one unquoted display name holds
-    an ``@``, a ``[...]`` or an unbalanced parenthesis (``Carl Doe [EXT] <carl@example.net>``), and
-    that name is what the compose panel posts, unquoted. Such a value is read entry by entry, the
-    ``Name <address>`` form first, so nobody named that way is dropped."""
+    an ``@``, a ``[...]`` or an unbalanced parenthesis (``Carl Doe [EXT] <carl@example.net>``), as
+    a panel posts it that was opened before it put such a name in quotes. Such a value is read entry
+    by entry, the ``Name <address>`` form first, so nobody named that way is dropped."""
     found = getaddresses([value])
     if all(name.strip() or address.strip() for name, address in found):
         return found
     pairs: list[tuple[str, str]] = []
     for entry in _split_entries(value):
-        match = _NAME_ANGLE.match(entry)
-        if match is not None:
-            pairs.append((match.group(1).strip().strip('"').strip(), match.group(2).strip()))
-        else:
-            pairs.extend(getaddresses([entry]))
+        named = _named(entry)
+        pairs.extend([named] if named is not None else getaddresses([entry]))
     return pairs
 
 
@@ -375,13 +387,10 @@ def _read_entries(value: str) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     for entry in _split_entries(value):
         read = _addresses_of(entry)
-        named = _NAME_ANGLE.match(entry)
         if len(read) == 1 and valid_address(read[0][1].strip()):
             pairs += read
-        elif named is not None:
-            pairs.append((named.group(1).strip('" '), named.group(2)))
         else:
-            pairs.append(("", entry))
+            pairs.append(_named(entry) or ("", entry))
     return pairs
 
 

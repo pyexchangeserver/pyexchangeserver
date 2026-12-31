@@ -1190,9 +1190,9 @@ async def test_a_message_with_no_threading_headers_stores_none(mail_web) -> None
 
 
 def test_a_display_name_the_strict_parser_rejects_does_not_drop_the_recipient() -> None:
-    """web-compose-1: the panel posts `Name <addr>` with the name unquoted; a name holding an
-    `@`, `[...]` or an unbalanced parenthesis made the whole value ('', '') and the person was
-    dropped without being reported."""
+    """web-compose-1: the panel posted `Name <addr>` with the name unquoted, and one that is still
+    open since then does; a name holding an `@`, `[...]` or an unbalanced parenthesis made the whole
+    value ('', '') and the person was dropped without being reported."""
     people, bad = drafts.parse_people(
         [
             "Carl Doe [EXT] <carl@example.net>",
@@ -1213,6 +1213,26 @@ def test_a_display_name_the_strict_parser_rejects_does_not_drop_the_recipient() 
     people, bad = drafts.parse_people(["A [x] <a@example.net>, junk, B <b@example.net>"])
     assert [p.address for p in people] == ["a@example.net", "b@example.net"]
     assert bad == ["junk"]
+
+
+def test_a_name_in_quotes_is_read_as_it_is_meant() -> None:
+    """The panel puts a name in quotes when anything in it means something in a list. So it does
+    with somebody who has no address yet, whom the draft keeps."""
+    written = [
+        r'"Moor, Ben" <ben@example.net>',
+        r'"Sales: Anna" <anna@example.net>, "10:30" <walk@example.net>',
+        r'"24\" screens; \\new" <shop@example.net>',
+        r'"Lee, \"Jo\"" <jo@>',
+    ]
+    people, bad = drafts.parse_people(written, unfinished=True)
+    assert [(p.name, p.address) for p in people] == [
+        ("Moor, Ben", "ben@example.net"),
+        ("Sales: Anna", "anna@example.net"),
+        ("10:30", "walk@example.net"),
+        ('24" screens; \\new', "shop@example.net"),
+        ('Lee, "Jo"', "jo@"),
+    ]
+    assert bad == ['Lee, "Jo"']
 
 
 # --------------------------------------------------------------------------------------------

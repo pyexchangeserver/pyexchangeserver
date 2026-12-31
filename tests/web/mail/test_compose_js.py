@@ -63,6 +63,7 @@ def test_an_address_is_read_with_or_without_a_name() -> None:
             "<ada@example.net>",
             "  spaced@example.net  ",
             "not an address",
+            '"Ada <ada@example.net>',
         ]
     )["parsed"]
     assert found == [
@@ -72,6 +73,7 @@ def test_an_address_is_read_with_or_without_a_name() -> None:
         {"name": "", "address": "ada@example.net"},
         {"name": "", "address": "spaced@example.net"},
         {"name": "", "address": "not an address"},
+        {"name": "Ada", "address": "ada@example.net"},
     ]
 
 
@@ -81,13 +83,45 @@ def test_a_pasted_run_is_split_at_commas_outside_names_and_brackets() -> None:
 
 
 def test_a_person_is_written_as_a_header_safe_name_and_address() -> None:
+    """A name that means something in a list of addresses stands in quotes: the comma of
+    "Moor, Ben" was taken out, and of "10:30" only the 30 arrived."""
     written = run(
         format=[
             {"name": "", "address": "a@x.org"},
             {"name": 'Ada "The" <Countess>, Lovelace', "address": "ada@x.org"},
+            {"name": " Søren  O'Brien-Smith jr. ", "address": "soren@x.org"},
+            {"name": "Moor,\r\n Ben", "address": "ben@x.org"},
+            {"name": "10:30", "address": "walk@x.org"},
+            {"name": "C:\\Temp", "address": "c@x.org"},
+            {"name": " \n ", "address": "blank@x.org"},
         ]
     )["format"]
-    assert written == ["a@x.org", "Ada The Countess Lovelace <ada@x.org>"]
+    assert written == [
+        "a@x.org",
+        r'"Ada \"The\" <Countess>, Lovelace" <ada@x.org>',
+        "Søren O'Brien-Smith jr. <soren@x.org>",
+        '"Moor, Ben" <ben@x.org>',
+        '"10:30" <walk@x.org>',
+        r'"C:\\Temp" <c@x.org>',
+        "blank@x.org",
+    ]
+
+
+def test_the_page_reads_what_it_writes() -> None:
+    names = [
+        "Moor, Ben",
+        'Ada "The; Countess"',
+        "a@y.org (work)",
+        "C:\\",
+        '24" screens',
+        "<Ann>",
+        "",
+    ]
+    people = [{"name": name, "address": "a@x.org"} for name in names]
+    written = run(format=people)["format"]
+    found = run(parse=written, split=[", ".join(written), "; ".join(written)])
+    assert found["parsed"] == people
+    assert found["split"] == [written, written]
 
 
 # --------------------------------------------------------------------------------------------

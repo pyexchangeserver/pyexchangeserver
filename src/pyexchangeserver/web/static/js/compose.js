@@ -81,19 +81,28 @@
   // ---- addresses -----------------------------------------------------------------------------
 
   // "Ada Lovelace <ada@x.org>", "<ada@x.org>" or "ada@x.org" -> {name, address}; text that is none
-  // of these -> {name: "", address: text} (a chip shown as invalid).
+  // of these -> {name: "", address: text} (a chip shown as invalid). A name may stand in quotes,
+  // and one in quotes may have some of its own: "Ada \"The\" Countess".
   function parseAddress(text) {
     const trimmed = text.trim();
-    const angle = /^(?:"?([^"<]*?)"?\s*)?<([^<>]+)>$/.exec(trimmed);
+    const angle = /^(?:"((?:[^"\\]|\\.)*)"|"?([^"<]*?)"?)\s*<([^<>]+)>$/.exec(trimmed);
     if (angle) {
-      return { name: (angle[1] || "").trim(), address: angle[2].trim() };
+      const name = angle[1] === undefined ? angle[2] : angle[1].replace(/\\(.)/g, "$1");
+      return { name: name.trim(), address: angle[3].trim() };
     }
     return { name: "", address: trimmed };
   }
 
+  // A name with anything in it that means something in a list of addresses goes in quotes: of
+  // "Moor, Ben", "Sales: Anna" and "10:30" a part was lost.
   function formatAddress(person) {
-    const name = person.name.replace(/["<>,;\r\n]/g, " ").replace(/\s+/g, " ").trim();
-    return name ? name + " <" + person.address + ">" : person.address;
+    const name = person.name.replace(/\s+/g, " ").trim();
+    if (!name) {
+      return person.address;
+    }
+    const plain = /^[\p{L}\p{M}\p{N} .'_-]+$/u.test(name);
+    const written = plain ? name : '"' + name.replace(/["\\]/g, "\\$&") + '"';
+    return written + " <" + person.address + ">";
   }
 
   // Split a pasted or typed run ("a@x.org, Bob <b@y.org>; c@z.org") into entries at the commas and
@@ -103,8 +112,11 @@
     let current = "";
     let quoted = false;
     let angle = false;
+    let escaped = false; // (a backslash in quotes: the next one is a letter like any other)
     for (const ch of text) {
-      if (ch === '"') {
+      if (escaped || (quoted && ch === "\\")) {
+        escaped = !escaped;
+      } else if (ch === '"') {
         quoted = !quoted;
       } else if (!quoted && ch === "<") {
         angle = true;

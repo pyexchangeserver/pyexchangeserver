@@ -8,6 +8,7 @@ draft, and each went its own way. Now they take turns."""
 from __future__ import annotations
 
 import json
+from email import message_from_bytes, policy
 from typing import Any
 
 import pytest
@@ -115,6 +116,35 @@ async def test_the_name_and_the_type_of_a_file_go_up_in_fields_of_their_own(mail
         assert (upload.fields["file_name"], upload.fields["file_type"]) == (name, "application/pdf")
         assert page.attached == [name]
     assert stored(mail)[0]["files"] == [name]
+
+
+# --------------------------------------------------------------------------------------------
+# Who it goes to
+# --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["Moor, Ben", "Sales: Anna", "10:30", 'Jo "JJ" Reed', "(c) [d] @e"]
+)
+async def test_a_name_arrives_as_it_was_written(mail_web, name) -> None:
+    """In what goes out, in the copy in Sent and in the draft before that."""
+    harness, mail = mail_web
+    typed = '"' + name.replace('"', r"\"") + f'" <{FAR}>'
+    async with composer(harness) as page:
+        await page.to(typed)
+        await page.write(LETTER)
+        await page.press("save")
+        assert page.chips["to"] == [name]
+        mid = page.mid
+    async with composer(harness, f"draft={mid}") as page:
+        assert page.chips["to"] == [name]
+        await page.write(MORE)
+        await page.press("send")
+        assert page.toasts == ["Message sent"]
+    with session_scope(harness.factory) as session:
+        (queued,) = session.scalars(select(OutboundMessage)).all()
+        out = message_from_bytes(bytes(queued.mime_blob), policy=policy.default)
+        assert [(a.display_name, a.addr_spec) for a in out["To"].addresses] == [(name, FAR)]
 
 
 # --------------------------------------------------------------------------------------------
