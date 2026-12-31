@@ -605,8 +605,8 @@ const commands = {
     click(find(selector));
   },
   key({ selector, key: name, more }) {
-    const el = selector ? find(selector) : active;
-    focusOn(el);
+    const el = selector ? find(selector) : document.activeElement;
+    if (selector) focusOn(el);
     key(el, name, more);
   },
   away() {
@@ -650,9 +650,13 @@ const commands = {
     requests.get(id).progress(loaded, total);
   },
 };
+// What is hidden has the focus until the page is drawn the next time, in both engines.
+const draw = () => active && active.closest("[hidden]") && focusOn(null);
 async function run(command) {
   const result = await commands[command.do](command);
+  draw();
   await idle();
+  draw();
   say({ done: true, result: result === undefined ? null : result, state: state() });
 }
 

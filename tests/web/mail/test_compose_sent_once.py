@@ -92,6 +92,7 @@ async def test_after_a_send_without_an_answer_the_page_says_what_became_of_it(
         elif changed == "subject":
             await page.subject("The offer")
         elif changed == "people":
+            await page.press("more")
             await page.to("carol@example.net", "cc")
         if next_ == "Send":
             await page.press("send")
@@ -183,7 +184,7 @@ async def test_a_new_draft_can_be_saved_when_its_first_answer_is_lost_too(mail_w
         await page.press("send")
         await page.write(CORRECTED)
         await page.press("send")
-        page.lose.append(SAVE)
+        page.lose += [SAVE, SAVE]  # (the button takes the focus with it: a save of its own)
         await page.press("savenew")
         assert page.status == "Could not save. Will try again."
         await page.tick(31)
@@ -475,7 +476,7 @@ async def test_a_version_that_has_gone_cannot_be_cancelled_any_more(mail_web, lo
         await page.write(CORRECTED)
         await page.press("send")
         if lost:
-            page.lose.append(SAVE)
+            page.lose += [SAVE, SAVE]  # (the button takes the focus with it: a save of its own)
         else:
             release(harness)
         await page.press("unhold")

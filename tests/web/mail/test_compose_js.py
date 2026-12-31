@@ -240,7 +240,7 @@ const json = (status, body) => Promise.resolve({ status, json: async () => body 
     const dialog = part(".compose-later");
     const when = makeEl("when", { value: "" });
     const error = makeEl("error");
-    dialog.querySelector = (sel) => (sel === '[data-later="when"]' ? when : sel === '[data-later="error"]' ? error : null);
+    dialog.querySelector = (sel) => (sel === '[data-later="when"]' ? when : sel === '[data-later="error"]' ? error : makeEl("go"));
     globalThis.fetch = (url, init) => {
       log.fetches.push({ url, body: init && init.body });
       return scenario === "later"

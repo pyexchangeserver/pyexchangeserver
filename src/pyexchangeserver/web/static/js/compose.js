@@ -1236,6 +1236,10 @@
         error.textContent = text;
         error.hidden = false;
         dialog.hidden = false;
+        // (while it was hidden, Chromium took the focus from the button that was pressed)
+        if ([null, document.body].includes(document.activeElement)) {
+          dialog.querySelector('[data-later="go"]').focus();
+        }
       };
       if (action === "open") {
         this.commitRecipients();

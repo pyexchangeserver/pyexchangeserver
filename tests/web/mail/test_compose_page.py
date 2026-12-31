@@ -1128,7 +1128,8 @@ async def test_keep_mine_saves_over_it_and_goes_on(mail_web, engine) -> None:
     harness, mail = mail_web
     async with composer(harness, engine=engine) as page:
         await meet_a_change(mail, page)
-        page.offline.append(SAVE)
+        # (the button is hidden, and takes the focus with it out of the panel: a save of its own)
+        page.offline += [SAVE] if engine == "safari" else [SAVE, SAVE]
         await page.press("keep")
         assert page.status == "Could not save. Will try again." and not page.conflict
         await page.tick(31)
@@ -1512,6 +1513,29 @@ async def test_saving_by_itself_goes_on_after_a_send_that_failed(mail_web, how) 
 # --------------------------------------------------------------------------------------------
 
 
+@ENGINES
+@pytest.mark.parametrize("why", ["the time has passed", "there is no line"])
+async def test_a_refused_send_later_is_dealt_with_on_the_keyboard(mail_web, why, engine) -> None:
+    """The question is hidden while the request runs. It came back without the focus: Escape did not
+    close it, and Enter did nothing."""
+    harness, _mail = mail_web
+    async with composer(harness, engine=engine) as page:
+        await begin(page)
+        await page.press("later")
+        when = "2020-01-01T08:00" if why == "the time has passed" else tomorrow()
+        await page._do("fill", selector="#compose-later-when", text=when)
+        if why == "there is no line":
+            page.offline.append(SCHEDULE)
+        await page.key("Enter", '[data-later="go"]')
+        assert page.later and page.refusal
+        if why == "there is no line":
+            await page.key("Enter")
+            assert page.toasts[0].startswith("Scheduled for") and not page.open
+        else:
+            await page.key("Escape")
+            assert page.open and not page.later
+
+
 @pytest.mark.parametrize("asked", ["button", "after an autosave", "save as new", "close", "no"])
 async def test_dont_save_keeps_a_draft_that_was_saved_on_request(mail_web, asked) -> None:
     """It meant the last words, and threw away the whole letter for good."""
@@ -1681,6 +1705,7 @@ async def test_what_is_not_saved_is_saved_when_the_page_is_out_of_sight(mail_web
         assert page.requests == [], "nothing was written"
         await page.look()
         await begin(page)
+        await page.press("more")
         await page.write(MORE)
         await page._do("fill", selector="#compose-cc", text="ben@example.invalid")
         await page.look(away=True)
