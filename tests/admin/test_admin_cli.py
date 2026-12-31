@@ -725,6 +725,20 @@ def test_accounts_made_while_the_server_is_being_set_up_are_no_news(
     assert _subjects(db_env, SAM) == [f"Admin granted: {SAM}", "Account created: lee@home.test"]
 
 
+def test_a_new_code_for_the_only_admin_counts_as_setting_up_again(
+    home: str, phone: AlertService, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Until it is used nobody can open the admin, as at the start (docs/operations.md, Notices)."""
+    assert main(["revoke-admin", SAM]) == 0
+    assert main(["web-totp-reset", ALEX]) == 0
+    assert main(["add-user", "kim@home.test", "--no-login"]) == 0
+    assert main(["admin-enrol-code", ALEX]) == 0
+    assert main(["add-user", "lee@home.test", "--no-login"]) == 0
+    assert _subjects(home, ALEX) == [f"Admin revoked: {SAM}", "Account created: kim@home.test"]
+    assert phone.texts == ["An admin role was taken away.", IN_THE_INBOX]
+    capsys.readouterr()
+
+
 def test_an_alert_service_that_is_down_changes_nothing_about_the_command(home: str) -> None:
     """The real program, for its two streams: the change stands, it says what it always said, and
     one line on stderr has the reason and not the address."""

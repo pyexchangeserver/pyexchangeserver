@@ -455,7 +455,8 @@ new address, gave a role, added an account or [a rule that forwards mail](operat
 `docker compose logs pyexchange` then says `alerts to the phone on`, and **Admin → Backups**
 says **Set up**. To try it, open Admin from an address you haven't used, such as your phone's
 mobile network. Treat the topic's address as a secret. Anyone with it may read alerts. What
-the server sends is a fixed sentence without names or addresses. The details are in your Inbox.
+the server sends is a fixed sentence without names or addresses. The details are in
+[the notice](operations.md#notices), which goes to the Inbox.
 
 **If you maintain your own `compose.yaml`,** the server gets the address only with the second
 file in this list. You can also add it in `compose.override.yaml`. Without it the server runs

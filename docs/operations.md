@@ -156,13 +156,13 @@ one fixed sentence, without a name or an address.
 | A domain was added or removed, or its mail is signed with another DKIM key | Every admin |
 | A [rule that sends mail](rules-editor.md) was added, changed or enabled, or waits for confirmation | The mailbox's owner and every admin |
 | An admin reset a password | The user, with the admin's name |
-| An admin gave somebody access to a mailbox in the panel | The mailbox's owner |
+| An admin added a delegate or changed a folder's permissions in the panel | The mailbox's owner |
 | A mailbox's rules reached the hourly sending limit | The mailbox's owner |
 
 Roles, accounts, aliases and passwords count whether you change them in the panel or with
-`pyexchange-admin`, and the notice says which. There's one exception. Until your first admin
-has set up two-step sign-in, accounts and aliases made from the command line aren't reported,
-because you're still setting up the server.
+`pyexchange-admin`, and the notice says which. There's one exception. While every admin still
+has an unused [enrollment code](#reaching-it), nobody can open Admin and you're still setting
+up the server. New accounts and alias changes from the command line aren't reported then.
 
 On Docker the server sends the alert itself. On systemd [the root helper](#3-the-root-helper-systemd-only)
 does. If an alert can't be sent, one warning says so and gives the reason, in
