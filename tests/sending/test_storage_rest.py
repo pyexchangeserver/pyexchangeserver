@@ -1557,6 +1557,101 @@ def test_a_draft_is_read_for_a_send_as_the_orm_reads_it_when_the_mime_is_compose
             assert composes is (not expected), (name, relay_meetings)
 
 
+def _plain(body: bytes, *, kind: str = "text/plain; charset=utf-8", more: str = "") -> bytes:
+    head = (
+        f"{more}From: Alice <{ALICE}>\r\nTo: Carol <{CAROL}>\r\nSubject: Offer\r\n"
+        "Date: Mon, 06 Jul 2026 10:00:00 +0000\r\nMessage-ID: <offer@program.example>\r\n"
+        f"X-Mailer: A program\r\nMIME-Version: 1.0\r\nContent-Type: {kind}\r\n\r\n"
+    )
+    return head.encode() + body
+
+
+def _with_a_mail(kind: str, inner: bytes) -> bytes:
+    parts = b"--B\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n--B\r\n"
+    body = parts + f"Content-Type: {kind}\r\n\r\n".encode() + inner + b"\r\n--B--\r\n"
+    return _plain(body, kind='multipart/mixed; boundary="B"')
+
+
+#: The message that a program stored, and whether it can go out to the byte.
+STORED = {
+    "a line of 998 characters": (_plain(b"x" * 998 + b"\r\n"), True),
+    "a line of 999": (_plain(b"x" * 999 + b"\r\n"), False),
+    "a last line of 998 without its end": (_plain(b"Hello\r\n" + b"x" * 998), True),
+    "a last line of 999": (_plain(b"Hello\r\n" + b"x" * 999), False),
+    "a long line between others": (_plain(b"y\r\n" * 700 + b"x" * 5000 + b"\r\ny\r\n"), False),
+    "letters with their charset": (_plain("Sch\u00f6n\r\n".encode()), True),
+    "letters without a charset": (_plain("Sch\u00f6n\r\n".encode(), kind="text/plain"), False),
+    "no letters and no charset": (_plain(b"Fine\r\n", kind="text/plain"), True),
+    "a mail that was delivered": (_plain(b"Fine\r\n", more="Received: by mx; today\r\n"), True),
+    # (the composer cannot write these as they were)
+    "a long line in an attached mail": (
+        _with_a_mail("message/rfc822", b"Subject: Inner\r\n\r\n" + b"x" * 5000),
+        True,
+    ),
+    "a long line in the report of a bounce": (
+        _with_a_mail("message/delivery-status", b"Reporting-MTA: dns; mx\r\n\r\nX: " + b"x" * 5000),
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("which", STORED)
+async def test_what_a_program_stored_goes_as_it_is_or_is_composed_from_its_rows(
+    world: World, ews: EwsClient, which: str
+) -> None:
+    """No mail server has to take a line of more than 998 characters, and some refuse the mail for
+    it: what is sent from webmail is composed ``anew`` then. A program gets what it wrote."""
+    from pyexchangeserver import outgoing
+    from pyexchangeserver.content.mime import parse_message
+
+    raw, as_it_is = STORED[which]
+    draft = _store(world, raw, SpecialFolder.DRAFTS)
+    with world.factory() as session:
+        item = session.get(Item, draft)
+        assert item is not None
+        lean = outgoing.read_draft_snapshot(session, item, files=False)
+        mailbox = item.folder.mailbox
+        for relay_meetings, anew in ((True, False), (False, False), (False, True)):
+            goes = as_it_is or not anew
+            relays = outgoing.relays_stored_mime(lean, relay_meetings=relay_meetings, anew=anew)
+            assert relays is goes
+            wire = outgoing.outgoing_mime(mailbox, item, relay_meetings=relay_meetings, anew=anew)
+            assert wire is not None and (wire == raw) is goes
+        if not as_it_is:
+            head, _, body = wire.partition(b"\n\n")
+            assert b"X-Mailer: A program" in head and max(map(len, wire.split(b"\n"))) <= 998
+            assert body.isascii() or b"charset" in head
+            said, meant = parse_message(wire), parse_message(raw)
+            assert said.subject == meant.subject
+            assert (said.native_body or "").split() == (meant.native_body or "").split() != []
+
+    (sent,) = await ews.send_item(_ews_id(world, draft))
+    assert _code(sent) == "NoError"
+    with session_scope(world.factory) as session:
+        (queued,) = session.scalars(select(OutboundMessage)).all()
+        assert bytes(queued.mime_blob).partition(b"\r\n\r\n")[2] == raw.partition(b"\r\n\r\n")[2]
+
+
+def test_a_long_line_is_found_wherever_it_is() -> None:
+    """The search does not look at every line."""
+    from pyexchangeserver import outgoing
+
+    chance = random.Random(998)
+    seen = set()
+    for _ in range(3000):
+        lines = [
+            b"x" * chance.choice((0, 1, 60, 76, 498, 499, 996, 997, 998, 998, 999, 1000, 1997))
+            + chance.choice((b"\r\n", b"\r\n", b"\n"))
+            for _ in range(chance.randrange(6))
+        ]
+        raw = b"".join(lines) + b"x" * chance.choice((0, 5, 998, 999))
+        *ended, last = raw.split(b"\n")
+        longest = max(len(line) for line in [*(e.removesuffix(b"\r") for e in ended), last])
+        assert outgoing._has_long_line(raw) is (longest > 998), [len(line) for line in lines]
+        seen.add(longest > 998)
+    assert seen == {True, False}
+
+
 def test_a_draft_needing_its_files_to_compose_is_an_error_not_a_message_without_them() -> None:
     from pyexchangeserver import outgoing
 

@@ -4,11 +4,11 @@
 A stored message is sent AS IT IS NOW: its rows (subject, body, recipients, attachments, the stored
 importance / sensitivity / receipt properties) are the truth, so the bytes that go out are
 recomposed from them (:func:`pyexchangeserver.compose.compose_from_store`, carrying over the
-client's own headers) unless the stored message still says what the rows say, or cannot be rewritten
-(signed, encrypted). A meeting / iMIP message (IPM.Schedule.*) may be exempt from that -- its
-method-bearing calendar bytes are authoritative and relay as they are (a front-end's
-``relay_meetings`` choice) -- but from nothing else: its From goes through the identity gate like
-any message's, since the class says nothing about who may send it.
+client's own headers) unless the stored message still says what the rows say (and, sent from
+webmail, can go as it is), or cannot be rewritten (signed, encrypted). A meeting / iMIP message
+(IPM.Schedule.*) may be exempt from that -- its method-bearing calendar bytes are authoritative and
+relay as they are (a front-end's ``relay_meetings`` choice) -- but from nothing else: its From goes
+through the identity gate like any message's, since the class says nothing about who may send it.
 
 Two phases, so that each front-end keeps its own steps in their places:
 
@@ -39,6 +39,7 @@ refusal. Imports only shared modules, never ``eas``, ``ews`` or ``web``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
@@ -457,18 +458,57 @@ def read_draft_files(session: Session, snapshot: DraftSnapshot) -> DraftSnapshot
     return replace(snapshot, attachments=tuple(attachments), files_read=True)
 
 
+#: The most characters that a line of a mail may have, its line end aside (RFC 5321 section
+#: 4.5.3.1.6). A mail server does not have to take more, and some refuse the mail.
+_MAX_LINE = 998
+_CHARSET = re.compile(rb"charset", re.IGNORECASE)
+_HOLDS_A_MESSAGE = re.compile(rb"^content-type[ \t]*:\s*message/", re.IGNORECASE | re.MULTILINE)
+
+
+def _has_long_line(raw: bytes) -> bool:
+    """Whether a line of ``raw`` is longer than :data:`_MAX_LINE`. (It goes from the last line end
+    of a thousand bytes to that of the next: a message has a million lines.)"""
+    start = 0
+    while len(raw) - start > _MAX_LINE:
+        end = raw.rfind(b"\n", start, start + _MAX_LINE + 1)
+        if end < 0:
+            if not raw.startswith(b"\r\n", start + _MAX_LINE):
+                return True
+            end = start + _MAX_LINE + 1
+        start = end + 1
+    return False
+
+
+def _can_go_as_it_is(raw: bytes) -> bool:
+    """Whether ``raw``, the stored MIME of a draft that nobody changed, can go out to the byte. Not
+    one with a line that no mail server has to take: some programs write a text in one line. Not one
+    with letters beyond ASCII and no word about their charset, which the other side has to guess.
+    Composed from its rows it has the same text, files and pictures.
+
+    One that holds a mail, or the report in a bounce, goes as it is all the same: the composer
+    cannot write those as they were."""
+    if not _has_long_line(raw) and (raw.isascii() or _CHARSET.search(raw)):
+        return True
+    return _HOLDS_A_MESSAGE.search(raw) is not None
+
+
 def decide_relay(
     snapshot: DraftSnapshot,
     *,
     relay_meetings: bool,
     limits: HeaderLimits | None = None,
     keep_skeleton: bool = False,
+    anew: bool = False,
 ) -> Decision:
     """Whether the send of ``snapshot``'s draft goes out with its stored MIME as it is, or is
     refused for lack of a message to send, so that the draft's files are not needed: the answer
     :func:`outgoing_mime` gives without composing. A meeting message that relays; a draft that is no
     mail note (it is refused); one whose stored MIME is signed or encrypted, or still says what its
     rows say. False: the MIME is composed from the rows, and needs the files.
+
+    ``anew``: a stored MIME that cannot go as it is (:func:`_can_go_as_it_is`) is no better than
+    none. That is for what is sent from webmail, now or when its time comes. A program that sends
+    its own draft gets what it wrote.
 
     It reads the stored MIME (:func:`~pyexchangeserver.compose.blob_is_current`), so it runs with
     no session open: a snapshot is read, the session is closed, and this decides. The reading it
@@ -484,6 +524,8 @@ def decide_relay(
         return Decision(False)
     if not can_recompose(item):
         return Decision(True)
+    if anew and not _can_go_as_it_is(raw):
+        return Decision(False)
     reading, error = read_stored_mime(raw, limits, keep=keep_skeleton)
     if blob_is_current(item, reading):
         return Decision(True, reading, error, limits, reading.take_skeleton())
@@ -504,9 +546,11 @@ def read_stored_mime(
         return MessageReading.of(raw), exc
 
 
-def relays_stored_mime(snapshot: DraftSnapshot, *, relay_meetings: bool) -> bool:
+def relays_stored_mime(
+    snapshot: DraftSnapshot, *, relay_meetings: bool, anew: bool = False
+) -> bool:
     """:func:`decide_relay`'s answer alone."""
-    return decide_relay(snapshot, relay_meetings=relay_meetings).relays
+    return decide_relay(snapshot, relay_meetings=relay_meetings, anew=anew).relays
 
 
 def read_draft_for_send(
@@ -516,6 +560,7 @@ def read_draft_for_send(
     relay_meetings: bool,
     limits: HeaderLimits | None = None,
     keep_skeleton: bool = False,
+    anew: bool = False,
 ) -> DraftSnapshot:
     """The draft ``item`` for a send, in ONE session (a write transaction that prepares a send
     inside itself: nothing waits there for a slot, and nothing else writes): the MIME and the rows'
@@ -523,7 +568,11 @@ def read_draft_for_send(
     (:func:`decide_relay`), with that decision in the snapshot."""
     lean = read_draft_snapshot(session, item, files=False)
     decision = decide_relay(
-        lean, relay_meetings=relay_meetings, limits=limits, keep_skeleton=keep_skeleton
+        lean,
+        relay_meetings=relay_meetings,
+        limits=limits,
+        keep_skeleton=keep_skeleton,
+        anew=anew,
     )
     if decision.relays:
         return replace(lean, decision=decision)
@@ -588,6 +637,7 @@ def load_draft_for_send[T](
     probe: Callable[[Session, DraftSnapshot], T] | None = None,
     limits: HeaderLimits | None = None,
     keep_skeleton: bool = False,
+    anew: bool = False,
 ) -> tuple[DraftSnapshot, T | None] | None:
     """The draft with this ``id`` for a send, read AFTER the send's large-message slot is taken and
     through short read transactions of its own (``reader`` makes a read-only session; none is open
@@ -608,7 +658,11 @@ def load_draft_for_send[T](
         lean = read_draft_snapshot(session, item, files=False)
         found = probe(session, lean) if probe is not None else None
     decision = decide_relay(
-        lean, relay_meetings=relay_meetings, limits=limits, keep_skeleton=keep_skeleton
+        lean,
+        relay_meetings=relay_meetings,
+        limits=limits,
+        keep_skeleton=keep_skeleton,
+        anew=anew,
     )
     if decision.relays:
         return replace(lean, decision=decision), found
@@ -783,15 +837,16 @@ def outgoing_mime(
     decision: Decision | None = None,
     crlf: bool = False,
     date: str | None = None,
+    anew: bool = False,
 ) -> bytes | None:
     """The RFC 5322 bytes to submit for a stored item, or None if it cannot be sent.
 
     With ``relay_meetings`` a meeting/iMIP message relays its stored bytes. A mail note whose stored
-    MIME still says what its rows say is relayed exactly as stored; one that was edited since is
-    recomposed from its rows (a note without any MIME is composed from them too) -- unless its MIME
-    is signed or encrypted, which a rewrite would break. Anything else -- a contact, a task, a post,
-    and without ``relay_meetings`` a meeting -- is unsendable ([MS-OXWSCDATA]
-    ErrorInvalidItemForOperationSendItem: only IPM.Note items can be sent).
+    MIME still says what its rows say is relayed exactly as stored; one that was edited since, or
+    (``anew``) cannot go as it is, is recomposed from its rows (a note without any MIME is composed
+    from them too) -- unless its MIME is signed or encrypted, which a rewrite would break. Anything
+    else -- a contact, a task, a post, and without ``relay_meetings`` a meeting -- is unsendable
+    ([MS-OXWSCDATA] ErrorInvalidItemForOperationSendItem: only IPM.Note items can be sent).
 
     ``files_read`` False: the item is made of a snapshot read without its files
     (:attr:`DraftSnapshot.files_read`), because the send relays the MIME it stores. Its rows have no
@@ -815,7 +870,11 @@ def outgoing_mime(
     if raw is not None and (
         not files_read
         or not can_recompose(item)
-        or (decision.relays if decision is not None else blob_is_current(item))
+        or (
+            decision.relays
+            if decision is not None
+            else (not anew or _can_go_as_it_is(raw)) and blob_is_current(item)
+        )
     ):
         return raw  # nothing was edited since it was stored (or it is signed): exactly as stored
     if not files_read:  # pragma: no cover - the snapshot's reader reads the files of such a draft

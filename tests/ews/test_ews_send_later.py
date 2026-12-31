@@ -25,6 +25,7 @@ from pyexchangeserver.store import (
     Item,
     Mailbox,
     OutboundMessage,
+    OutboundState,
     SpecialFolder,
     create_user,
     session_scope,
@@ -140,6 +141,31 @@ async def test_create_item_send_only_keeps_no_copy_when_it_goes(ews: Fixture) ->
     assert release(factory, row.id, due + timedelta(seconds=10)) == "sent"
     assert folder_subjects_of(factory, "carol@example.com", SpecialFolder.INBOX) == ["No copy"]
     assert folder_subjects(factory, SpecialFolder.SENT) == []
+
+
+async def test_what_a_program_wrote_goes_as_it_is_when_its_time_comes(ews: Fixture) -> None:
+    """Also with a line that no mail server has to take. (What was held in webmail is composed anew
+    then: nobody is there any more to hear of a refusal.)"""
+    factory, client = ews
+    due = in_hours(5)
+    parts = ["Content-Type: text/plain\r\n\r\nA chair"]
+    parts.append("Content-Type: text/html\r\n\r\n<p>" + "A chair, and a table. " * 60 + "</p>")
+    body = "".join(f"--B\r\n{part}\r\n" for part in parts) + "--B--\r\n"
+    raw = (
+        f"From: {OWNER}\r\nTo: shop@example.net\r\nSubject: Offer\r\nMIME-Version: 1.0\r\n"
+        f"Content-Type: multipart/alternative; boundary=B\r\n\r\n{body}"
+    )
+    await make_client(client).call(
+        '<m:CreateItem MessageDisposition="SendOnly"><m:Items><t:Message>'
+        f"<t:MimeContent>{base64.b64encode(raw.encode()).decode()}</t:MimeContent>"
+        f"{deferred_property(due)}</t:Message></m:Items></m:CreateItem>"
+    )
+    (held,) = rows(factory)
+    assert release(factory, held.id, due) == "sent"
+    with session_scope(factory) as session:
+        on_its_way = OutboundMessage.state == OutboundState.QUEUED
+        (sent,) = session.scalars(select(OutboundMessage).where(on_its_way))
+        assert bytes(sent.mime_blob or b"").partition(b"\r\n\r\n")[2] == body.encode()
 
 
 async def test_create_item_a_time_in_the_past_sends_at_once(ews: Fixture) -> None:

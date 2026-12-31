@@ -1130,6 +1130,7 @@ def release_steps(
             facts.item_id,
             relay_meetings=False,
             limits=config.header_limits if config is not None else None,
+            anew=_WEB_MESSAGE_ID.match(facts.message_id) is not None,
         )
         if loaded is None:
             _end(factory, row_id, attempt, "The message was deleted.", drop=True)

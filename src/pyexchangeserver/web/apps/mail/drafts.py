@@ -114,6 +114,7 @@ from .... import itemactions, outgoing
 from ....compose import (
     MSG_IN_REPLY_TO,
     MSG_REFERENCES,
+    TRACE_HEADERS,
     attach_to_draft,
     body_preview,
     detach_from_draft,
@@ -2712,7 +2713,7 @@ def outgoing_mime(mailbox: Mailbox, item: Item) -> bytes | None:
     """The bytes to submit for a stored draft (EWS ``sending.outgoing_mime``): as stored when they
     still say what the rows say (or cannot be rewritten), else recomposed from the rows. The web
     sends no meeting draft (``relay_meetings=False``)."""
-    return outgoing.outgoing_mime(mailbox, item, relay_meetings=False)
+    return outgoing.outgoing_mime(mailbox, item, relay_meetings=False, anew=True)
 
 
 #: ``raw`` up to its first blank line: the headers, which is all the envelope reads.
@@ -2827,6 +2828,7 @@ def _finalize_with(
     head = parse_bytes(header_section(raw), SMTP_POLICY)
     dated = missing_date(head) if date is None else [("Date", date)]
     ids = _ids_to_write_plain(head)
+    marks = _marks_of_delivery(head)
     stamps = [("Message-ID", message_id), *ids, *dated]
     message = html_part = runs = None
     kind = head.get_content_type()
@@ -2844,7 +2846,7 @@ def _finalize_with(
         assert isinstance(message, EmailMessage)
         html_part = message.get_body(preferencelist=("html",))
     if message is None or html_part is None or not _needs_plain_text(html_part, message):
-        replaced = [name for name, _ in stamps]
+        replaced = [*(name for name, _ in stamps), *marks]
         if skeleton is None:
             return edit_headers(raw, remove=replaced, add=stamps), None
         # (the same edit of the skeleton, and the attachments back in their place to the byte)
@@ -2860,6 +2862,8 @@ def _finalize_with(
     message["Message-ID"] = message_id
     for name, value in ids:
         message.replace_header(name, value)
+    for name in marks:
+        del message[name]
     markup = part_text(html_part)
     plain = html_to_text(markup)
     html_part.clear_content()
@@ -2890,6 +2894,14 @@ def _ids_to_write_plain(head: Message) -> list[tuple[str, str]]:
         for name in ("In-Reply-To", "References")
         if any(found == name.lower() and "=?" in text for found, text in written)
     ]
+
+
+def _marks_of_delivery(head: Message) -> list[str]:
+    """What the servers on its way wrote into the header block ``head`` of a mail that was delivered
+    before: one of the user's own that came back from a mailing list, or anybody's, moved to Drafts
+    to be sent again. It goes a new way, and no signature of a server fits it any more."""
+    names = {name.lower() for name in head}
+    return sorted(names & TRACE_HEADERS) if names & {"received", "return-path"} else []
 
 
 def _needs_plain_text(html_part: MIMEPart, message: EmailMessage) -> bool:
@@ -3024,7 +3036,7 @@ def read_send(
         )
     return SendFacts(
         snapshot=outgoing.read_draft_for_send(
-            session, item, relay_meetings=False, limits=limits, keep_skeleton=True
+            session, item, relay_meetings=False, limits=limits, keep_skeleton=True, anew=True
         ),
         identity=identity,
         message_id=message_id,
@@ -3066,7 +3078,12 @@ def load_send(
     if not slot.taken:
         slot.take(facts.size, wait=True)
     loaded = outgoing.load_draft_for_send(
-        read_factory, facts.draft_id, relay_meetings=False, limits=limits, keep_skeleton=True
+        read_factory,
+        facts.draft_id,
+        relay_meetings=False,
+        limits=limits,
+        keep_skeleton=True,
+        anew=True,
     )
     if loaded is None:
         with read_factory() as session:
@@ -3219,7 +3236,12 @@ def _commit_web_send(
         )
         with large_message_slot(outgoing.draft_sizes(session, item.id).wire(), wait=False):
             snapshot = outgoing.read_draft_for_send(
-                session, item, relay_meetings=False, limits=_limits(config), keep_skeleton=True
+                session,
+                item,
+                relay_meetings=False,
+                limits=_limits(config),
+                keep_skeleton=True,
+                anew=True,
             )
             prepared = _prepare_send(snapshot, identity, message_id, _limits(config))
         _release_bodies(session, item)
@@ -3320,7 +3342,12 @@ def send_draft(
         facts = replace(
             facts,
             snapshot=outgoing.read_draft_for_send(
-                session, item, relay_meetings=False, limits=_limits(config), keep_skeleton=True
+                session,
+                item,
+                relay_meetings=False,
+                limits=_limits(config),
+                keep_skeleton=True,
+                anew=True,
             ),
             draft_id=None,
         )

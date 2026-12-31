@@ -578,12 +578,16 @@ _ROW_HEADERS = frozenset(
     | {"in-reply-to", "disposition-notification-to", "sensitivity"}
     | {name.lower() for name in _IMPORTANCE_FIELDS}
 )
+#: What the servers on its way write into a mail: the trace of that transit, signatures, and what
+#: a filter made of it.
+TRACE_HEADERS = frozenset(
+    {"return-path", "received", "received-spf", "authentication-results", "dkim-signature"}
+    | {"arc-seal", "arc-message-signature", "arc-authentication-results"}
+    | {"x-spam-status", "x-spam-score"}
+)
 #: Headers of the previous MIME that cannot survive a rewrite: the structure of the message is
 #: rebuilt, and a signature or a transit trace of the old bytes would be false for the new ones.
-_RETIRED_HEADERS = frozenset(
-    {"mime-version", "return-path", "received", "dkim-signature", "authentication-results"}
-    | {"received-spf", "arc-seal", "arc-message-signature", "arc-authentication-results"}
-)
+_RETIRED_HEADERS = TRACE_HEADERS | {"mime-version"}
 
 
 def _previous_headers(previous: bytes | None) -> Message | None:

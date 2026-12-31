@@ -589,3 +589,114 @@ async def test_a_draft_in_which_nothing_is_changed_goes_as_it_was_written(
         assert picture.get_content_disposition() == "inline"
     else:
         assert wire["Content-Type"] == kind and as_sent == body
+
+
+#: What the servers on its way wrote into a mail, and what a mailing list did.
+TRACES = {
+    "Return-Path": "<walkers-bounces@list.example>",
+    "Received": "from list.example by mx.example.invalid; Mon, 06 Jul 2026 10:01:00 +0000",
+    "Authentication-Results": "mx.example.invalid; dkim=pass header.d=example.invalid",
+    "DKIM-Signature": "v=1; a=rsa-sha256; d=example.invalid; s=k; h=from; bh=AA==; b=AA==",
+    "ARC-Seal": "i=1; a=rsa-sha256; d=list.example; s=k; cv=none; b=AA==",
+    "X-Spam-Status": "Yes, score=9.10 required=6.00",
+    "X-Spam-Score": "9.10",
+    "List-Id": "<walkers.list.example>",
+}
+
+
+NESTED = b"From: Zoe <zoe@remote.example>\r\nSubject: Inner\r\n\r\nHello, " + b"and so on, " * 200
+AGAIN = {
+    "with a picture": boxed("multipart/alternative", PLAIN_TEXT, WITH_PICTURE),
+    "signed": SIGNED["html"],
+    "with a mail in it": boxed(
+        "multipart/mixed", PLAIN_TEXT, b"Content-Type: message/rfc822\r\n\r\n" + NESTED + b"\r\n"
+    ),
+    "the report of a bounce": boxed(
+        "multipart/report; report-type=delivery-status",
+        PLAIN_TEXT,
+        b"Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; mx.example\r\n\r\n"
+        b"Final-Recipient: rfc822; ann@sender.example\r\nAction: failed\r\n",
+    ),
+}
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("which", AGAIN)
+@pytest.mark.parametrize("whose", ["alice@example.invalid", "Ann <ann@sender.example>"])
+async def test_a_mail_that_is_used_again_does_not_say_how_it_came(
+    mail_web, whose, which, how
+) -> None:
+    """A mail that was received, moved to Drafts on the Mac and sent from webmail: the marks of its
+    first way are not those of this one. All else of it is as it was."""
+    harness, mail = mail_web
+    named(mail)
+    kind, body = AGAIN[which]
+    mid = drafted(mail, kind, body, From=whose, **TRACES)
+    async with composer(harness, f"draft={mid}") as page:
+        await finish(page, how, harness)
+    wire, as_sent = wire_of(harness)
+    assert wire["From"] == AS_SHOWN and [name for name in TRACES if wire[name]] == ["List-Id"]
+    assert wire["Content-Type"] == kind and as_sent == body
+
+
+@needs_page
+@HOW
+async def test_nor_does_it_when_somebody_is_added(mail_web, how) -> None:
+    """A mail that was received is addressed to the user: who sends it on puts others into To."""
+    harness, mail = mail_web
+    kind, body = AGAIN["with a picture"]
+    mid = drafted(mail, kind, body, **TRACES)
+    async with composer(harness, f"draft={mid}") as page:
+        await page.to("carol@example.net")
+        await finish(page, how, harness)
+    wire, _ = wire_of(harness)
+    assert [name for name in TRACES if wire[name]] == ["List-Id"]
+
+
+@needs_page
+@HOW
+async def test_a_web_page_that_is_used_again_does_not_say_how_it_came(mail_web, how) -> None:
+    """One without a plain text is given it on its way out."""
+    harness, mail = mail_web
+    named(mail)
+    mid = drafted(mail, "text/html", LETTER.encode(), From="alice@example.invalid", **TRACES)
+    async with composer(harness, f"draft={mid}") as page:
+        await finish(page, how, harness)
+    wire, _ = wire_of(harness)
+    assert wire["From"] == AS_SHOWN and [name for name in TRACES if wire[name]] == ["List-Id"]
+    assert [p.get_content_type() for p in wire.walk()] == [
+        "multipart/alternative",
+        "text/plain",
+        "text/html",
+    ]
+
+
+LONG = "A chair for the garden, and a table. " * 40
+UNREADABLE = {
+    "plain text in one line": ("text/plain; charset=utf-8", LONG.encode() + b"\r\n"),
+    "HTML in one line": boxed(
+        "multipart/alternative",
+        b"Content-Type: text/plain\r\n\r\nA chair\r\n",
+        b"Content-Type: text/html\r\n\r\n<p>" + LONG.encode() + b"</p>\r\n",
+    ),
+    "no word about the charset": ("text/plain", "Sch\u00f6ne Gr\u00fc\u00dfe\r\n".encode()),
+}
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("which", UNREADABLE)
+async def test_a_draft_that_no_server_has_to_take_is_written_anew(mail_web, which, how) -> None:
+    """Some programs write a text in one line, or do not say how its letters are written. "Message
+    sent", and the other side refused the mail, or showed "Sch??ne"."""
+    harness, mail = mail_web
+    async with composer(harness, f"draft={drafted(mail, *UNREADABLE[which])}") as page:
+        await finish(page, how, harness)
+    (raw,) = wires(harness)
+    assert max(len(line) for line in raw.split(b"\r\n")) <= 998
+    said = [p for p in message_from_bytes(raw).walk() if p.get_content_maintype() == "text"]
+    assert {p.get_content_charset() for p in said} == {"utf-8"}
+    expected = "Sch\u00f6ne Gr\u00fc\u00dfe" if "charset" in which else LONG.strip()
+    assert expected in texts_of(raw)
+    assert [m["subject"] for m in sent(mail)] == ["Offer"] and stored(mail) == []
