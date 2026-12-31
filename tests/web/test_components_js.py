@@ -171,6 +171,7 @@ alert = {};  // a refused save shows its values as the form's defaults
 out.refused = escape();
 alert = null;
 out.composing = escape({ isComposing: true });
+out.composingInSafari = escape({ isComposing: false, keyCode: 229 });
 question = {};  // a move that needs the password asks for it; the field is still empty
 out.asked = escape();
 question = null;
@@ -195,6 +196,7 @@ def test_escape_closes_a_settings_sheet_only_without_unsaved_changes() -> None:
     # Typed text, a half-typed date, a ticked box, another choice, the values of a refused save
     # and an input method's Escape all keep it open.
     kept = ["typed", "halfDate", "ticked", "chosen", "implicitChosen", "refused", "composing"]
+    kept += ["composingInSafari"]
     assert {name: out[name] for name in kept} == dict.fromkeys(kept, 1)
     # An alert outside a form (a question for the password, none typed) holds nothing back.
     assert out["asked"] == 2

@@ -97,6 +97,20 @@ for (const [name, tag, form, key, asks] of [
   out.enter[name] = stopped;
 }
 
+// Escape presses the editor's Cancel, but for the one with which an input method takes a word back
+out.escape = {};
+for (const [name, more] of [
+  ["alone", {}], ["of an input method", { isComposing: true }],
+  ["of an input method (Safari)", { isComposing: false, keyCode: 229 }], ["another key", { key: "a" }],
+  ["heard already", { defaultPrevented: true }],
+]) {
+  let cancelled = 0;
+  const editor = { querySelector: (sel) => (sel === "[data-cancel]" ? { click() { cancelled++; } } : null) };
+  global.document.querySelector = (sel) => (sel === ".event-form" ? editor : null);
+  fire("keydown", { key: "Escape", target: { matches: () => false }, defaultPrevented: false, preventDefault() {}, ...more });
+  out.escape[name] = cancelled;
+}
+
 // a redraw of the pane keeps the scroll; a navigation click starts at the working day
 const grid = { scrollTop: 480 };
 const fresh = { scrollTop: 0, getAttribute: () => "7", querySelector: () => ({ getBoundingClientRect: () => ({ height: 60 }) }) };
@@ -149,6 +163,13 @@ def test_double_click_opens_an_editor_and_the_end_follows_the_start() -> None:
         "the notes, with the question": False,
         "Send": False,
         "a search": False,
+    }
+    assert out["escape"] == {
+        "alone": 1,
+        "of an input method": 0,
+        "of an input method (Safari)": 0,
+        "another key": 0,
+        "heard already": 0,
     }
     assert out["keptByRedraw"] == 480
     assert out["afterNavigation"] == 408  # leave space for the 7 AM label

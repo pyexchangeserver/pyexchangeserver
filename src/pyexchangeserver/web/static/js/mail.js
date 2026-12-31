@@ -393,6 +393,9 @@
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
+    if (event.isComposing || event.keyCode === 229) {
+      return; // (it belongs to the word an input method is putting together in the search field)
+    }
     const target = event.target;
     const typing =
       target && target.closest && target.closest("input, textarea, select, [contenteditable]");

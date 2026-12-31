@@ -110,8 +110,9 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    // An input method uses Escape and the arrow keys to edit or cancel what it is composing.
-    if (event.defaultPrevented || event.isComposing) return;
+    // An input method uses Escape and the arrow keys to edit or cancel what it is composing. (Safari
+    // says so by the code of the key alone.)
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     // Enter held down presses a button again and again, and then the button that gets the focus
     // next: the card "Delete Folder" opened and was answered by one press.
     if (event.repeat && event.key === "Enter" && event.target?.closest?.("a, button, summary")) {

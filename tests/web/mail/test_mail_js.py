@@ -99,6 +99,7 @@ for (const press of config.presses) {
   const event = {
     key: press.key, ctrlKey: !!press.ctrl, metaKey: !!press.meta, altKey: false,
     shiftKey: !!press.shift, defaultPrevented: false, repeat: !!press.held,
+    isComposing: !!press.composing, keyCode: press.code || 0,
     target: press.typing
       ? search
       : {
@@ -194,6 +195,12 @@ def test_typing_or_a_modifier_key_never_triggers_a_shortcut() -> None:
 def test_slash_focuses_the_search_and_escape_leaves_it() -> None:
     out = run(presses=[{"key": "/"}, {"key": "Escape", "typing": True}])
     assert out["clicks"] == ["focus-search", "blur-search"]
+
+
+def test_escape_that_takes_back_a_word_of_an_input_method_stays_in_the_search() -> None:
+    escape = {"key": "Escape", "typing": True}
+    out = run(presses=[{"key": "/"}, {**escape, "composing": True}, {**escape, "code": 229}])
+    assert out["clicks"] == ["focus-search"]
 
 
 def test_arrows_open_the_next_or_previous_row() -> None:

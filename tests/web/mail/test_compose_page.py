@@ -274,6 +274,34 @@ async def test_a_comma_in_quotes_belongs_to_the_name(mail_web) -> None:
         assert chosen(page) == (["Moor, Ben", "ann@example.net"], "")
 
 
+@pytest.mark.parametrize(
+    "key", [{"isComposing": True}, {"keyCode": 229}], ids=["", "as Safari says it"]
+)
+async def test_the_enter_of_an_input_method_chooses_nobody(mail_web, key) -> None:
+    """It takes over the word that is being written; whom it means is asked after that."""
+    harness, mail = mail_web
+    taro, hanako = "taro@example.net", "hanako@example.net"
+    add_contacts(mail, ("太郎", "田中", "", taro), ("花子", "田中", "", hanako))
+    async with composer(harness) as page:
+        await page.compose("た", "たなか", "田中", taken=None)
+        await page.tick(0.2)
+        assert page.suggestions == [f"> {taro}", hanako]
+        for name in ("Enter", "ArrowDown", "Escape", ","):
+            assert await page.key(name, "#compose-to", **key) is True
+        assert chosen(page) == ([], "田中") and page.suggestions == [f"> {taro}", hanako]
+        await page.key("ArrowDown", "#compose-to")
+        await page.key("Enter", "#compose-to")
+        assert chosen(page) == (["田中花子"], "")
+        # a name of nobody is no red chip before the next Enter
+        await page.compose("ささき", "佐々木", taken="佐々木", **key)
+        assert chosen(page) == (["田中花子"], "佐々木")
+        await page.key("Enter", "#compose-to")
+        assert chosen(page) == (["田中花子", "red 佐々木"], "")
+        # a comma that comes with the word
+        await page.compose("ann@example.net", "ann@example.net,", taken="ann@example.net,", **key)
+        assert chosen(page) == (["田中花子", "red 佐々木", "ann@example.net"], "")
+
+
 # --------------------------------------------------------------------------------------------
 # One request at a time
 # --------------------------------------------------------------------------------------------

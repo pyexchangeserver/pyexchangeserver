@@ -138,6 +138,12 @@
     return piecesOf(text).map((entry) => entry.trim()).filter((entry) => entry !== "");
   }
 
+  // A key that belongs to the word an input method (Chinese, Japanese) is putting together: Enter
+  // takes the word over, Escape takes it back. (Safari says so by the code of the key alone.)
+  function composes(event) {
+    return event.isComposing || event.keyCode === 229;
+  }
+
   // ---- what the editor takes in ------------------------------------------------------------
 
   // HTML put into the editor (a paste, a drop, the reopened draft) is cleaned here before Squire
@@ -1574,9 +1580,9 @@
 
     // Enter in a field of a form presses the form's submit button, and here that is Send: the mail
     // was gone with the text it had, or none. It goes on to the message instead (the recipient
-    // fields have an Enter of their own; the one that ends a word in an input method is not ours).
+    // fields have an Enter of their own).
     toMessage(event) {
-      if (event.isComposing || event.keyCode === 229) {
+      if (composes(event)) {
         return;
       }
       event.preventDefault();
@@ -1791,6 +1797,9 @@
     wireChips(input) {
       let timer = null;
       input.addEventListener("keydown", (event) => {
+        if (composes(event)) {
+          return;
+        }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           if (this.suggested(input)) {
             event.preventDefault();
@@ -1822,15 +1831,18 @@
           }
         }
       });
-      input.addEventListener("input", () => {
-        if (piecesOf(input.value).length > 1) {
+      const typed = (event) => {
+        // (a comma that an input method brings with its word is looked at when the word is there)
+        if (!event.isComposing && piecesOf(input.value).length > 1) {
           this.commit(input);
           return;
         }
         this.narrow(input);
         window.clearTimeout(timer);
         timer = window.setTimeout(() => this.suggest(input), 150);
-      });
+      };
+      input.addEventListener("input", typed);
+      input.addEventListener("compositionend", typed);
       input.addEventListener("blur", () => {
         window.setTimeout(() => {
           if (input.value.trim() !== "" && document.contains(input)) {

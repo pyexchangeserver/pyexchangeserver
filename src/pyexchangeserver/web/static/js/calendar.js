@@ -244,7 +244,10 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.key !== "Escape") {
+    // An input method (Chinese, Japanese) takes a word back with Escape: that key is not ours.
+    // Safari says so by the code of the key alone.
+    const composing = event.isComposing || event.keyCode === 229;
+    if (event.defaultPrevented || composing || event.key !== "Escape") {
       return;
     }
     const form = document.querySelector(".event-form");
