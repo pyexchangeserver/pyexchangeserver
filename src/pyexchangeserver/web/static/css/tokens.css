@@ -131,6 +131,9 @@ body {
   font: var(--text-size) / var(--line) var(--font);
   color: var(--text);
   background: var(--bg-content);
+  /* Nothing on a screen. A browser writes it into what is copied from the page, beside the colours:
+     that is how the composer tells our own pages from a mail (compose.js, pasted()). */
+  orphans: 3;
 }
 
 h1, h2, h3, p, ul { margin: 0; }

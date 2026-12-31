@@ -1577,6 +1577,7 @@
       const panel = this.panel;
       this.editor.addEventListener("input", () => this.changed());
       this.editor.addEventListener("pathChange", () => this.showFormats());
+      this.editor.addEventListener("willPaste", (event) => this.pasted(event.detail));
       this.editor.addEventListener("pasteImage", () => this.imageRefused());
       this.editor.getRoot().addEventListener(
         "paste",
@@ -1682,6 +1683,23 @@
         const button = this.$('[data-compose="later"]');
         if (button) {
           button.focus();
+        }
+      }
+    }
+
+    // What is copied or dragged from one of our own pages has its look with it: in dark mode light
+    // letters on a dark ground. The browser puts that there, nobody chose it, and whoever gets the
+    // mail would see those words on a dark bar, and an address as a link to our server. (tokens.css
+    // marks our pages; what comes from a mail keeps its colours.)
+    pasted({ html, fragment }) {
+      if (!/\borphans:\s*3\b/.test(html || "")) {
+        return;
+      }
+      for (const node of fragment.querySelectorAll("*")) {
+        node.removeAttribute("style");
+        node.removeAttribute("class");
+        if (node.nodeName === "A" && node.origin === window.location.origin) {
+          node.replaceWith(...node.childNodes);
         }
       }
     }

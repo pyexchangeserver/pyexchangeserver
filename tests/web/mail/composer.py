@@ -234,6 +234,12 @@ class Composer:
     async def paste(self, text: str, field: str = "to") -> None:
         await self._do("paste", selector=f"#compose-{field}", text=text)
 
+    async def paste_html(self, html: str) -> None:
+        """Something is pasted into the message."""
+        nodes = lxml_html.fragments_fromstring(html)
+        tree = [node if isinstance(node, str) else _tree(node) for node in nodes]
+        await self._do("pasteHtml", html=html, tree=tree)
+
     async def subject(self, text: str) -> None:
         await self._do("fill", selector="#compose-subject", text=text)
 

@@ -511,6 +511,15 @@ async def test_the_format_bar_shows_what_the_cursor_is_in(mail_web, engine) -> N
 # --------------------------------------------------------------------------------------------
 
 
+def copied(words: str, own: str, *, orphans: str) -> str:
+    """Words as Chromium and WebKit put them on the clipboard: their look is written out. ``own``
+    is what the page gave them, the rest goes with every copy."""
+    return (
+        f'<span style="{own}; font-family: Helvetica, sans-serif; font-size: 14px; orphans: '
+        f'{orphans}; text-align: start; widows: 2; display: inline !important">{words}</span>'
+    )
+
+
 def test_a_mail_is_written_on_the_sheet_it_is_read_on() -> None:
     """Also in dark mode: on the dark panel a quoted mail with black letters could not be read."""
     css = (STATIC_ROOT / "css" / "mail.css").read_text()
@@ -520,6 +529,41 @@ def test_a_mail_is_written_on_the_sheet_it_is_read_on() -> None:
     reader = body_document("").replace(":", ": ")
     assert "html{color-scheme: light}" in reader
     assert f"{ground};{color};" in reader
+
+
+async def test_words_of_our_own_pages_come_without_their_look(mail_web) -> None:
+    """In dark mode they are light on a dark ground, and that is how Bob got the time of a lunch
+    that was copied from the calendar. The stylesheet of every page marks what is copied there."""
+    tokens = (STATIC_ROOT / "css" / "tokens.css").read_text()
+    marks = re.findall(r"^body \{[^}]*\borphans: (\d+);", tokens, re.MULTILINE)
+    assert len(marks) == 1 and marks[0] != "2", "2 is what every other page has"
+    harness, _mail = mail_web
+    dark = "color: rgb(237, 243, 255); background-color: rgb(29, 42, 62)"
+    link = '<a class="field" style="color: rgb(146, 183, 255)" href="{}">{}</a>'
+    async with composer(harness) as page:
+        await page.write("Lunch: ")
+        await page.paste_html(copied("12:30 PM", dark, orphans=marks[0]))
+        address = link.format("https://webmail.test/mail/compose?to=sam@x.org", "sam@x.org")
+        place = link.format("https://cafe.example/", "Café")
+        await page.paste_html(copied(f" with {address} at {place}", dark, orphans=marks[0]))
+        assert page.html == (
+            "Lunch: <span>12:30 PM</span><span> with sam@x.org at "
+            '<a href="https://cafe.example/">Café</a></span>'
+        )
+
+
+async def test_the_colours_of_words_copied_from_a_mail_stay(mail_web) -> None:
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        for own in (
+            "color: red; background-color: rgb(255, 255, 255)",
+            "color: rgb(255, 255, 255); background-color: rgb(24, 49, 83)",
+        ):
+            for orphans in ("2", "auto", "30"):
+                words = copied("urgent", own, orphans=orphans)
+                await page.write("")
+                await page.paste_html(words)
+                assert page.html == words
 
 
 # --------------------------------------------------------------------------------------------

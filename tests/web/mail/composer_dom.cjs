@@ -9,9 +9,9 @@ const fs = require("fs");
 const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); // {tree, script, engine}
 const say = (record) => fs.writeSync(1, JSON.stringify(record) + "\n");
 
-// ---- selectors: tag, #id, .class, [name], [name="value"], descendants, commas -------------------
+// ---- selectors: tag, *, #id, .class, [name], [name="value"], descendants, commas ----------------
 
-const TOKEN = /(\s*,\s*)|(\s+)|([\w-]+)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]/y;
+const TOKEN = /(\s*,\s*)|(\s+)|([\w-]+|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]/y;
 const compiled = new Map();
 function compile(selector) {
   if (!compiled.has(selector)) {
@@ -26,7 +26,7 @@ function compile(selector) {
       else {
         steps[steps.length - 1].push((el) =>
           tag
-            ? el.localName === tag
+            ? tag === "*" || el.localName === tag
             : id
             ? el.id === id
             : name
@@ -139,6 +139,10 @@ class Node extends Target {
     this.parentNode.childNodes = this.parentNode.childNodes.filter((node) => node !== this);
     this.parentNode = null;
   }
+  replaceWith(...nodes) {
+    for (const node of nodes) this.parentNode.insertBefore(node, this);
+    this.remove();
+  }
   *descendants() {
     for (const node of this.children) {
       yield node;
@@ -176,6 +180,12 @@ class Element extends Node {
     super();
     this.localName = tag;
     this.attributes = new Map();
+  }
+  get nodeName() {
+    return this.localName.toUpperCase();
+  }
+  get origin() {
+    return new URL(this.href).origin;
   }
   getAttribute(name) {
     return this.attributes.has(name) ? this.attributes.get(name) : null;
@@ -460,6 +470,7 @@ class Squire {
     this.html = "";
     this.typed = [];
     this.moved = [];
+    this.pasting = [];
     this.formats = new Set(); // the tags that the cursor is in
     this.empty = new Set(); // those that were just put in, and have no letter yet
     this.asked = []; // what the panel had it do with them
@@ -483,6 +494,7 @@ class Squire {
   addEventListener(type, fn) {
     if (type === "input") this.typed.push(fn);
     if (type === "pathChange") this.moved.push(fn);
+    if (type === "willPaste") this.pasting.push(fn);
   }
   moveCursorToStart() {}
   focus() {
@@ -526,6 +538,10 @@ for (
     this.cursorIn(tag ? [...left, tag] : left, tag ? [...empty, tag] : empty);
   };
 }
+Object.defineProperty(globalThis, "location", {
+  value: { origin: "https://webmail.test" },
+  configurable: true,
+});
 Object.assign(globalThis, {
   window: globalThis,
   document,
@@ -560,6 +576,12 @@ function build(record) {
   for (const [name, value] of Object.entries(record[1])) el.setAttribute(name, value);
   el.append(...record[2].map(build));
   return el;
+}
+function written(node) {
+  if (node instanceof Text) return node.data;
+  const attributes = Array.from(node.attributes, ([name, value]) => ` ${name}="${value}"`);
+  const inside = node.childNodes.map(written).join("");
+  return `<${node.localName}${attributes.join("")}>${inside}</${node.localName}>`;
 }
 document.append(build(input.tree));
 (0, eval)(fs.readFileSync(input.script, "utf8"));
@@ -673,6 +695,13 @@ const commands = {
   cursorIn({ tags }) {
     focusOn(editor.root);
     editor.cursorIn(tags);
+  },
+  // Squire shows a paste to who asks (willPaste), with its nodes, and then takes it in.
+  pasteHtml({ html, tree }) {
+    const fragment = new Node();
+    fragment.append(...tree.map(build));
+    for (const fn of editor.pasting) fn(new Event("willPaste", { detail: { html, fragment } }));
+    commands.write({ html: editor.html + fragment.childNodes.map(written).join("") });
   },
   // key by key, as a person does it
   type({ selector, text }) {
