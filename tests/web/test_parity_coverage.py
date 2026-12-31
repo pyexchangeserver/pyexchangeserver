@@ -143,18 +143,18 @@ READS: dict[str, set[str]] = {
         "user_folder",
     },
     "mail.drafts": {
-        "already_sent",  # the first read of a Send: is its Sent copy there already; reads only
+        "answered_before",  # the first read of a Send: has the message gone, or does it wait
         "attachments_room",
         "draft_state",  # the answer to a request that changes nothing: the draft as it is
         "find_draft",
         "identities",
+        "message_id_for",  # the Message-ID a draft goes out with
         "new_compose",  # builds the compose panel's state (a seed); saves nothing
         "primary_domain",
         "read_removal",  # the read phase of remove_file: reads only; the routes run it read-only
         "read_save",  # the read phase of save_draft: reads only; the routes run it read-only
         "read_send",  # the read phase of send_draft: reads only; the routes run it read-only
         "read_upload",  # the read phase of add_file: reads only; the routes run it read-only
-        "sent_copy",  # builds the Sent copy's item inside send_draft (covered there)
         "suggest",
     },
     "mail.settings_model": {"load_auto_reply"},

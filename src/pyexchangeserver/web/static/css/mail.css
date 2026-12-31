@@ -575,9 +575,11 @@
 .chip + .chip-input::placeholder { color: transparent; }
 .compose-more:hover { color: var(--accent-strong); background: var(--accent-soft); }
 .compose-status:empty::before { content: "Drafts save automatically"; }
+.compose-form:has(> .compose-conflict:not([hidden]), > .compose-gone:not([hidden])) .compose-status:empty::before { content: none; } /* not before the question is answered */
 .compose-format, .compose-suggest, .compose-dialog, .compose-later { animation: mail-enter var(--fast) var(--ease); }
 .compose-status, .compose-files, .compose-conflict, .compose-gone { flex: none; }
 .compose-conflict, .compose-gone { flex-wrap: wrap; }
+.compose-gone:has(> [data-compose="unhold"]:not([hidden])) > span { flex-basis: 14rem; } /* on a phone the two buttons stand under the words */
 .compose-format .fmt-gap, .compose-tools .fmt-gap { width: 1px; height: 20px; margin: 0 4px; background: var(--separator); }
 .compose-suggestion.is-active { background: var(--accent-soft); color: var(--accent-strong); }
 .compose-suggestion .suggest-name { font-weight: 600; }

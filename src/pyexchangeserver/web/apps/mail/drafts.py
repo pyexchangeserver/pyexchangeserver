@@ -81,13 +81,18 @@ Differences from EWS, each on purpose:
 
 IDEMPOTENCE. The page makes a ``compose_id``. The message's Message-ID is derived
 from it (``<web.COMPOSE_ID@PRIMARY-DOMAIN>``, stamped on the draft when the web makes it and on the
-message when it is sent). So a Send repeated with the same ``compose_id`` finds the Sent copy by
-Message-ID (an indexed column) and answers "already sent" instead of mailing twice, and an
-autosave that arrives after the send finds it too and does not re-create the draft. No new table.
+message when it is sent or held for later). A draft that is there was not sent: the transaction that
+sends it deletes it. When it is not there, a Send repeated with the same ``compose_id`` finds the
+Sent copy (or the message that waits in the Outbox) by Message-ID (an indexed column) and answers
+"already sent" instead of mailing twice, and an autosave that arrives after the send finds it too
+and does not re-create the draft. Either is told when the message that went says something else
+than what it brings (:attr:`Became.earlier`). A Message-ID that another message has is not given to
+a second one (:func:`message_id_for`). No new table.
 """
 
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
 import logging
 import re
@@ -95,6 +100,7 @@ import secrets
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from email.message import EmailMessage, Message, MIMEPart
 from email.utils import getaddresses
 from typing import Any
@@ -153,6 +159,7 @@ from ....outgoing import (
 )
 from ....pendingsend import PendingSend, compose_sends, note_pending_sends, take_pending_sends
 from ....replystate import FORWARD, REPLY_TO_ALL, REPLY_TO_SENDER, record_verb
+from ....scheduledsend import deferred_time_of
 from ....sendidentity import (
     CallerIdentity,
     aligned_envelope_sender,
@@ -674,7 +681,9 @@ def _open_draft(
     chosen = next((i for i in ids if i.address.casefold() == sender.casefold()), ids[0])
     guarded = _protection(item)
     message_id = item.internet_message_id or ""
-    compose_id = _compose_id_of(message_id) or new_compose_id()
+    compose_id = _compose_id_of(message_id)
+    if not compose_id or _is_taken(session, message_id, item):
+        compose_id = new_compose_id()
     source = _stored(item, SOURCE_KEY) or ""
     headers_reply = _in_reply_to(item)
     to, cc, bcc = (
@@ -818,6 +827,14 @@ class DraftData:
     #: The page says that nothing in the panel was changed since it was given the draft with the
     #: change number it posts: the draft stays, and goes out, as it is stored.
     unchanged: bool = False
+    #: The page says that the panel was changed since a Send or Send later whose answer was lost:
+    #: what went with it, if it did, is an earlier version.
+    newer: bool = False
+    #: Whether the page knows what it is to be told that its message waits for its time. (One that
+    #: was open before the server was updated does not: to it that draft is gone.)
+    knows_held: bool = False
+    #: The user cancels the message that waits: it is a draft again before it is saved.
+    unhold: bool = False
     #: Send later: the time the user chose, as the form posted it (``datetime-local`` text in
     #: their zone); only the schedule route reads it.
     when: str = ""
@@ -839,10 +856,24 @@ class DraftData:
 
 
 @dataclass(frozen=True, slots=True)
+class Became:
+    """What a draft became that is not in Drafts any more: the copy in Sent, or the message that
+    waits in the Outbox for its time (``due``)."""
+
+    mid: int
+    change_number: int
+    due: datetime | None
+    attachments: tuple[AttachmentInfo, ...]
+    #: It says something else than the page holds now: it is an earlier version of that.
+    earlier: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class DraftOutcome:
     #: ``ok`` saved or unchanged; ``conflict`` the draft changed elsewhere (``change_number`` is
     #: the current one); ``gone`` it was deleted elsewhere; ``sent`` this compose was already
-    #: sent; ``invalid`` the message cannot be saved/sent (``error`` says why).
+    #: sent and ``held`` it waits for its time (``became`` is that message); ``invalid`` the
+    #: message cannot be saved/sent (``error`` says why).
     status: str
     mid: int | None = None
     change_number: int | None = None
@@ -853,6 +884,7 @@ class DraftOutcome:
     note: str = ""
     #: The files of the original, by number, for want of which a forward was not sent.
     left_out: tuple[int, ...] = ()
+    became: Became | None = field(default=None, compare=False)
 
 
 def clean_body(markup: str) -> str:
@@ -1493,20 +1525,123 @@ def _resolve(
     mailbox_id: int,
     compose_id: str,
     mid: int | None,
+    *,
+    held: bool = False,
 ) -> tuple[Item | None, DraftOutcome | None]:
-    """The draft this save is for, or the outcome that says why there is none."""
-    domain = primary_domain(session, mailbox_id)
-    message_id = web_message_id(compose_id, domain)
+    """The draft this save is for, or the outcome that says why there is none. A draft that is there
+    was not sent, whatever else has the Message-ID of its compose (another device may have made a
+    copy of it). ``held``: a message that waits for its time is said to do so; without, it is a
+    draft that is gone."""
     if mid is not None:
         item = find_draft(session, mailbox_id, mid)
         if item is not None:
             return item, None
-        if _by_message_id(session, mailbox_id, message_id, SpecialFolder.SENT) is not None:
-            return None, DraftOutcome("sent")
+    left = _became(session, mailbox_id, compose_id, mid, held=held)
+    if left is not None:
+        return None, left
+    if mid is not None:
         return None, DraftOutcome("gone")
-    if _by_message_id(session, mailbox_id, message_id, SpecialFolder.SENT) is not None:
-        return None, DraftOutcome("sent")
+    message_id = web_message_id(compose_id, primary_domain(session, mailbox_id))
     return _by_message_id(session, mailbox_id, message_id, SpecialFolder.DRAFTS), None
+
+
+def _became(
+    session: Session, mailbox_id: int, compose_id: str, mid: int | None, *, held: bool
+) -> DraftOutcome | None:
+    """``sent`` or ``held`` with the message that the draft of this compose became, or ``None``
+    (as well when it is held and nobody wants to know: ``held``)."""
+    domain = primary_domain(session, mailbox_id)
+    ids = [web_message_id(compose_id, domain)]
+    if mid is not None:
+        ids.insert(0, web_message_id(_another_id(compose_id, mid), domain))
+    outbox = (
+        select(Item)
+        .join(Folder, Folder.id == Item.folder_id)
+        .where(
+            Item.mailbox_id == mailbox_id,
+            Folder.special_role == SpecialFolder.OUTBOX.value,
+            or_(Item.mid == mid, Item.internet_message_id.in_(ids)),
+        )
+    )
+    waiting = [
+        (item, due)
+        for item in session.scalars(outbox)
+        if (due := deferred_time_of(item)) is not None
+    ]
+    # (a draft keeps its ``mid`` in the Outbox: that one is it, whatever else has its Message-ID)
+    itself = next(((item, due) for item, due in waiting if item.mid == mid), None)
+    if itself is None:
+        for message_id in ids:
+            item = _by_message_id(session, mailbox_id, message_id, SpecialFolder.SENT)
+            if item is not None:
+                return DraftOutcome("sent", became=_as_it_became(item, None))
+    found = itself or next(iter(waiting), None)
+    if found is None or not held:
+        return None
+    return DraftOutcome("held", became=_as_it_became(*found))
+
+
+def _as_it_became(item: Item, due: datetime | None) -> Became:
+    return Became(item.mid, item.change_number, due, _attachment_infos(item))
+
+
+def _resolve_for(
+    session: Session, mailbox_id: int, user_id: int, data: DraftData, mid: int | None
+) -> tuple[Item | None, DraftOutcome | None]:
+    """:func:`_resolve` for what the page holds: of a message that has gone, or waits, it says
+    whether that is what it says (:attr:`Became.earlier`)."""
+    item, early = _resolve(session, mailbox_id, data.compose_id, mid, held=data.knows_held)
+    if early is None or early.became is None:
+        return item, early
+    message = session.scalar(
+        select(Item).where(Item.mailbox_id == mailbox_id, Item.mid == early.became.mid)
+    )
+    assert message is not None  # (read a moment ago)
+    sender = _identity_for(identities(session, user_id), data.sender).address
+    if not data.newer and _says_the_same(message, data, sender):
+        return None, early
+    return None, replace(early, became=replace(early.became, earlier=True))
+
+
+def _is_taken(session: Session, message_id: str, draft: Item) -> bool:
+    """Whether ``draft`` must not go out with this Message-ID, which its compose has: another
+    message has it (one of the two is a copy), or it went out with it once itself (a message that
+    was moved from Sent to Drafts). Whoever got that one may never see a second with the same."""
+    if draft.date_sent is not None and draft.internet_message_id == message_id:
+        return True
+    others = select(Item.id).where(
+        Item.mailbox_id == draft.mailbox_id,
+        Item.internet_message_id == message_id,
+        Item.id != draft.id,
+    )
+    return session.scalar(others.limit(1)) is not None
+
+
+def _another_id(compose_id: str, mid: int) -> str:
+    """The compose id for the draft ``mid`` in the place of one that is taken: the same whenever it
+    is asked for, so that a Send that is repeated finds what the first one sent."""
+    return hashlib.sha256(f"{compose_id}:{mid}".encode()).hexdigest()[:32]
+
+
+def message_id_for(session: Session, compose_id: str, draft: Item) -> str:
+    """The Message-ID that ``draft`` goes out with: its compose's (:func:`web_message_id`), or one
+    of its own if that is taken. (The panel is given an id that is free. It may have been opened
+    before the copy was made, or before the server was updated.)"""
+    domain = primary_domain(session, draft.mailbox_id)
+    message_id = web_message_id(compose_id, domain)
+    if _is_taken(session, message_id, draft):
+        return web_message_id(_another_id(compose_id, draft.mid), domain)
+    return message_id
+
+
+def answered_before(
+    session: Session, mailbox_id: int, user_id: int, data: DraftData, mid: int | None
+) -> DraftOutcome | None:
+    """The answer to a Send or Send later of a message that has gone already or waits for its time
+    (a second press, a retry after an answer that was lost, another tab); ``None`` when there is a
+    draft to send, or nothing."""
+    early = _resolve_for(session, mailbox_id, user_id, data, mid)[1]
+    return early if early is not None and early.became is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1635,7 +1770,7 @@ def read_save(
     ``snapshot`` False is how the routes read: the draft is not read, only weighed
     (``SaveFacts.size``), because it is read by :func:`plan_saved` once the save holds its
     large-message slot, and a save waiting for one holds nothing."""
-    item, early = _resolve(session, mailbox_id, data.compose_id, mid)
+    item, early = _resolve_for(session, mailbox_id, user_id, data, mid)
     if early is not None:
         return SaveFacts(outcome=early)
     identity = _identity_for(identities(session, user_id), data.sender)
@@ -1692,7 +1827,7 @@ def _says_the_same(item: Item, data: DraftData, sender: str) -> bool:
     """Whether the stored message ``item`` says what the page holds: from the same address, to the
     same people, the same subject and text. (Not its looks: the editor writes what another program
     wrote in its own way. A page knows by itself whether it was changed since,
-    :attr:`DraftData.unchanged`.)"""
+    :attr:`DraftData.unchanged` and :attr:`DraftData.newer`.)"""
 
     def squeezed(text: str | None) -> str:
         return " ".join((text or "").split())
@@ -1903,7 +2038,7 @@ def write_save(
     the plan for the draft as it is now. Anything that moved since the read is dealt with as it
     always was, in this transaction: the MIME is composed here, a forward's files are copied from
     the original as it is now."""
-    item, early = _resolve(session, mailbox_id, data.compose_id, mid)
+    item, early = _resolve_for(session, mailbox_id, user_id, data, mid)
     if early is not None:
         return early
     identity = _identity_for(identities(session, user_id), data.sender)
@@ -2009,8 +2144,8 @@ def draft_state(
     session: Session, mailbox_id: int, compose_id: str, mid: int | None, change_number: int | None
 ) -> DraftOutcome:
     """The draft as it is, for a request that changes nothing: ``ok`` with its files, ``conflict``
-    when it has changed since ``change_number``, ``sent`` or ``gone``."""
-    item, early = _resolve(session, mailbox_id, compose_id, mid)
+    when it has changed since ``change_number``, ``sent``, ``held`` or ``gone``."""
+    item, early = _resolve(session, mailbox_id, compose_id, mid, held=True)
     if early is not None:
         return early
     if item is None:
@@ -2638,7 +2773,8 @@ _REFUSALS = {
 
 @dataclass(frozen=True, slots=True)
 class SendOutcome:
-    #: ``sent``, ``already`` (this compose was sent before), or what ``DraftOutcome`` says.
+    #: ``sent``, ``already`` (this compose was sent before), or what ``DraftOutcome`` says
+    #: (``held``: it waits for its time).
     status: str
     error: str = ""
     change_number: int | None = None
@@ -2648,7 +2784,8 @@ class SendOutcome:
     #: neither compared nor shown (each holds the message).
     recorded: tuple[PendingSend, ...] = field(default=(), compare=False, repr=False)
     #: The draft as the save before the Send left it. A refusal hands it to the page, which would
-    #: take its own save for somebody else's otherwise.
+    #: take its own save for somebody else's otherwise. (With ``already`` and ``held``: what there
+    #: is of the message.)
     saved: DraftOutcome | None = field(default=None, compare=False, repr=False)
 
 
@@ -2656,18 +2793,12 @@ def _limits(config: Config | None) -> HeaderLimits:
     return config.header_limits if config is not None else DEFAULT_LIMITS
 
 
-def already_sent(session: Session, mailbox_id: int, compose_id: str) -> bool:
-    """Whether the compose was sent before (its Sent copy is found by the Message-ID)."""
-    return sent_copy(session, mailbox_id, compose_id) is not None
-
-
 def after_save(saved: DraftOutcome) -> SendOutcome | None:
     """The answer of a Send whose save did not end in a draft to send; ``None`` when it did."""
-    if saved.status == "sent":
-        return SendOutcome("already")
-    if saved.status != "ok" or saved.mid is None:
-        return SendOutcome(saved.status, saved.error, saved.change_number)
-    return None
+    if saved.status == "ok" and saved.mid is not None:
+        return None
+    status = "already" if saved.status == "sent" else saved.status
+    return SendOutcome(status, saved.error, saved.change_number, saved=saved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2735,11 +2866,10 @@ def read_send(
     slot. A Send waiting for one held the draft's MIME and every file (about twice the draft in
     memory) before. The draft is read without its files when the Send relays its stored MIME
     (:func:`~pyexchangeserver.outgoing.read_draft_for_send`)."""
-    message_id = web_message_id(data.compose_id, primary_domain(session, mailbox_id))
     item = find_draft(session, mailbox_id, mid)
     if item is None:
-        sent = _by_message_id(session, mailbox_id, message_id, SpecialFolder.SENT) is not None
-        return SendFacts(outcome=SendOutcome("already" if sent else "gone"), message_id=message_id)
+        return SendFacts(outcome=_not_there(session, mailbox_id, user_id, data, mid))
+    message_id = message_id_for(session, data.compose_id, item)
     user = session.get(User, user_id)
     assert user is not None
     identity = read_caller_identity(session, user)
@@ -2757,6 +2887,16 @@ def read_send(
         identity=identity,
         message_id=message_id,
     )
+
+
+def _not_there(
+    session: Session, mailbox_id: int, user_id: int, data: DraftData, mid: int
+) -> SendOutcome:
+    """The answer to a Send that finds its draft gone since it was saved."""
+    left = answered_before(session, mailbox_id, user_id, data, mid)
+    outcome = after_save(left or DraftOutcome("gone"))
+    assert outcome is not None
+    return outcome
 
 
 def load_send(
@@ -2880,13 +3020,14 @@ def commit_web_send(
 ) -> SendOutcome:
     """WRITE of a Send: the checks again, then the prepared rows.
 
-    In this order: the Sent copy found by the compose id is ``already`` (never mail twice: this is
-    what makes a double press safe); the draft is gone; then what the message was prepared under is
-    looked at again with the same cheap reads, and a draft whose change number moved (edited in
-    another tab) or a caller whose addresses did is prepared again here, from the draft as it is,
-    which is what a Send always did. Then the send is stored (``commit_submission``), the Sent
-    copy filed from the wire bytes and their reading with the draft's Bcc rows kept, the original
-    of a reply or forward marked, and the draft deleted.
+    In this order: a draft that is not there is ``already`` if its Sent copy is, else ``gone``
+    (never mail twice: the transaction that sends a draft deletes it, which is what makes a double
+    press safe); then what the message was prepared under is looked at again with the same cheap
+    reads, and a draft whose change number moved (edited in another tab) or a caller whose
+    addresses did is prepared again here, from the draft as it is, which is what a Send always did.
+    Then the send is stored (``commit_submission``), the Sent copy filed from the wire bytes and
+    their reading with the draft's Bcc rows kept, the original of a reply or forward marked, and the
+    draft deleted.
 
     A local recipient's rule that forwards or replies is only RECORDED
     by the delivery this makes, as an outbound row in the state ``composing``: nothing is composed
@@ -2913,12 +3054,10 @@ def _commit_web_send(
     config: Config | None,
 ) -> SendOutcome:
     mailbox = _mailbox(session, mailbox_id)
-    message_id = web_message_id(data.compose_id, primary_domain(session, mailbox_id))
-    if _by_message_id(session, mailbox_id, message_id, SpecialFolder.SENT) is not None:
-        return SendOutcome("already")
     item = find_draft(session, mailbox_id, prepared.mid)
     if item is None:
-        return SendOutcome("gone")
+        return _not_there(session, mailbox_id, user_id, data, prepared.mid)
+    message_id = message_id_for(session, data.compose_id, item)
     user = session.get(User, user_id)
     assert user is not None
     identity = read_caller_identity(session, user)
@@ -2928,7 +3067,7 @@ def _commit_web_send(
     if identity != prepared.identity:
         moved.append("the caller's addresses")
     if message_id != prepared.message_id:
-        moved.append("the primary address")
+        moved.append("the Message-ID it goes out with")
     if moved:
         # The one case in which the heavy work still runs inside the transaction, for a message
         # that was prepared: worth a line. Nothing waits for a slot here.
@@ -3008,8 +3147,10 @@ def send_draft(
     compose the rule sends the commit recorded after it (``compose_routes``). Here the caller
     commits the session and then composes them: ``pendingsend.compose_pending_sends`` finds them on
     it."""
-    if already_sent(session, mailbox_id, data.compose_id):
-        return SendOutcome("already")
+    left = answered_before(session, mailbox_id, user_id, data, mid)
+    stop = after_save(left) if left is not None else None
+    if stop is not None:
+        return stop
     if not data.recipients:
         return SendOutcome("invalid", "Add at least one recipient.")
     saved = save_draft(
@@ -3051,13 +3192,3 @@ def send_draft(
     # finds them, as it does after any delivery).
     note_pending_sends(session, outcome.recorded)
     return outcome
-
-
-def sent_copy(session: Session, mailbox_id: int, compose_id: str) -> Item | None:
-    """The Sent copy of a compose (``None`` when it was not sent)."""
-    return _by_message_id(
-        session,
-        mailbox_id,
-        web_message_id(compose_id, primary_domain(session, mailbox_id)),
-        SpecialFolder.SENT,
-    )

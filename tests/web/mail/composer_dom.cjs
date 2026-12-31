@@ -539,6 +539,7 @@ function state() {
     loads,
     conflict: all(".compose-conflict").some(shown),
     gone: all(".compose-gone").some(shown),
+    bar: text(".compose-gone span"),
     question: all(".compose-dialog").some(shown),
     later: all(".compose-later").some(shown),
     refusal: text('[data-later="error"]'),

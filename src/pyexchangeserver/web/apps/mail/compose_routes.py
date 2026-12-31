@@ -15,7 +15,8 @@
                                 JSON
 ``POST /mail/compose/attach/remove``  ``mid``, ``number``, ``cn``; JSON
 ``POST /mail/compose/discard``  ``mid``, ``cn``: delete a draft made in this compose (Don't Save);
-                                ``204``, or ``409`` when it changed elsewhere and so was kept
+                                ``204``, or ``409`` when it changed elsewhere and so was kept, or
+                                the answer of a save when the message has gone or waits for its time
 
 Save and send take: ``compose_id`` (the page's, 16-64 hex), ``mid`` and ``cn`` (the draft and its
 change number once it exists; ``cn`` is checked: ``409`` and the current ``cn`` when the draft
@@ -33,13 +34,21 @@ a page whose last answer was lost comes with the change number from before its o
 is no conflict; a request that a later one has overtaken changes nothing. A page that was open
 before the server was updated sends neither, and is judged by ``cn`` alone.
 
-JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"sent": true`` when the message went, or
-had gone before; ``"note"`` when something the user should read came with the save), ``409
-{"conflict", "cn"}`` (and ``"mid"``, when the request named no draft), ``410 {"gone"}`` (the draft
-was deleted elsewhere: it is never made again from a request that names it, the page offers "Save
-as New Draft"), ``422 {"error"}``, ``413 {"error"}`` (an upload over the cap). What is refused
-after a save has stored the draft has ``mid``, ``cn`` and ``attachments`` beside its ``error``, and
-a forward that cannot take all of its files along the numbers of those in ``left_out``.
+JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"note"`` when something the user should
+read came with the save), ``409 {"conflict", "cn"}`` (and ``"mid"``, when the request named no
+draft), ``410 {"gone"}`` (the draft was deleted elsewhere: it is never made again from a request
+that names it, the page offers "Save as New Draft"), ``422 {"error"}``, ``413 {"error"}`` (an upload
+over the cap). What is refused after a save has stored the draft has ``mid``, ``cn`` and
+``attachments`` beside its ``error``, and a forward that cannot take all of its files along the
+numbers of those in ``left_out``.
+
+A message that went, or had gone before, is ``200 {"ok", "sent": true}``, and one that waits for its
+time ``200 {"ok", "scheduled": true, "when"}``. When it has other people, another subject or another
+text than the page holds now, the answer has ``earlier`` (``{"mid", "cn", "held", "attachments"}``
+of that message) and ``error``, which says so in words; Send and Send later are ``422`` then.
+``newer=1`` is how a page says that it was changed since a Send whose answer was lost. A save with
+``unhold=1`` brings the message ``mid`` that waits back to Drafts first, to be saved over. (A page
+that was open before the server was updated is told that a draft that waits is gone.)
 
 The recipients are bounded BEFORE they are parsed (``drafts.MAX_RECIPIENT_CHARS``) and parsed off
 the event loop, and so is the decoding of the urlencoded form itself (``MAX_FORM_BYTES``,
@@ -72,9 +81,10 @@ import re
 import tempfile
 import weakref
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
 
@@ -93,7 +103,8 @@ from . import drafts
 from .actions_routes import parse_id, parse_mids
 from .compose_views import compose_panel
 from .drafts import DraftData, DraftOutcome
-from .scheduled import already_scheduled, parse_when, schedule_draft
+from .model import AttachmentInfo
+from .scheduled import parse_when, schedule_draft, unhold
 
 if TYPE_CHECKING:
     from .routes import MailRoutes
@@ -240,10 +251,9 @@ def _json(payload: object, status: int = 200) -> web.Response:
     return web.json_response(payload, status=status)
 
 
-def _attachments(outcome: DraftOutcome) -> list[dict[str, object]]:
+def _attachments(files: Iterable[AttachmentInfo]) -> list[dict[str, object]]:
     return [
-        {"number": a.number, "name": a.name, "size": a.size, "type": a.content_type}
-        for a in outcome.attachments
+        {"number": a.number, "name": a.name, "size": a.size, "type": a.content_type} for a in files
     ]
 
 
@@ -252,7 +262,7 @@ def _draft(outcome: DraftOutcome) -> dict[str, object]:
     return {
         "mid": outcome.mid,
         "cn": outcome.change_number,
-        "attachments": _attachments(outcome),
+        "attachments": _attachments(outcome.attachments),
     }
 
 
@@ -265,9 +275,9 @@ def _refusal(error: str, saved: DraftOutcome | None) -> web.Response:
     return _json({"error": error or "That did not work.", **known}, 422)
 
 
-def _answer(outcome: DraftOutcome, *, unnamed: bool = False) -> web.Response:
+def _answer(outcome: DraftOutcome, *, unnamed: bool = False, when: str = "") -> web.Response:
     """``unnamed``: the request named no draft, so a conflict has to say which one there is (the
-    answer to the page's first save was lost)."""
+    answer to the page's first save was lost). ``when``: the time a ``held`` message waits for."""
     if outcome.status == "ok":
         return _json(
             {
@@ -276,14 +286,37 @@ def _answer(outcome: DraftOutcome, *, unnamed: bool = False) -> web.Response:
                 **({"note": outcome.note} if outcome.note else {}),
             }
         )
-    if outcome.status == "sent":
-        return _json({"ok": True, "sent": True})
+    if outcome.status in ("sent", "held"):
+        now = {"sent": True} if outcome.status == "sent" else {"scheduled": True, "when": when}
+        return _json({"ok": True, **now, **_earlier(outcome, when)})
     if outcome.status == "conflict":
         which = {"mid": outcome.mid} if unnamed else {}
         return _json({"conflict": True, "cn": outcome.change_number, **which}, 409)
     if outcome.status == "gone":
         return _json({"gone": True}, 410)
     return _refusal(outcome.error, outcome)
+
+
+def _earlier(outcome: DraftOutcome, when: str) -> dict[str, object]:
+    """What the answer says beside it when the message that has gone, or waits until ``when``, is an
+    earlier version of what the page holds: so in words, and which message that is, for its files to
+    be taken along into a new draft."""
+    became = outcome.became
+    if became is None or not became.earlier:
+        return {}
+    held = outcome.status == "held"
+    how = f"is scheduled for {when}" if held else "has gone"
+    version = {"mid": became.mid, "cn": became.change_number, "held": held}
+    return {
+        "error": f"An earlier version of this message {how}.",
+        "earlier": {**version, "attachments": _attachments(became.attachments)},
+    }
+
+
+def _with_files(draft: DraftOutcome) -> DraftOutcome:
+    """The ``draft`` as the answer to a request about one of its files: when it was sent, or waits
+    for its time, there is none to put a file in."""
+    return draft if draft.became is None else DraftOutcome("gone")
 
 
 def _parse_recipients(
@@ -432,6 +465,7 @@ class ComposeRoutes:
             return _json({"error": f"At most {drafts.MAX_RECIPIENTS} recipients."}, 422)
         body = await self.dbwork.compute(_clean_body, str(form.get("body", "")), key=info.id_hash)
         source, source_id = str(form.get("source", "")), form.get("source_id")
+        step = _Step.of(form)
         data = DraftData(
             compose_id=compose_id,
             sender=str(form.get("from", "")),
@@ -449,6 +483,9 @@ class ComposeRoutes:
             forward_from=parse_id(form.get("forward")),
             forward_keep=parse_mids(form.get("forward_keep")),
             unchanged=form.get("unchanged") == "1",
+            newer=form.get("newer") == "1",
+            knows_held=step.number > 0,
+            unhold=form.get("unhold") == "1",
             when=str(form.get("when", ""))[:40],
         )
         return (
@@ -457,7 +494,7 @@ class ComposeRoutes:
             parse_id(form.get("cn")),
             form.get("force") == "1",
             [*bad_to, *bad_cc, *bad_bcc],
-            _Step.of(form),
+            step,
         )
 
     async def post_save(self, request: web.Request) -> web.Response:
@@ -470,8 +507,10 @@ class ComposeRoutes:
             if turn.late:
                 outcome = await self._present(info, data.compose_id, mid, turn)
             else:
+                if data.unhold and mid is not None:
+                    cn = await self.dbwork.write(unhold, info.mailbox_id, mid, cn, key=info.id_hash)
                 outcome = await self._save_in_turn(info, data, turn, mid=mid, cn=cn, force=force)
-        return _answer(outcome, unnamed=mid is None)
+        return _answer(outcome, unnamed=mid is None, when=self._due(request, outcome))
 
     async def post_send(self, request: web.Request) -> web.Response:
         parsed = await self._data(request)
@@ -483,13 +522,18 @@ class ComposeRoutes:
         info = session_of(request)
         async with self._turn(info, step) as turn:
             outcome = await self._send(info, data, turn, mid=mid, cn=cn, force=force)
+        left = outcome.saved
+        if left is not None and left.became is not None:  # (it was no draft any more)
+            when = self._due(request, left)
+            earlier = _earlier(left, when)
+            return _json(earlier, 422) if earlier else _answer(left, when=when)
         if outcome.status in ("sent", "already"):
             return _json({"ok": True, "sent": True})
         if outcome.status == "invalid":
             return _refusal(outcome.error, outcome.saved)
-        which = outcome.saved.mid if outcome.saved is not None else None
-        left = DraftOutcome(outcome.status, which, outcome.change_number, outcome.error)
-        return _answer(left, unnamed=mid is None)
+        which = left.mid if left is not None else None
+        now = DraftOutcome(outcome.status, which, outcome.change_number, outcome.error)
+        return _answer(now, unnamed=mid is None)
 
     async def post_schedule(self, request: web.Request) -> web.Response:
         """Send later: save what the page holds, check that it can be sent, and hold it until the
@@ -510,6 +554,7 @@ class ComposeRoutes:
             return _json({"error": REFUSALS[refused.code]}, 422)
         if not data.recipients:
             return _json({"error": "Add at least one recipient."}, 422)
+        data = replace(data, knows_held=True)  # (whoever asks for it knows what it is)
         info = session_of(request)
         assert info.mailbox_id is not None
         key = info.id_hash
@@ -518,31 +563,20 @@ class ComposeRoutes:
             lock = self._send_locks[(info.mailbox_id, data.compose_id)] = asyncio.Lock()
         # (one at a time per compose, as a Send is)
         async with self._turn(info, step) as turn, lock:
-            held_at = await self.dbwork.read(
-                already_scheduled, info.mailbox_id, data.compose_id, key=key
+            left = await self.dbwork.read(
+                drafts.answered_before, info.mailbox_id, info.user_id, data, mid, key=key
             )
-            if held_at is not None:  # (held already: the answer the first press got)
-                return _json(
-                    {
-                        "ok": True,
-                        "scheduled": True,
-                        "when": long_date(held_at, zone, clock=request_prefs(request).clock),
-                    }
-                )
-            if await self.dbwork.read(
-                drafts.already_sent, info.mailbox_id, data.compose_id, key=key
-            ):
-                return _json({"error": "This message was sent already."}, 422)
+            if left is not None:
+                return await self._schedule_again(request, info, left, due)
             if turn.late:
                 draft = await self._present(info, data.compose_id, mid, turn)
                 return _refusal("This message was not scheduled. Try again.", draft)
             saved = await self._save_in_turn(
                 info, data, turn, mid=mid, cn=cn, force=force, sending=True
             )
-            stop = drafts.after_save(saved)
-            if stop is not None:
-                if stop.status in ("sent", "already"):
-                    return _json({"error": "This message was sent already."}, 422)
+            if saved.became is not None:
+                return await self._schedule_again(request, info, saved, due)
+            if saved.status != "ok":
                 return _answer(saved, unnamed=mid is None)
             assert saved.mid is not None
             slot = LargeMessageSlot()
@@ -559,7 +593,13 @@ class ComposeRoutes:
                 )
             del checked
             held = await self.dbwork.write(
-                schedule_draft, info.mailbox_id, saved.mid, due, config=self.config, key=key
+                schedule_draft,
+                info.mailbox_id,
+                saved.mid,
+                due,
+                compose_id=data.compose_id,
+                config=self.config,
+                key=key,
             )
             if held.status == "ok":
                 turn.wrote(None, None)
@@ -567,13 +607,44 @@ class ComposeRoutes:
             return _refusal(held.error, saved)
         if held.status != "ok":
             return _answer(DraftOutcome(held.status, None, None, held.error))
-        return _json(
-            {
-                "ok": True,
-                "scheduled": True,
-                "when": long_date(due, zone, clock=request_prefs(request).clock),
-            }
-        )
+        return self._scheduled(request, due)
+
+    async def _schedule_again(
+        self, request: web.Request, info: SessionInfo, left: DraftOutcome, due: datetime
+    ) -> web.Response:
+        """The answer to Send later for a message that is no draft any more (a second press, a retry
+        after an answer that was lost, another tab). It is held once, as a Send sends once: one that
+        waits already, and says what the page holds, waits until ``due`` from now on."""
+        assert left.became is not None
+        earlier = _earlier(left, self._due(request, left))
+        if earlier:
+            return _json(earlier, 422)
+        if left.status == "sent":
+            return _json({"error": "This message was sent already.", "sent": True}, 422)
+        if left.became.due != due:
+            held = await self.dbwork.write(
+                schedule_draft,
+                info.mailbox_id,
+                left.became.mid,
+                due,
+                config=self.config,
+                key=info.id_hash,
+            )
+            if held.status != "ok":  # (its time came, or somebody cancelled it, a moment ago)
+                return _refusal(held.error or "This message was not scheduled. Try again.", None)
+        return self._scheduled(request, due)
+
+    def _due(self, request: web.Request, outcome: DraftOutcome) -> str:
+        """The time a message waits for, as its user reads a time ("" for any other)."""
+        due = outcome.became.due if outcome.became is not None else None
+        return "" if due is None else self._read_as(request, due)
+
+    @staticmethod
+    def _read_as(request: web.Request, due: datetime) -> str:
+        return long_date(due, request_zone(request), clock=request_prefs(request).clock)
+
+    def _scheduled(self, request: web.Request, due: datetime) -> web.Response:
+        return _json({"ok": True, "scheduled": True, "when": self._read_as(request, due)})
 
     async def _save_in_turn(
         self,
@@ -706,8 +777,8 @@ class ComposeRoutes:
         commit are transactions of their own, with seconds of preparation between them for a large
         message, a second press that ran beside the first would find the draft changed by the
         first's save and answer a conflict, and would prepare the message a second time. So it
-        waits its turn here, and is answered "already". (The commit still checks for the Sent copy
-        first, which is what keeps a Send from ever being made twice.)"""
+        waits its turn here, and is answered "already". (The commit looks for the draft again, which
+        the first Send has deleted: that is what keeps a Send from ever being made twice.)"""
         assert info.mailbox_id is not None
         key = info.id_hash
         lock = self._send_locks.get((info.mailbox_id, data.compose_id))
@@ -732,8 +803,12 @@ class ComposeRoutes:
         the step after it that composes the rule sends the commit recorded, which run on different
         executor threads, and given back whatever way the request ends."""
         assert info.mailbox_id is not None
-        if await self.dbwork.read(drafts.already_sent, info.mailbox_id, data.compose_id, key=key):
-            return drafts.SendOutcome("already")
+        left = await self.dbwork.read(
+            drafts.answered_before, info.mailbox_id, info.user_id, data, mid, key=key
+        )
+        stop = drafts.after_save(left) if left is not None else None
+        if stop is not None:
+            return stop
         if turn.late:
             draft = await self._present(info, data.compose_id, mid, turn)
             error = "This message was not sent. Press Send again."
@@ -745,13 +820,13 @@ class ComposeRoutes:
         )
         stop = drafts.after_save(saved)
         if stop is not None:
-            return replace(stop, saved=saved)
+            return stop
         assert saved.mid is not None
         slot = LargeMessageSlot()
         try:
             prepared = await self._prepare(info, data, saved.mid, slot)
             if isinstance(prepared, drafts.SendOutcome):
-                return replace(prepared, saved=saved)
+                return replace(prepared, saved=prepared.saved or saved)
             outcome = await self.dbwork.write(
                 drafts.commit_web_send,
                 info.mailbox_id,
@@ -775,7 +850,7 @@ class ComposeRoutes:
                 # goes with them, and the outcome that is returned (and that this frame holds when
                 # the slot is given back) is the answer and no more.
                 outcome = replace(outcome, recorded=())
-            return replace(outcome, saved=saved)
+            return replace(outcome, saved=outcome.saved or saved)
         finally:
             slot.release()
 
@@ -835,7 +910,7 @@ class ComposeRoutes:
                     draft = await self._present(info, compose_id, mid, turn)
                     if draft.status == "ok" and not turn.repeated:
                         return _refusal("That file came too late. Attach it again.", draft)
-                    return _answer(draft)
+                    return _answer(_with_files(draft))
                 outcome = await self._attach(
                     info,
                     mid,
@@ -967,7 +1042,7 @@ class ComposeRoutes:
         async with self._turn(info, _Step.of(form)) as turn:
             if turn.late:
                 compose_id = str(form.get("compose_id", ""))
-                return _answer(await self._present(info, compose_id, mid, turn))
+                return _answer(_with_files(await self._present(info, compose_id, mid, turn)))
             known = turn.change_number(mid, parse_id(form.get("cn")))
             outcome = await self._remove(info, mid, number, known)
             if outcome.status == "ok":
@@ -1022,10 +1097,13 @@ class ComposeRoutes:
             if await self.dbwork.write(drafts.discard_draft, info.mailbox_id, mid, known, key=key):
                 turn.wrote(mid, None)
                 return web.Response(status=204)
+            compose_id = str(form.get("compose_id", ""))
             left = await self.dbwork.read(
-                drafts.draft_state, info.mailbox_id, "", mid, known, key=key
+                drafts.draft_state, info.mailbox_id, compose_id, mid, known, key=key
             )
-        return _answer(left) if left.status == "conflict" else web.Response(status=204)
+        if left.status == "conflict" or left.became is not None:
+            return _answer(left, when=self._due(request, left))
+        return web.Response(status=204)
 
     def routes(self) -> list[web.RouteDef]:
         return [

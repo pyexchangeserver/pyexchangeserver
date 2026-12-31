@@ -37,6 +37,11 @@ Open **Scheduled** (`/mail/scheduled`) in the account that scheduled the message
 scheduling again, the message stays in Drafts. If the send has already gone through,
 webmail tells you it’s too late to cancel. Check Sent Items before sending another copy.
 
+**If the connection drops while you schedule,** choose **Schedule** again. The message is
+scheduled once, for the time you chose last. If you have changed the text since, webmail
+tells you that an earlier version is scheduled. **Cancel sending** then puts what you
+have written in its place, as a draft.
+
 ### Times and limits
 
 | Setting | What it means for you |

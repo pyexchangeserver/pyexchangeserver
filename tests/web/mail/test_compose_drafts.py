@@ -104,9 +104,10 @@ def drafted(mail: Mail, kind: str, body: bytes, **headers: str) -> int:
 
 def release(harness: WebHarness) -> None:
     """The time of the message that waits has come."""
+    waiting = select(OutboundMessage).where(OutboundMessage.state == "scheduled")
     with session_scope(harness.factory) as session:
-        row = session.scalars(select(OutboundMessage.id)).one()
-        due = session.get_one(OutboundMessage, row).next_attempt_at
+        held = session.scalars(waiting).one()
+        row, due = held.id, held.next_attempt_at
     assert due is not None and due > now_utc()
     steps = release_steps(harness.factory, harness.factory, row, now=due)
     assert run_blocking(steps) == "sent"
@@ -360,3 +361,53 @@ async def test_nobody_gets_an_unchanged_draft_who_is_not_in_the_panel(mail_web, 
             assert sorted(json.loads(row.envelope_to)) == ["carol@example.net", "dan@example.net"]
     else:
         assert stored(mail)[0]["to"] == ["carol@example.net"]
+
+
+# --------------------------------------------------------------------------------------------
+# Any other draft
+# --------------------------------------------------------------------------------------------
+
+PICTURE = part(
+    'image/png; name="house.png"',
+    b"the picture",
+    'Content-Disposition: inline; filename="house.png"',
+    "Content-Id: <house@phone.example>",
+)
+SHOWN = b'Content-Type: text/html\r\n\r\n<p>The house:</p><img src="cid:house@phone.example">\r\n'
+OTHERS = {
+    "both texts": boxed("multipart/alternative", PLAIN_TEXT, HTML_TEXT),
+    "a picture between texts": boxed("multipart/mixed", SHOWN, PICTURE, HTML_TEXT),
+    "plain text": ("text/plain; charset=utf-8", b"The price is 400.\r\n"),
+}
+
+
+@needs_page
+@HOW
+@pytest.mark.parametrize("which", OTHERS)
+async def test_a_draft_in_which_nothing_is_changed_goes_as_it_was_written(
+    mail_web, which, how
+) -> None:
+    """Opened to be read once more, and sent. A picture stands where it stood in the text, though
+    the editor cannot show it."""
+    harness, mail = mail_web
+    kind, body = OTHERS[which]
+    async with composer(harness, f"draft={drafted(mail, kind, body)}") as page:
+        assert page.notice == ""
+        assert page.attached == (["house.png"] if "picture" in which else [])
+        await finish(page, how, harness)
+    wire, as_sent = wire_of(harness)
+    assert str(wire["Message-ID"]).startswith("<web.") and "Jul 2026" not in wire["Date"]
+    if which == "a picture between texts":  # (its first text is given its plain text)
+        assert [p.get_content_type() for p in wire.walk()] == [
+            "multipart/mixed",
+            "multipart/alternative",
+            "text/plain",
+            "text/html",
+            "image/png",
+            "text/html",
+        ]
+        (picture,) = [p for p in wire.walk() if p.get_content_type() == "image/png"]
+        assert picture["Content-ID"] == "<house@phone.example>"
+        assert picture.get_content_disposition() == "inline"
+    else:
+        assert wire["Content-Type"] == kind and as_sent == body

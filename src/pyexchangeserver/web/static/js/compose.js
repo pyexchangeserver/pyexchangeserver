@@ -9,7 +9,9 @@
 // a lost answer does not mail twice; a save arriving after the send does not re-create the draft).
 // A draft changed elsewhere stays as it is there until the user has chosen "Keep mine" or "Reload".
 // A draft deleted elsewhere (410) is never made again by itself: the panel says so and offers
-// "Save as New Draft". The files it had went with it, and the list says so.
+// "Save as New Draft". The files it had went with it, and the list says so. The same when the
+// message has gone, or waits for its time, in an earlier version than the panel holds (an answer
+// that was lost, another window): its files are taken along from that one.
 //
 // Saves, uploads, removals, Send and Send later take turns (Compose.turn). A file that is not
 // attached although it was chosen keeps its line in the list, and Send stops and names it: what the
@@ -29,6 +31,8 @@
   const ADDRESS = /^[^@\s<>,;"()[\]\\]+@[^@\s<>,;"()[\]\\]+\.[^@\s<>,;"()[\]\\]{2,}$/;
   const FIELDS = ["to", "cc", "bcc"];
   const NOBODY = "Add at least one recipient.";
+  const RENEW = "Choose Save as New Draft first.";
+  const UNHOLD = "Choose Cancel sending or Save as New Draft first.";
 
   function csrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
@@ -62,8 +66,9 @@
     });
   }
 
-  // The name of one open panel. Two windows can have the same draft open, with the same compose_id.
-  function newPage() {
+  // A name that nothing else has: for an open panel (two windows can have the same draft open, with
+  // the same compose_id), and the compose_id of what becomes a message of its own.
+  function newId() {
     const bytes = window.crypto.getRandomValues(new Uint8Array(16));
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
@@ -141,7 +146,7 @@
       this.defaultTitle = panel.getAttribute("aria-label");
       this.form = panel.querySelector(".compose-form");
       this.composeId = panel.getAttribute("data-compose-id");
-      this.page = newPage();
+      this.page = newId();
       this.step = 0; // the number of the last request
       const mid = panel.getAttribute("data-mid");
       this.mid = mid ? parseInt(mid, 10) : null;
@@ -162,14 +167,18 @@
       this.job = null; // the one that runs
       this.sending = false; // from the press of Send or Schedule to its end
       this.posted = false; // and the request itself is out
-      this.postedAs = null; // the message as it went out with it
+      // The message as it went out with it, as long as nobody has said what became of that.
+      this.postedAs = null;
       this.closing = null; // the Close, Save that was chosen and waits for something
       this.closed = false;
       // The draft was changed elsewhere: nothing is saved until "Keep mine" or "Reload".
       this.conflict = false;
       this.mine = false; // "Keep mine" was chosen, and no save has got through since
-      // The draft was deleted (or sent) elsewhere: nothing is saved until "Save as New Draft".
-      this.gone = false;
+      // The draft was deleted elsewhere, or an earlier version of it has gone: nothing is saved
+      // until "Save as New Draft". What the panel says to somebody who tries, or "".
+      this.gone = "";
+      this.held = null; // the version of the message that waits for its time
+      this.unhold = false; // it is to be a draft again, with the next save
       this.lostFiles = 0;
       // An answer was lost: what the draft has now is not known until the next one.
       this.unsure = false;
@@ -236,9 +245,10 @@
       return JSON.stringify(this.values());
     }
 
-    // The message as the panel shows it, with the files that go along.
+    // The message as the panel shows it, with the files that go along, or wait to go up.
     shown() {
-      return JSON.stringify([this.text(), this.lines().filter(goesAlong).map(nameOf)]);
+      const files = this.lines().filter((line) => !line.hasAttribute("data-failed"));
+      return JSON.stringify([this.text(), files.map(nameOf)]);
     }
 
     // What is posted now may be what the draft has afterwards, also when the answer is lost or says
@@ -253,7 +263,7 @@
     // along with its first save. A draft that is gone has nothing.
     unsaved() {
       const files = this.mid === null && this.forwardKeep().join(",") !== this.initialKeep;
-      return this.gone || files || this.text() !== this.savedText;
+      return this.gone !== "" || files || this.text() !== this.savedText;
     }
 
     // Something is under way, or lost if the page goes now.
@@ -293,8 +303,14 @@
       const params = this.stamp();
       if (this.mine) {
         params.set("force", "1");
-      } else if (this.mid !== null && !this.unsure && !this.unsaved()) {
+      } else if (this.mid !== null && !this.unsaved()) {
         params.set("unchanged", "1"); // (what is stored goes out, as another program wrote it)
+      }
+      if (this.unhold) {
+        params.set("unhold", "1");
+      }
+      if (this.postedAs !== null && this.postedAs !== this.shown()) {
+        params.set("newer", "1"); // (than what may have gone already)
       }
       params.set("from", values.from);
       for (const field of FIELDS) {
@@ -494,12 +510,13 @@
 
     saved(answer, text) {
       const { status, json } = answer;
-      if (status === 200 && json.sent) {
-        this.finish("Message sent");
+      if (status === 200 && became(json) && !json.earlier) {
+        this.finish(became(json));
         return false;
       }
-      if (status === 200 && json.ok) {
+      if (status === 200 && json.ok && !json.earlier) {
         this.mine = false;
+        this.unhold = false;
         this.savedText = text;
         this.take(json);
         this.say(json.note ? "Draft saved. " + json.note : "Draft saved");
@@ -519,11 +536,14 @@
       this.showFiles(json.attachments || []);
       this.forwardFrom = null;
       this.unsure = false;
+      this.postedAs = null; // (it is a draft: nothing has gone)
       this.dropped = [];
     }
 
     failed({ status, json }) {
-      if (status === 409 && json.conflict) {
+      if (json.earlier) {
+        this.overtaken(json);
+      } else if (status === 409 && json.conflict) {
         this.conflict = true;
         this.mid = json.mid || this.mid; // (the answer to the first save may have been lost)
         this.clearTimer();
@@ -546,8 +566,7 @@
     // What the user has to choose before anything goes, or "".
     question() {
       if (this.gone) {
-        const deleted = "This draft was deleted elsewhere.";
-        return this.locked ? deleted : deleted + " Choose Save as New Draft first.";
+        return this.gone;
       }
       if (this.conflict) {
         return this.locked ? "Choose Reload first." : "Choose Keep mine or Reload first.";
@@ -569,42 +588,100 @@
     // would make a new message out of the fields alone, WITHOUT the files the panel listed, and
     // could mail it twice; so nothing goes until the user chooses "Save as New Draft".
     markGone() {
-      this.gone = true;
-      this.clearTimer();
-      this.leaving = [];
       for (const line of this.lines().filter(isAttached)) {
         this.fail(line, "deleted with the draft");
         this.lostFiles += 1;
       }
-      this.$(".compose-gone").hidden = false;
+      this.stop(
+        "This draft was deleted elsewhere." + (this.locked ? "" : " " + RENEW),
+        "This draft was deleted or sent on another device.",
+      );
       this.say(this.lostFiles ? "The attachments it had are gone with it." : "");
+    }
+
+    // An earlier version of the message has gone, or waits for its time. What is here can go as a
+    // message of its own; the files it has are taken along from that version, as from the original
+    // of a forward.
+    overtaken({ error, earlier }) {
+      this.dropped.push(...this.leaving.map(fileOf)); // (that version has them still)
+      if (this.mid !== null) {
+        const files = earlier.attachments.slice();
+        for (const line of this.lines().filter(goesAlong)) {
+          const at = files.findIndex((file) => shows(line, file));
+          if (at < 0) {
+            this.fail(line, "not attached");
+          } else {
+            line.removeAttribute("data-number");
+            line.setAttribute("data-forward-number", String(files.splice(at, 1)[0].number));
+          }
+        }
+        this.forwardFrom = earlier.mid;
+      }
+      this.mid = null;
+      this.cn = null;
+      this.unhold = false;
+      this.held = earlier.held ? earlier : null;
+      const cancel = this.$('[data-compose="unhold"]');
+      if (cancel) {
+        cancel.hidden = !earlier.held;
+      }
+      this.stop(this.locked ? error : earlier.held ? UNHOLD : RENEW, error);
+      this.say("");
+    }
+
+    // The version that waits does not go: it is a draft again, and what the panel holds takes its
+    // place there. (The answer shows which files it has.)
+    cancelSending() {
+      this.goOnWith(this.held.mid);
+      this.cn = this.held.cn;
+      this.unhold = true;
+      return this.turn("save", () => this.store(), true).then((ok) => {
+        if (ok && !this.closed) {
+          this.say("Draft saved. It is not scheduled any more.");
+        }
+        return ok;
+      });
+    }
+
+    // Nothing goes until the user has chosen: the bar says why, and the panel says ``first`` to
+    // whoever tries all the same.
+    stop(first, bar) {
+      this.gone = first;
+      this.clearTimer();
+      this.leaving = [];
+      this.$(".compose-gone span").textContent = bar;
+      this.$(".compose-gone").hidden = false;
     }
 
     // What the panel holds is to become a draft of its own.
     renew() {
-      this.gone = false;
+      this.goOnWith(null);
+      this.dropped = [];
+      this.composeId = newId();
+      this.panel.removeAttribute("data-mid");
+    }
+
+    // The question is answered, and the next save is of the draft ``mid``, or makes one (null).
+    goOnWith(mid) {
+      this.gone = "";
       this.$(".compose-gone").hidden = true;
-      this.mid = null;
+      this.mid = mid;
       this.cn = null;
       this.savedText = null;
       this.unsure = false;
-      this.dropped = [];
+      this.mine = false;
+      this.postedAs = null;
       this.lostFiles = 0;
       this.wanted = true;
       this.kept = true;
-      this.panel.removeAttribute("data-mid");
     }
 
     saveAsNew() {
       const lost = this.lostFiles;
       this.renew();
       return this.turn("save", () => this.store(), true).then((ok) => {
-        if (ok && !this.closed) {
-          this.say(
-            lost
-              ? "Saved as a new draft. Its attachments were not kept: attach them again."
-              : "Draft saved",
-          );
+        if (ok && lost && !this.closed) {
+          this.say("Saved as a new draft. Its attachments were not kept: attach them again.");
         }
         return ok;
       });
@@ -861,7 +938,7 @@
         this.turn("remove", () => this.takeOff(line));
       } else {
         // Not in the draft as far as this page knows: a forwarded file is simply not taken along.
-        this.dropped.push({ name: nameOf(line), size: sizeOf(line) });
+        this.dropped.push(fileOf(line));
         this.changed();
       }
     }
@@ -946,7 +1023,9 @@
       if (why()) {
         return { why: why() };
       }
-      if (this.unsure && (await this.store()) === null) {
+      // The same message may wait already, for another time: it is given the one chosen now.
+      const waits = extra.when !== undefined && this.postedAs === this.shown();
+      if (this.unsure && !waits && (await this.store()) === null) {
         return {}; // (what the draft has is still not known)
       }
       if (this.closed) {
@@ -958,11 +1037,12 @@
       if (why()) {
         return { why: why() };
       }
+      const params = this.body(extra);
       this.posted = true;
       this.postedAs = this.shown();
       this.posting();
       try {
-        return await post(url, this.body(extra), true);
+        return await post(url, params, true);
       } catch (error) {
         this.unsure = true;
         return {};
@@ -986,6 +1066,9 @@
         this.sending = false;
         if (!this.closed) {
           end(answer);
+        }
+        if (answer.json) {
+          this.postedAs = null; // (it is known what became of it)
         }
         return true;
       });
@@ -1014,8 +1097,8 @@
       const button = this.$('[data-compose="send"]');
       this.status("Sending…");
       const done = this.handOver("/mail/compose/send", {}, (answer) => {
-        if (answer.status === 200 && answer.json.sent) {
-          this.finish("Message sent");
+        if (answer.status === 200 && became(answer.json)) {
+          this.finish(became(answer.json));
           return;
         }
         button.disabled = false;
@@ -1071,7 +1154,11 @@
       this.status("Scheduling…");
       await this.handOver("/mail/compose/schedule", { when: when.value }, (answer) => {
         if (answer.status === 200 && answer.json.scheduled) {
-          this.finish("Scheduled for " + answer.json.when);
+          this.finish(became(answer.json));
+          return;
+        }
+        if (answer.json && answer.json.sent) {
+          this.finish("Not scheduled: the message was sent already");
           return;
         }
         this.status(answer.why || "");
@@ -1208,9 +1295,17 @@
 
     discard() {
       post("/mail/compose/discard", this.stamp(), true)
-        .then(({ status }) => {
-          if (status === 409 && window.mailUi) {
-            window.mailUi.toast("Kept in Drafts: it was changed on another device.", null);
+        .then(({ status, json }) => {
+          let text = "";
+          if (status === 409) {
+            text = "Kept in Drafts: it was changed on another device.";
+          } else if (json.sent) {
+            text = "The message was sent already.";
+          } else if (json.scheduled) {
+            text = "The message is scheduled for " + json.when + ".";
+          }
+          if (text && window.mailUi) {
+            window.mailUi.toast(text, null);
           }
         })
         .catch(() => {});
@@ -1406,6 +1501,9 @@
           break;
         case "savenew":
           this.saveAsNew();
+          break;
+        case "unhold":
+          this.cancelSending();
           break;
         case "reload":
           this.reload();
@@ -1657,6 +1755,14 @@
     }
   }
 
+  // What an answer says of a message that is no draft any more, or "".
+  function became(json) {
+    if (json.sent) {
+      return "Message sent";
+    }
+    return json.scheduled ? "Scheduled for " + json.when : "";
+  }
+
   // ---- the lines of the file list ---------------------------------------------------------------
 
   function element(tag, className, text) {
@@ -1676,6 +1782,10 @@
 
   function sizeOf(line) {
     return Number(line.getAttribute("data-size"));
+  }
+
+  function fileOf(line) {
+    return { name: nameOf(line), size: sizeOf(line) };
   }
 
   function isAttached(line) {

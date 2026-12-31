@@ -1742,7 +1742,8 @@ GOLDEN31: dict[tuple[str, str], str] = {
     # (again, since a forward says which files it cannot take along: its "note", nothing else)
     ("web: a reply and a forward", "edited"): "ac830a9e.04eabffb.9477fc3d",
     ("web: a reply and a forward", "sent"): "02ac36f3.6989ef2e.83fab7fc",
-    ("web: sent, discarded and gone", "edited"): "c556ded4.a502ebd4.fe392f07",
+    # (again, since a late save of another text is told that an earlier version has gone)
+    ("web: sent, discarded and gone", "edited"): "75963c8a.a502ebd4.fe392f07",
     ("web: a quarter of a megabyte and more", "edited"): "beab9cc4.09975c5e.a33aad29",
     ("web: a quarter of a megabyte and more", "sent"): "fdc901ad.6919ad06.4bc4f723",
 }

@@ -38,11 +38,11 @@ from ....scheduledsend import (
     NotScheduledError,
     ScheduleRefusedError,
     cancel,
-    deferred_time_of,
     hold,
+    is_held,
     list_scheduled,
 )
-from ....store import Folder, Item, Mailbox, SpecialFolder
+from ....store import Folder, Item, Mailbox, OutboundState, SpecialFolder
 from ...core.components.icons import icon
 from ...core.components.sheet import SheetSection, settings_sheet
 from ...core.dates import long_date
@@ -50,7 +50,7 @@ from ...core.render import redirect
 from ...core.security import CSRF_FIELD
 from ...core.sessions import request_prefs, request_zone, session_of
 from .actions_routes import parse_id
-from .drafts import finalize_for_send, find_draft, primary_domain, web_message_id
+from .drafts import finalize_for_send, find_draft, message_id_for
 
 if TYPE_CHECKING:
     from .routes import MailRoutes
@@ -89,12 +89,20 @@ def schedule_draft(
     mid: int,
     due: datetime,
     *,
+    compose_id: str = "",
     config: Config | None = None,
     now: datetime | None = None,
 ) -> Scheduled:
-    """Hold the draft ``mid`` of the mailbox until ``due`` (UTC), in the caller's transaction."""
+    """Hold the draft ``mid`` of the mailbox until ``due`` (UTC), in the caller's transaction. It is
+    given the Message-ID of its ``compose_id``, by which a second press finds it (a retry after an
+    answer that was lost) as long as it waits and when it has gone. A draft made on a phone or a Mac
+    has one of its own. A message that is held already gets the new time."""
     mailbox = session.get(Mailbox, mailbox_id)
     item = find_draft(session, mailbox_id, mid)
+    if item is not None and compose_id:
+        item.internet_message_id = message_id_for(session, compose_id, item)
+    if item is None:
+        item = _find_held(session, mailbox_id, mid)
     if mailbox is None or item is None:
         return Scheduled("gone")
     try:
@@ -114,21 +122,33 @@ def cancel_scheduled(session: Session, mailbox_id: int, row_id: int) -> tuple[st
     return "ok", item.mid if item is not None else None
 
 
-def already_scheduled(session: Session, mailbox_id: int, compose_id: str) -> datetime | None:
-    """When the compose ``compose_id`` is held to go out, if it is held already (a second press of
-    Schedule, a retry after a lost answer, another tab): a message is held once, as a Send sends
-    once. ``None`` when it is not held."""
-    message_id = web_message_id(compose_id, primary_domain(session, mailbox_id))
+def unhold(session: Session, mailbox_id: int, mid: int, change_number: int | None) -> int | None:
+    """Cancel the message ``mid`` that waits for its time, as :func:`cancel_scheduled` does, if it
+    is the one the page was told of (``change_number``): it is a draft again. Returns the change
+    number the draft has then, for the save that follows. When it has just gone out, or somebody
+    else has cancelled or changed it, that is the page's own number, and the save says so."""
+    item = _find_held(session, mailbox_id, mid)
+    if item is None or item.change_number != change_number:
+        return change_number
+    waiting = (h for h in list_scheduled(session, mailbox_id) if h.mid == mid)
+    row = next((h for h in waiting if h.state == OutboundState.SCHEDULED), None)
+    if row is None or cancel_scheduled(session, mailbox_id, row.row_id)[0] != "ok":
+        return change_number
+    return item.change_number
+
+
+def _find_held(session: Session, mailbox_id: int, mid: int) -> Item | None:
+    """The message ``mid`` if it is held for its time."""
     item = session.scalar(
         select(Item)
         .join(Folder, Folder.id == Item.folder_id)
         .where(
             Item.mailbox_id == mailbox_id,
-            Item.internet_message_id == message_id,
+            Item.mid == mid,
             Folder.special_role == SpecialFolder.OUTBOX.value,
         )
     )
-    return deferred_time_of(item) if item is not None else None
+    return item if item is not None and is_held(session, item) else None
 
 
 def scheduled_list(session: Session, mailbox_id: int) -> list[Held]:

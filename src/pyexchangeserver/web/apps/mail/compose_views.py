@@ -328,7 +328,12 @@ def compose_panel(
                 span["This draft was deleted or sent on another device."],
                 None
                 if locked
-                else button(".button", type="button", data_compose="savenew")["Save as New Draft"],
+                else [
+                    button(".button", type="button", data_compose="unhold", hidden=True)[
+                        "Cancel sending"
+                    ],
+                    button(".button", type="button", data_compose="savenew")["Save as New Draft"],
+                ],
             ],
             _compose_tools(locked=locked),
         ],

@@ -874,14 +874,14 @@ async def test_a_lost_answer_is_nobody_elses_change(mail_web, lost) -> None:
         await page.tick(31)
         assert not page.conflict
         files = {"upload": ["a.txt", "b.txt"], "removal": []}.get(lost, ["a.txt"])
-        if lost == "send":
-            assert page.toasts == ["Message sent without the last changes"]
+        if lost == "send":  # (the last changes are not in what went, and stay)
+            assert page.bar == "An earlier version of this message has gone."
+            assert page.open and page.html == MORE and page.toasts == []
         else:  # what the panel shows is what the draft has: the next answer told it
             assert page.attached == files == stored(mail)[0]["files"]
             assert len(page.files) == len(files) and page.status == "Draft saved"
             await page.press("send")
-            assert page.toasts == ["Message sent"]
-        assert not page.open
+            assert page.toasts == ["Message sent"] and not page.open
     assert len(sent(mail)) == 1 and sent(mail)[0]["files"] == files
 
 
@@ -902,14 +902,12 @@ async def test_a_message_that_went_although_nobody_said_so_is_found_out(mail_web
             await page.attach(("late.txt", b"late"))
         else:
             await page.take_off("b.txt")
-        assert not page.open and not page.gone
         assert page.steps[-2:] == ["send", "save"]
-        without = {
-            "send": "",
-            "attach": " without “late.txt”",
-            "take off": " without the last changes",
-        }
-        assert page.toasts == ["Message sent" + without[then]]
+        if then == "send":
+            assert page.toasts == ["Message sent"] and not page.open
+        else:
+            assert page.bar == "An earlier version of this message has gone."
+            assert page.open and page.toasts == []
     assert [message["files"] for message in sent(mail)] == [["a.txt", "b.txt"]]
     assert stored(mail) == []
 
