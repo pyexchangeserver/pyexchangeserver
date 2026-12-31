@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -363,6 +364,50 @@ async def test_client_reads_an_answer_to_its_end(tmp_path: Path, size: int) -> N
                 await client.call("journal")
         else:
             assert len((await client.call("journal"))["lines"]) == size // 104
+
+
+def _closing_unread(path: Path, answer: bytes) -> tuple[socket.socket, threading.Thread]:
+    """A helper's side that says ``answer`` as soon as a request begins to arrive, and closes
+    without having read it."""
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen(1)
+
+    def serve() -> None:
+        connection, _ = listener.accept()
+        with connection:
+            connection.recv(1, socket.MSG_PEEK)
+            connection.sendall(answer)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return listener, thread
+
+
+@pytest.mark.parametrize("size", [10, 2_000_000])
+async def test_client_hears_a_no_that_comes_before_the_request_was_read(
+    tmp_path: Path, size: int
+) -> None:
+    """The helper says no to an account that may not use it, and when too many ask at once, without
+    reading what they want. Closing then breaks the connection right behind the answer (for a long
+    request before all of it is sent), and the panel said that the helper was not running."""
+    path = tmp_path / "no.sock"
+    listener, thread = _closing_unread(path, b'{"ok":false,"error":"forbidden","message":"no"}\n')
+    with listener:
+        with pytest.raises(hc.HelperRefused) as exc:
+            await hc.HelperClient(str(path)).call("status", {"filler": "x" * size})
+        thread.join(10)
+    assert exc.value.code == "forbidden"
+
+
+@pytest.mark.parametrize("answer", [b"", b'{"ok":true,"da'])
+async def test_client_says_that_the_connection_broke(tmp_path: Path, answer: bytes) -> None:
+    path = tmp_path / "broke.sock"
+    listener, thread = _closing_unread(path, answer)
+    with listener:
+        with pytest.raises(hc.HelperUnavailable, match="the helper connection broke"):
+            await hc.HelperClient(str(path)).status()
+        thread.join(10)
 
 
 async def test_client_refusal_carries_the_code(served: Box, sock_path: Path) -> None:

@@ -21,8 +21,8 @@ state file; ``status()`` returns it as ``ServerStatus.restart``.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
+import socket
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -175,37 +175,38 @@ class HelperClient:
             raise HelperTimeout(f"the helper did not answer {verb} in {total:g} s") from None
 
     async def _exchange(self, payload: bytes) -> dict[str, Any]:
-        try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_unix_connection(self.socket_path), CONNECT_TIMEOUT
-            )
-        except FileNotFoundError:
-            raise HelperUnavailable(
-                f"the helper socket {self.socket_path} does not exist"
-            ) from None
-        except (ConnectionError, PermissionError, OSError, TimeoutError) as exc:
-            raise HelperUnavailable(f"cannot reach the helper ({type(exc).__name__})") from None
-        try:
-            writer.write(payload)
-            await writer.drain()
-            if writer.can_write_eof():
-                writer.write_eof()
+        loop = asyncio.get_running_loop()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.setblocking(False)
+            try:
+                await asyncio.wait_for(loop.sock_connect(sock, self.socket_path), CONNECT_TIMEOUT)
+            except FileNotFoundError:
+                raise HelperUnavailable(
+                    f"the helper socket {self.socket_path} does not exist"
+                ) from None
+            except (OSError, TimeoutError) as exc:
+                raise HelperUnavailable(f"cannot reach the helper ({type(exc).__name__})") from None
+            # The helper may say no and close without having read the request. Sending the rest of
+            # it or reading on then fails, and what it said counts all the same.
+            broke = ""
+            try:
+                await loop.sock_sendall(sock, payload)
+                sock.shutdown(socket.SHUT_WR)
+            except OSError as exc:
+                broke = f"the helper connection broke ({type(exc).__name__})"
             raw = bytearray()
-            # One read gives what has arrived so far; the helper closes when it has said it all.
-            while piece := await reader.read(MAX_REPLY_BYTES + 1 - len(raw)):
-                raw += piece
-        except (ConnectionError, OSError) as exc:
-            raise HelperUnavailable(f"the helper connection broke ({type(exc).__name__})") from None
-        finally:
-            writer.close()
-            with contextlib.suppress(ConnectionError, OSError):
-                await writer.wait_closed()
+            try:
+                # One read gives what has arrived so far; the helper closes when it has said it all.
+                while piece := await loop.sock_recv(sock, MAX_REPLY_BYTES + 1 - len(raw)):
+                    raw += piece
+            except OSError as exc:
+                broke = f"the helper connection broke ({type(exc).__name__})"
         if not raw or len(raw) > MAX_REPLY_BYTES:
-            raise HelperUnavailable("the helper sent no usable answer")
+            raise HelperUnavailable(broke or "the helper sent no usable answer")
         try:
             reply = json.loads(raw)
         except ValueError:
-            raise HelperUnavailable("the helper sent an answer that is not JSON") from None
+            raise HelperUnavailable(broke or "the helper sent an answer that is not JSON") from None
         if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
             raise HelperUnavailable("the helper sent an answer of the wrong shape")
         if not reply["ok"]:
