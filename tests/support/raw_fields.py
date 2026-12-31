@@ -17,6 +17,9 @@ MICROSOFT_365_ID = (
 AMAZON_SES_ID = (
     "<0100018c1a2b3c4d-5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9-000000@eu-west-1.amazonses.example>"
 )
+#: Desktop Outlook's for a sender whose address has a dot before the ``@`` (mary.jones@...): the
+#: standard library's strict reader ends it at the second one.
+OUTLOOK_ID = "<001601ca0e9b$e4b53100$ae1f9300$@jones@remote.example>"
 
 
 def raw_fields(raw: bytes, name: str) -> list[str]:

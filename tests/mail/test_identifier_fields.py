@@ -1,10 +1,11 @@
-"""The fields that hold identifiers: In-Reply-To, References, Content-ID and the like
+"""The fields that hold identifiers: Message-ID, In-Reply-To, References, Content-ID and the like
 (``IDENTIFIER_FIELDS`` of ``content/headerguard.py``).
 
 An answer joins its conversation at the other side when the id in it is the very id of the message
-it answers. The writers of the header guard, the standard library's and its own, made a word too
-long for a line of 78 characters into encoded words, and the ids of Microsoft 365, Outlook.com and
-Amazon SES are that long.
+it answers. Two things kept it from that. The writers of the header guard, the standard library's
+and its own, made a word too long for a line of 78 characters into encoded words, and the ids of
+Microsoft 365, Outlook.com and Amazon SES are that long. And the standard library's reader cuts a
+Message-ID at the first character it does not expect, so what was quoted was never sent.
 
 What is written is read here from the bytes, with nothing decoded (``raw_fields``): this server's
 own reader decodes encoded words, and has to go on doing so for the mail it stored.
@@ -27,10 +28,12 @@ from pyexchangeserver.content.headerguard import (
     parse_bytes,
 )
 from pyexchangeserver.content.mime import parse_message
-from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, raw_fields, raw_part_fields
+from pyexchangeserver.smtp.duplicates import message_id_of
+from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, OUTLOOK_ID, raw_fields, raw_part_fields
 
 POLICIES = [pytest.param(DEFAULT_POLICY, id="LF"), pytest.param(SMTP_POLICY, id="CRLF")]
 FIELDS = [
+    "Message-ID",
     "In-Reply-To",
     "References",
     "Resent-Message-ID",
@@ -87,9 +90,7 @@ def test_an_identifier_is_written_as_it_is(name: str, length: int, policy: Any) 
         pytest.param([identifier(82, n) for n in range(6)], id="six long, within 512 characters"),
         pytest.param([identifier(82, n) for n in range(7)], id="seven long, over 512 characters"),
         pytest.param([identifier(40 + n % 60, n) for n in range(200)], id="two hundred"),
-        pytest.param(
-            ["<1$2$@jones@remote.example>", "<a..b,c@[192.0.2.1]>", "<no-at-sign>"], id="odd ones"
-        ),
+        pytest.param([OUTLOOK_ID, "<a..b,c@[192.0.2.1]>", "<no-at-sign>"], id="odd ones"),
     ],
 )
 def test_references_name_every_message_of_the_thread(ids: list[str], policy: Any) -> None:
@@ -143,6 +144,9 @@ def test_no_line_break_or_nul_of_an_identifier_reaches_the_field() -> None:
     assert raw_fields(raw, "Bcc") == [] and b"\x00" not in raw
     assert "<a@b>" in raw_fields(raw, "References")[0]
     assert raw_fields(written_again("References", word), "References") == [word]
+    # (a Message-ID is the one field that is written raw beyond ASCII)
+    raw = composed("Message-ID", "=?utf-8?q?=3C7=00=40M=C3=9CLLER=3E?=")
+    assert raw_fields(raw, "Message-ID")[0].encode("latin-1").decode() == "<7 @M\u00dcLLER>"
 
 
 def test_an_identifier_beyond_ascii_does_not_hold_the_mail_back() -> None:
@@ -288,7 +292,89 @@ def test_a_signed_part_is_written_as_it_came() -> None:
     assert raw_fields(out, "In-Reply-To") == [MICROSOFT_365_ID]
 
 
-def test_the_fields_that_are_written_so() -> None:
+# --------------------------------------------------------------------------- #
+# The one reading of a Message-ID
+# --------------------------------------------------------------------------- #
+
+O1 = "<o1@remote.example>"
+MESSAGE_IDS = {
+    "plain": (O1, O1),
+    "Microsoft 365": (MICROSOFT_365_ID, MICROSOFT_365_ID),
+    "desktop Outlook, two at signs": (OUTLOOK_ID, OUTLOOK_ID),
+    "a blank behind": (f"{O1} ", O1),
+    "blanks and a tab behind": (f"{O1} \t ", O1),
+    "a comment behind": (f"{O1} (added by postmaster@remote.example)", O1),
+    "a comment without a blank": (f"{O1}(added)", O1),
+    "text behind": (f"{O1} junk", O1),
+    "a second id": (f"{O1} <o2@remote.example>", O1),
+    "on a line of its own": (f"\r\n {O1}", O1),
+    "a line of its own and a comment on the next": (f"\r\n {O1}\r\n\t(added)", O1),
+    "no at sign": ("<o1.remote.example>", "<o1.remote.example>"),
+    "characters no atom has": ("<a..b,c;d@remote.example>", "<a..b,c;d@remote.example>"),
+    "a quoted part": ('<"a(b"@remote.example>', '<"a(b"@remote.example>'),
+    "no angle brackets": ("o1@remote.example ", "o1@remote.example"),
+    "a blank inside": ("<17663 shop@www.shop.example>", "<17663 shop@www.shop.example>"),
+    "an angle bracket that never closes, and no machine": ("<o1", "<o1"),
+    "angle brackets alone": ("<<<", "<<<"),
+    "encoded by an old program": ("=?utf-8?q?=3Co1=40remote=2Eexample=3E?=", O1),
+    "the look of an encoded word inside": ("<o=?utf-8?q?1?=@x.example>",) * 2,
+    "one that is a line break": (
+        "<o=?utf-8?q?=0D=0A?=@x.example>",
+        "<o=?utf-8?b?IA==?=@x.example>",
+    ),
+    "nothing": ("", None),
+    "a word with nothing in it": ("=?utf-8?q??=", None),
+}
+
+
+@pytest.mark.parametrize("case", list(MESSAGE_IDS))
+def test_a_message_is_stored_and_looked_up_under_the_id_it_was_sent_with(case: str) -> None:
+    field, wanted = MESSAGE_IDS[case]
+    raw = f"From: carol@remote.example\r\nMessage-ID: {field}\r\n\r\ntext\r\n".encode()
+    assert parse_message(raw).internet_message_id == wanted  # (what the store is given)
+    assert message_id_of(raw) == wanted  # (what a second copy of it is looked up by)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "<o1@remote.example",
+        "<o1@remote.example >",
+        "\r\n <o1@remote.example",
+        "<o1@remote.example (added by postmaster@remote.example)",
+    ],
+)
+def test_an_id_that_has_lost_its_end_gets_one(field: str) -> None:
+    """Without it no answer could name the message, and each began a conversation of its own."""
+    raw = f"From: carol@remote.example\r\nMessage-ID: {field}\r\n\r\ntext\r\n".encode()
+    assert parse_message(raw).internet_message_id == O1
+    assert message_id_of(raw) == O1
+
+
+@pytest.mark.parametrize("case", list(MESSAGE_IDS))
+def test_an_answer_names_the_message_by_the_id_it_is_stored_under(case: str) -> None:
+    """Whatever ``<...>`` a Message-ID is stored as is what In-Reply-To and References are read as,
+    when they quote the field as it came."""
+    field, wanted = MESSAGE_IDS[case]
+    if wanted is None or message_id_tokens(wanted) != [wanted]:
+        return  # (not an identifier: nothing to look a message up by)
+    raw = f"In-Reply-To: {field}\r\nReferences: {field}\r\n\r\ntext\r\n".encode()
+    parsed = parse_message(raw)
+    assert message_id_tokens(parsed.in_reply_to)[0] == wanted
+    assert message_id_tokens(parsed.references)[0] == wanted
+
+
+def test_the_fields_and_the_id_of_no_text() -> None:
+    from pyexchangeserver.content.conversation import message_id
     from pyexchangeserver.content.headerguard import IDENTIFIER_FIELDS
 
     assert {name.lower() for name in FIELDS} == IDENTIFIER_FIELDS
+    assert message_id(None) is None and message_id("  \r\n ") is None
+
+
+def test_a_draft_that_is_composed_again_keeps_its_own_id() -> None:
+    """The Message-ID of a client's draft is carried over when its text is changed: the whole of
+    it, so that the message is stored under the id it has."""
+    raw = composed("Message-ID", OUTLOOK_ID)
+    assert raw_fields(raw, "Message-ID") == [OUTLOOK_ID]
+    assert str(parse_bytes(raw)["message-id"]) == OUTLOOK_ID

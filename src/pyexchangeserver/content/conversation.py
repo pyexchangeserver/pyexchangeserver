@@ -26,6 +26,8 @@ from datetime import datetime
 #: One identifier, with its angle brackets. One of more than 997 characters is none: a line of a
 #: message holds 998 at most (RFC 5322 section 2.1.1), and one that is folded begins with a blank.
 _MSGID_TOKEN = re.compile(r"<[^<>\s]{1,995}>")
+#: One that has lost its end: ``<17663@shop.example``, or a blank before the bracket that closes it.
+_MSGID_OPEN = re.compile(r"<[^<>\s@]+@[^<>\s]+")
 
 
 def conversation_guid(seed: str) -> bytes:
@@ -75,6 +77,22 @@ def child_index(parent_index: bytes, when: datetime, child_seed: str) -> bytes:
     word = delta_ft >> 18 if delta_ft < 2**49 else min(delta_ft >> 23, 2**31 - 1) | (1 << 31)
     tail = hashlib.sha256(child_seed.encode("utf-8")).digest()[0]
     return parent_index + word.to_bytes(4, "big") + bytes([tail])
+
+
+def message_id(text: str | None) -> str | None:
+    """The identifier a ``Message-ID`` field with this ``text`` gives its message: the first
+    ``<...>`` in it (one that is not closed is closed, or no answer could name the message), or the
+    text itself, trimmed, when it has none; None when it says nothing.
+
+    The one reading of it. A message is stored under this, a second copy of the message is looked
+    up by it (:mod:`~pyexchangeserver.smtp.duplicates`), and an answer names the message by it, as
+    :func:`message_id_tokens` reads the answer. White space and comments may stand behind the
+    identifier (RFC 5322 section 3.6.4) and are no part of it."""
+    text = (text or "").strip()
+    found = _MSGID_TOKEN.search(text)
+    if found is None and (begun := _MSGID_OPEN.match(text)) is not None:
+        found = _MSGID_TOKEN.match(f"{begun.group()}>")
+    return found.group() if found is not None else text or None
 
 
 def message_id_tokens(*header_values: str | None) -> list[str]:

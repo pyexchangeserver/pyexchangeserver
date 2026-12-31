@@ -29,13 +29,15 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ..content.headerguard import parse_headers
+from ..content.conversation import message_id
+from ..content.headerguard import message_id_cut_short, parse_headers
 from ..content.headers import (
     group_header_lines,
     header_block_bounds,
     header_group_name,
     split_header_lines,
 )
+from ..content.mime import defang_headers, header_section
 from ..store import Folder, Item, Mailbox, SpecialFolder
 
 logger = logging.getLogger(__name__)
@@ -68,12 +70,25 @@ _RECEIVED_ROLES = (SpecialFolder.INBOX.value, SpecialFolder.JUNK.value, SpecialF
 
 def message_id_of(content: bytes) -> str | None:
     """The Message-ID header exactly as the store keeps it (``<id@host>``), or None."""
+    return next(iter(message_ids_of(content)), None)
+
+
+def message_ids_of(content: bytes) -> tuple[str, ...]:
+    """The ids ``content`` may be stored under: its Message-ID as the store keeps it
+    (:func:`~pyexchangeserver.content.conversation.message_id`, of the headers as
+    :func:`~pyexchangeserver.content.mime.parse_message` reads them), then what a version up to
+    0.1.7 stored for the same field, where that is something else
+    (:func:`~pyexchangeserver.content.headerguard.message_id_cut_short`): a retry may follow a
+    first copy that such a version filed. Empty for a message with no id."""
     try:
-        header = parse_headers(content)["message-id"]
+        head = parse_headers(defang_headers(header_section(content)))
+        found = message_id(str(head["message-id"] or ""))
+        if found is None:
+            return ()
+        before = message_id_cut_short(head)
     except Exception:  # noqa: BLE001 - a header that cannot be read is a message with no id
-        return None
-    text = str(header).strip() if header else ""
-    return text or None
+        return ()
+    return tuple(dict.fromkeys(text for text in (found, before, before.strip()) if text))
 
 
 def content_digest(content: bytes) -> str:
@@ -114,7 +129,9 @@ class Fingerprint:
     def __init__(self, content: bytes) -> None:
         self._first = content
         self._rest: bytes | memoryview = b""
-        self.message_id = message_id_of(content)
+        #: what a copy of the message is looked up by (:func:`message_ids_of`)
+        self.message_ids = message_ids_of(content)
+        self.message_id = next(iter(self.message_ids), None)
         self._digest: str | None = None
 
     @classmethod
@@ -150,8 +167,7 @@ def already_delivered(
     now: datetime | None = None,
 ) -> bool:
     """Whether ``mailbox`` received this very message within :data:`DUPLICATE_WINDOW`."""
-    message_id = fingerprint.message_id
-    if message_id is None:
+    if not fingerprint.message_ids:
         return False  # nothing to recognise it by
     cutoff = (now or datetime.now(UTC)) - DUPLICATE_WINDOW
     held = session.scalars(
@@ -159,7 +175,7 @@ def already_delivered(
         .join(Folder, Item.folder_id == Folder.id)
         .where(
             Item.mailbox_id == mailbox.id,
-            Item.internet_message_id == message_id,
+            Item.internet_message_id.in_(fingerprint.message_ids),
             Item.created_at >= cutoff,
             or_(Folder.special_role.is_(None), Folder.special_role.in_(_RECEIVED_ROLES)),
         )

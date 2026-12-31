@@ -1567,16 +1567,12 @@ def test_the_classes_of_byte_difference() -> None:
     unreadable = _join([FROM, TO, b"Date: " + b"not a date " * 12, MID])
     new, old = both(unreadable)
     assert b"Date: " + b"not a date " * 12 in new and b"\r\nDate:\r\n" in old
-    # 6c. A Message-ID with no place to fold: the old way puts it on a line of its own, and it
-    # then reads as the running standard library reads a field whose value starts on a line of its
-    # own (3.12.16 and later: without the space the fold put in front; earlier: with it).
+    # 6c. A Message-ID with no place to fold, and no angle brackets. The old way once put it on a
+    # line of its own; since the policy writes every identifier as it is, both ways agree.
     odd_id = _join([FROM, TO, b"Message-ID: " + b"x" * 100])
     new, old = both(odd_id)
-    assert b"Message-ID: " + b"x" * 100 + b"\r\n" in new and b"Message-ID:\r\n x" in old
+    assert new == old and b"Message-ID: " + b"x" * 100 + b"\r\n" in new
     assert read(new)["internet_message_id"] == "x" * 100
-    stdlib_id = str(BytesParser().parsebytes(old)["Message-ID"])
-    assert stdlib_id.strip() == "x" * 100
-    assert read(old)["internet_message_id"] == stdlib_id
     # 7. A message with no blank line gets one from both, and the new way no more than that.
     new, old = both(CORPUS["a header block, no blank line, no final line end"])
     assert new == old and new.endswith(b"X-Added: 1\r\n\r\n")

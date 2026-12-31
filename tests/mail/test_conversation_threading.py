@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 
 from pyexchangeserver.content.conversation import (
@@ -28,7 +29,7 @@ from pyexchangeserver.store import (
     delete_item,
 )
 from pyexchangeserver.store.service import folder_by_role
-from raw_fields import MICROSOFT_365_ID
+from raw_fields import MICROSOFT_365_ID, OUTLOOK_ID
 
 FIXED = datetime(2026, 7, 17, 12, 0, tzinfo=UTC)
 
@@ -155,6 +156,31 @@ def test_deleted_parent_siblings_converge(session) -> None:
     assert reply3.conversation_id == reply2.conversation_id
 
 
+@pytest.mark.parametrize(
+    ("field", "ident"),
+    [
+        pytest.param("<p@x> ", "<p@x>", id="a blank behind"),
+        pytest.param("<p@x> (added by postmaster@x)", "<p@x>", id="a comment behind"),
+        pytest.param("\r\n <p@x>\t", "<p@x>", id="folded, a tab behind"),
+        pytest.param(OUTLOOK_ID, OUTLOOK_ID, id="desktop Outlook, two at signs"),
+    ],
+)
+def test_an_answer_finds_a_message_however_its_id_is_written(session, field, ident) -> None:
+    """The id was stored with the blank or the comment behind it, or without its end, and whoever
+    answered named the id itself: the message stood in a conversation of its own."""
+    box = _mailbox(session, "alice@example.com")
+    parent = _deliver(session, box, _mail(field))
+    assert parent.internet_message_id == ident
+    answer = _deliver(session, box, _mail("<r1@x>", in_reply_to=ident, references=ident))
+    mine = _deliver(session, box, _mail("<r2@x>", in_reply_to=field), role=SpecialFolder.SENT)
+    assert answer.conversation_id == mine.conversation_id == parent.conversation_id
+    assert _index(answer)[: len(_index(parent))] == _index(parent)
+    # ... and it is the conversation of the answers that arrive where the message is not
+    other = _mailbox(session, "bob@example.com")
+    orphan = _deliver(session, other, _mail("<r3@x>", references=ident))
+    assert orphan.conversation_id == parent.conversation_id
+
+
 def test_an_answer_that_quotes_an_encoded_id_finds_the_message(session) -> None:
     """Versions up to 0.1.7 sent long ids as encoded words, and the answers to those mails quote
     them as they were."""
@@ -172,7 +198,8 @@ def test_trailing_whitespace_message_id_is_accepted_miss(session) -> None:
     box = _mailbox(session, "alice@example.com")
     inbox = folder_by_role(session, box.id, SpecialFolder.INBOX)
     assert inbox is not None
-    # Stored raw header keeps the trailing space, so the strict <p@x> token misses.
+    # A row of a version up to 0.1.7 keeps the trailing space of the header (delivery stores the
+    # id without it now), so the strict <p@x> token misses.
     parent = create_item(
         session,
         folder=inbox,

@@ -187,6 +187,29 @@ async def test_create_item_the_clients_retry_holds_one_message_not_two(ews: Fixt
     assert folder_subjects(factory, SpecialFolder.OUTBOX) == ["Once"]
 
 
+async def test_a_retry_finds_the_message_an_earlier_version_held(ews: Fixture) -> None:
+    """The first request was answered into the void and the server updated before the second. A
+    version up to 0.1.7 had stored the Message-ID cut at its second ``@``."""
+    factory, client = ews
+    c = make_client(client)
+    raw = draft_mime(subject="Once", to="carol@example.com")
+    raw = raw.replace(b"<draft-1@example.com>", b"<1$2$@jones@example.com>")
+    mime = base64.b64encode(raw).decode("ascii")
+    request = (
+        '<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:Message>'
+        f"<t:MimeContent>{mime}</t:MimeContent>{deferred_property(in_hours(5))}"
+        "</t:Message></m:Items></m:CreateItem>"
+    )
+    await c.call(request)
+    with session_scope(factory) as session:
+        (held,) = session.scalars(select(Item).where(Item.internet_message_id.is_not(None)))
+        assert held.internet_message_id == "<1$2$@jones@example.com>"
+        held.internet_message_id = "<1$2$@jones>"
+    await c.call(request)
+    assert folder_subjects(factory, SpecialFolder.OUTBOX) == ["Once"]
+    assert len(rows(factory)) == 1
+
+
 # --------------------------------------------------------------------------- #
 # SendItem and UpdateItem
 # --------------------------------------------------------------------------- #

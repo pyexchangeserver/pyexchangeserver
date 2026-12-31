@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 from email.message import EmailMessage
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -39,7 +40,7 @@ from pyexchangeserver.store import (
     user_by_address,
 )
 from pyexchangeserver.store.service import folder_by_role
-from raw_fields import MICROSOFT_365_ID, raw_fields
+from raw_fields import MICROSOFT_365_ID, OUTLOOK_ID, raw_fields
 
 OWNER = "alice@example.com"
 OWNER_ALIAS = "ali@example.com"
@@ -427,16 +428,27 @@ def test_reply_headers_text_body(session: Session) -> None:
     assert reply.get_content_type() == "text/plain"
 
 
-def test_the_reply_names_the_very_id_of_the_message(session: Session) -> None:
+@pytest.mark.parametrize(
+    ("field", "ident"),
+    [
+        pytest.param(MICROSOFT_365_ID, MICROSOFT_365_ID, id="Microsoft 365"),
+        pytest.param(OUTLOOK_ID, OUTLOOK_ID, id="desktop Outlook, two at signs"),
+        pytest.param("<a@remote.example> (added)", "<a@remote.example>", id="a comment behind"),
+        pytest.param("<17 shop@remote.example>", "<17 shop@remote.example>", id="a blank inside"),
+    ],
+)
+def test_the_reply_names_the_very_id_of_the_message(
+    session: Session, field: str, ident: str
+) -> None:
     """Compared as it stands in the bytes, where a long id was encoded words that no other mail
     program takes for one."""
     _setup(session)
     _enable(session)
     raw = _mail(message_id="<stand-in@remote.example>")
-    _run(session, raw.replace(b"<stand-in@remote.example>", MICROSOFT_365_ID.encode()))
+    _run(session, raw.replace(b"<stand-in@remote.example>", field.encode()))
     reply = _outbound(session)[0].mime_blob
-    assert raw_fields(reply, "In-Reply-To") == [MICROSOFT_365_ID]
-    assert raw_fields(reply, "References") == [MICROSOFT_365_ID]
+    assert raw_fields(reply, "In-Reply-To") == [ident]
+    assert raw_fields(reply, "References") == [ident]
 
 
 def test_reply_html_body_type(session: Session) -> None:

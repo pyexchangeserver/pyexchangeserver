@@ -118,6 +118,8 @@ class MessageFingerprint:
 
     message_id: str
     content: str
+    #: what else a row of an earlier version may call it (:func:`~.duplicates.message_ids_of`)
+    earlier_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +130,8 @@ class SendKey:
 
     message_id: str
     digest: str
+    #: looked for beside ``message_id``, and never recorded
+    earlier_ids: tuple[str, ...] = ()
 
 
 class AlreadySentError(Exception):
@@ -159,7 +163,7 @@ def fingerprint_of(raw: bytes) -> MessageFingerprint | None:
         found = Fingerprint(raw)
         if found.message_id is None:
             return None
-        return MessageFingerprint(found.message_id, found.digest)
+        return MessageFingerprint(found.message_id, found.digest, found.message_ids[1:])
     except Exception:  # noqa: BLE001 - a key is for a retry; the send it belongs to is made
         logger.warning(
             "a message could not be fingerprinted; it is sent with no key", exc_info=True
@@ -175,7 +179,7 @@ def key_of(fingerprint: MessageFingerprint, envelope: Iterable[str]) -> SendKey:
     digest.update(b"\0" + fingerprint.content.encode("ascii"))
     for person in people:
         digest.update(b"\0" + person.encode("utf-8", "surrogatepass"))
-    return SendKey(fingerprint.message_id, digest.hexdigest())
+    return SendKey(fingerprint.message_id, digest.hexdigest(), fingerprint.earlier_ids)
 
 
 def previous_send(
@@ -194,7 +198,7 @@ def previous_send(
         select(OutboundMessage.id)
         .where(
             OutboundMessage.mailbox_id == mailbox.id,
-            OutboundMessage.internet_message_id == key.message_id,
+            OutboundMessage.internet_message_id.in_((key.message_id, *key.earlier_ids)),
             OutboundMessage.send_digest == key.digest,
             OutboundMessage.state != OutboundState.FAILED,
             OutboundMessage.created_at >= cutoff,

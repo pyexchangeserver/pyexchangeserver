@@ -41,7 +41,7 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.store.service import folder_by_role
-from raw_fields import MICROSOFT_365_ID, raw_fields
+from raw_fields import MICROSOFT_365_ID, OUTLOOK_ID, raw_fields
 
 Fixture = tuple[sessionmaker[Session], TestClient]
 
@@ -203,12 +203,18 @@ async def test_smartreply_with_references_relayed_unmodified(eas: Fixture) -> No
 
 
 @pytest.mark.parametrize("command", ["SmartReply", "SmartForward"])
-@pytest.mark.parametrize("ident", [pytest.param(MICROSOFT_365_ID, id="Microsoft 365")])
+@pytest.mark.parametrize(
+    "ident",
+    [
+        pytest.param(MICROSOFT_365_ID, id="Microsoft 365"),
+        pytest.param(OUTLOOK_ID, id="desktop Outlook, two at signs"),
+    ],
+)
 async def test_the_stamp_is_the_very_id_of_the_source(
     eas: Fixture, ident: str, command: str
 ) -> None:
-    """What goes to another server, compared as it stands in the bytes: an id that is too long for
-    a line went as encoded words."""
+    """What goes to another server, compared as it stands in the bytes. One id was too long for a
+    line and went as encoded words; the other was stored cut short, and nobody had sent it."""
     factory, client = eas
     source = _source_mime().replace(_SOURCE_MSGID.encode(), ident.encode())
     with session_scope(factory) as session:

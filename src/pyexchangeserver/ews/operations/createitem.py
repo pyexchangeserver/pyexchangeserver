@@ -155,7 +155,7 @@ import enum
 import hashlib
 import logging
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -250,6 +250,7 @@ from ...meetings import (
     reply_wanted,
 )
 from ...occurrences import UNPLACEABLE, series_of
+from ...smtp.duplicates import message_ids_of
 from ...smtp.sendkey import AlreadySentError, fingerprint_of
 from ...smtp.submission import (
     HUGE_SEND_BYTES,
@@ -2587,14 +2588,16 @@ def _file_item(
     return item
 
 
-def _held_already(ctx: EwsContext, outbox: Folder, message_id: str) -> bool:
-    """Whether a message with this Message-ID is held in the Outbox already (a client's retry)."""
+def _held_already(ctx: EwsContext, outbox: Folder, message_ids: Sequence[str]) -> bool:
+    """Whether a message with this Message-ID is held in the Outbox already (a client's retry).
+    ``message_ids`` are the forms it may be stored in
+    (:func:`~pyexchangeserver.smtp.duplicates.message_ids_of`)."""
     return (
         ctx.session.scalar(
             select(Item.id).where(
                 Item.mailbox_id == ctx.mailbox.id,
                 Item.folder_id == outbox.id,
-                Item.internet_message_id == message_id,
+                Item.internet_message_id.in_(message_ids),
             )
         )
         is not None
@@ -2718,9 +2721,9 @@ class _Messages:
         ready = self._prepare_here(position, child, "SaveOnly")
         if ready.refusal is not None:
             return response_message("CreateItem", "Error", ready.refusal, "<m:Items/>")
-        assert ready.reading is not None
-        message_id = ready.reading.parsed.internet_message_id
-        if message_id and _held_already(ctx, outbox, message_id):
+        assert ready.raw is not None
+        message_ids = message_ids_of(ready.raw)
+        if message_ids and _held_already(ctx, outbox, message_ids):
             # the client's retry of a message that is held already: answered as the first was
             return response_message("CreateItem", "Success", "NoError", "<m:Items/>")
         item = _file_item(ctx, ctx.mailbox, outbox, child, ready, unsent=True)

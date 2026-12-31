@@ -715,9 +715,10 @@ def header_corpus() -> dict[str, bytes]:
 #: what the code before the change (080f1e0: the whole MIME parsed for the headers, copied verbatim
 #: in a support module until 2026-11-07) answered, recorded from the new reader
 #: (equal to it, item by item, in the run that last held them to each other), boundaries made one.
-#: Recorded again on 2026-12-31 for four random messages of the 184: the blanks behind a References
-#: are no part of it. Every other field of every message is the same.
-GOLDEN_HEADERS = "418ebb1c255ee2a727500e48"
+#: Recorded again on 2026-12-31 for 16 random messages of the 184: their Message-ID is read to its
+#: end (it was ``<a@x.example> `` of ``<a@x.example> <b@x.example>``), and the blanks behind a
+#: Message-ID or a References are no part of it. Every other field of every message is the same.
+GOLDEN_HEADERS = "f06406ae212d9afe8f9b7e80"
 
 
 def _digest(value: object) -> str:

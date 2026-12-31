@@ -22,7 +22,7 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.web.apps.mail import drafts
-from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, raw_fields
+from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, OUTLOOK_ID, raw_fields
 
 from .helpers import Mail, mids_in
 from .test_compose import form, post, stored_draft
@@ -81,6 +81,7 @@ def conversation_of(mail: Mail, mid: int) -> str | None:
     [
         pytest.param(MICROSOFT_365_ID, id="Microsoft 365"),
         pytest.param(AMAZON_SES_ID, id="Amazon SES"),
+        pytest.param(OUTLOOK_ID, id="desktop Outlook, two at signs"),
         pytest.param("<short@remote.example>", id="short"),
     ],
 )

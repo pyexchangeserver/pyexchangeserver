@@ -522,6 +522,69 @@ async def test_a_retried_delivery_is_filed_once(factory: sessionmaker[Session]) 
     assert len(_inbox(factory)) == 1
 
 
+#: A Message-ID line as a mail may have it, and what a version up to 0.1.7 stored for it: the text
+#: the standard library's parser makes of the field.
+ODD_MESSAGE_IDS = {
+    "a blank behind": ("<odd-1@remote.example> ", "<odd-1@remote.example> "),
+    "a comment behind": ("<odd-1@remote.example> (added)", "<odd-1@remote.example> (added)"),
+    "folded, a blank behind": ("\r\n <odd-1@remote.example> ", "<odd-1@remote.example> "),
+    "two at signs": ("<1$2$@jones@remote.example>", "<1$2$@jones>"),
+    "a blank inside": ("<17 shop@remote.example>", "<17"),
+}
+
+
+def _odd_message(case: str) -> tuple[bytes, str]:
+    field, stored_before = ODD_MESSAGE_IDS[case]
+    content = _message(message_id="<stand-in@remote.example>")
+    return content.replace(b"<stand-in@remote.example>", field.encode()), stored_before
+
+
+@pytest.mark.parametrize("case", list(ODD_MESSAGE_IDS))
+async def test_a_retry_is_recognised_however_its_message_id_is_written(
+    factory: sessionmaker[Session], case: str
+) -> None:
+    """The id is stored and looked up by one reading of the field. A blank behind it was stored
+    and not looked for, so the retry of such a mail was filed a second time."""
+    handler = InboundHandler(factory)
+    content, _before = _odd_message(case)
+    for _ in range(2):
+        assert await _smtp(handler, content) == "250 Message accepted for delivery"
+    assert len(_inbox(factory)) == 1
+
+
+@pytest.mark.parametrize("case", list(ODD_MESSAGE_IDS))
+async def test_a_retry_of_a_message_an_earlier_version_filed_is_recognised(
+    factory: sessionmaker[Session], case: str
+) -> None:
+    """The sender's queue tries again after the server was updated: the first copy is stored under
+    what the old version made of the field, and is still found."""
+    handler = InboundHandler(factory)
+    content, before = _odd_message(case)
+    await _smtp(handler, content)
+    with session_scope(factory) as session:
+        (item,) = session.scalars(select(Item).where(Item.internet_message_id.is_not(None)))
+        item.internet_message_id = before
+    await _smtp(handler, content)
+    assert len(_inbox(factory)) == 1
+
+
+async def test_two_messages_whose_ids_were_cut_to_one_are_both_delivered(
+    factory: sessionmaker[Session],
+) -> None:
+    """What an earlier version stored can stand for more than one id: the content decides."""
+    handler = InboundHandler(factory)
+    for host in ("a.example", "b.example"):
+        content = (
+            f"From: {SENDER}\r\nTo: {OWNER}\r\nSubject: A question\r\n"
+            f"Message-ID: <17 shop@{host}>\r\n\r\nHello there\r\n"
+        )
+        await _smtp(handler, content.encode())
+        with session_scope(factory) as session:
+            for item in session.scalars(select(Item).where(Item.internet_message_id.is_not(None))):
+                item.internet_message_id = "<17"
+    assert len(_inbox(factory)) == 2
+
+
 async def test_a_retry_through_another_relay_is_still_the_same_message(
     factory: sessionmaker[Session],
 ) -> None:

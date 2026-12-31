@@ -44,7 +44,7 @@ from pyexchangeserver.store import (
     session_scope,
 )
 from pyexchangeserver.store.service import folder_by_role
-from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, raw_fields, raw_part_fields
+from raw_fields import AMAZON_SES_ID, MICROSOFT_365_ID, OUTLOOK_ID, raw_fields, raw_part_fields
 
 Fixture = tuple[sessionmaker[Session], TestClient]
 
@@ -1332,13 +1332,19 @@ async def raw_mime_of(c: EwsClient, item_id: str) -> bytes:
 
 
 @pytest.mark.parametrize("element", ["ReplyToItem", "ReplyAllToItem"])
-@pytest.mark.parametrize("ident", [pytest.param(MICROSOFT_365_ID, id="Microsoft 365")])
+@pytest.mark.parametrize(
+    "ident",
+    [
+        pytest.param(MICROSOFT_365_ID, id="Microsoft 365"),
+        pytest.param(OUTLOOK_ID, id="desktop Outlook, two at signs"),
+    ],
+)
 async def test_an_answer_names_the_very_id_of_the_message(
     ews: Fixture, element: str, ident: str
 ) -> None:
-    """Compared as it stands in the bytes: an id in encoded words reads well here and names nothing
-    in the other person's mail program. The draft is asked too: a Mac that goes on with it takes
-    the fields from its MIME."""
+    """Compared as it stands in the bytes: an id in encoded words, or one that is cut short, reads
+    well here and names nothing in the other person's mail program. The draft is asked too: a
+    Mac that goes on with it takes the fields from its MIME."""
     factory, client = ews
     c = make_client(client)
     mail = letter(
@@ -1407,7 +1413,7 @@ async def test_a_clients_draft_keeps_its_own_ids_when_it_is_edited(ews: Fixture)
     cid = f"{'picture-' * 10}1@example.com"
     mime = (
         f"From: {OWNER}\r\nTo: bob@example.net\r\nSubject: Re: Offer\r\n"
-        f"Message-ID: {AMAZON_SES_ID}\r\nIn-Reply-To: {MICROSOFT_365_ID}\r\n"
+        f"Message-ID: {OUTLOOK_ID}\r\nIn-Reply-To: {MICROSOFT_365_ID}\r\n"
         f"References: {AMAZON_SES_ID}\r\n {MICROSOFT_365_ID}\r\nThread-Index: {thread_index}\r\n"
         'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="R"\r\n\r\n'
         f'--R\r\nContent-Type: text/html\r\n\r\n<img src="cid:{cid}">\r\n--R\r\n'
@@ -1422,7 +1428,7 @@ async def test_a_clients_draft_keeps_its_own_ids_when_it_is_edited(ews: Fixture)
 
     wire = queued_bytes(factory)
     assert b"once more" in wire
-    assert raw_fields(wire, "Message-ID") == [AMAZON_SES_ID]
+    assert raw_fields(wire, "Message-ID") == [OUTLOOK_ID]
     assert raw_fields(wire, "In-Reply-To") == [MICROSOFT_365_ID]
     assert raw_fields(wire, "References") == [f"{AMAZON_SES_ID} {MICROSOFT_365_ID}"]
     assert raw_fields(wire, "Thread-Index") == [thread_index]

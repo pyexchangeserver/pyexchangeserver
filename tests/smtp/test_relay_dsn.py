@@ -51,7 +51,7 @@ from pyexchangeserver.store import (
     user_by_address,
 )
 from pyexchangeserver.store.service import folder_by_role
-from raw_fields import MICROSOFT_365_ID, raw_fields
+from raw_fields import MICROSOFT_365_ID, OUTLOOK_ID, raw_fields
 
 ALICE = "alice@example.com"
 
@@ -373,15 +373,16 @@ def test_the_dsn_is_a_three_part_multipart_report() -> None:
     assert dsn["In-Reply-To"] == "<orig@example.com>"
 
 
-def test_the_dsn_names_the_very_id_of_the_message() -> None:
+@pytest.mark.parametrize("ident", [MICROSOFT_365_ID, OUTLOOK_ID])
+def test_the_dsn_names_the_very_id_of_the_message(ident: str) -> None:
     """Compared as it stands in the bytes: the report is in the conversation of the mail it is
     about, and its last part returns the header block of that mail."""
-    original = _ORIGINAL.replace(b"<orig@example.com>", MICROSOFT_365_ID.encode())
+    original = _ORIGINAL.replace(b"<orig@example.com>", ident.encode())
     raw = build_dsn(original, sender=ALICE, failed=[("x@remote.example", "refused")])
     assert raw is not None
-    assert raw_fields(raw, "In-Reply-To") == [MICROSOFT_365_ID]
+    assert raw_fields(raw, "In-Reply-To") == [ident]
     returned = raw.partition(b"Content-Type: text/rfc822-headers")[2]
-    assert f"\nMessage-ID: {MICROSOFT_365_ID}\n".encode() in returned
+    assert f"\nMessage-ID: {ident}\n".encode() in returned
 
 
 def test_the_human_part_says_what_failed_to_whom_and_why() -> None:

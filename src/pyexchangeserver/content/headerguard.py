@@ -41,17 +41,16 @@ GIL held, the whole process -- for minutes. This module is the fix, in two layer
    for the caller's (:func:`address_header_is_clean`), never a recipient or an attachment silently
    lost, never a CR / LF / NUL in a written header, never an exception into delivery.
    ``tests/mail/test_header_guard_fidelity.py`` pins it. What is left different is a known
-   limitation (a malformed ``Message-ID`` is kept whole where the stdlib cuts it at the
-   first invalid character; junk inside ``<>`` is read as an address; ...). "Fails safe" is about
+   limitation (junk inside ``<>`` is read as an address; ...). "Fails safe" is about
    losing: a DAMAGED address element is read by the stdlib's own parser when the budget allows
    (that is main's reading) and otherwise by its first mailbox, so a recipient main keeps is kept
    -- but the reader can read MORE than main on junk (``a@x.t est`` is ``a@x.test`` to the legacy
    ``getaddresses``, ``a@x.t`` to main; ``\\Alice <a@x.test>`` is a recipient here and not there).
    Identity is the other way round: only a plain list is vouched for.
 
-   The fields of identifiers (:data:`IDENTIFIER_FIELDS`: ``References``, ``Content-ID``, ...) are
-   the linear reader's at every length, and are written by it: the stdlib encodes an identifier
-   that is too long for a line (:class:`_LinearIdentifiers`).
+   The fields of identifiers (:data:`IDENTIFIER_FIELDS`: ``Message-ID``, ``References``, ...) are
+   the linear reader's at every length, and are written by it: the stdlib cuts an identifier short
+   where it reads one and encodes it where it writes one (:class:`_LinearIdentifiers`).
 
    The cost: the stdlib reads at most :data:`STDLIB_READ_BUDGET` characters of header values per
    message (about 13 microseconds per character when idle, so at most ~0.4 s idle and a few
@@ -70,6 +69,7 @@ from __future__ import annotations
 import base64
 import binascii
 import bisect
+import contextlib
 import email.policy as stdlib_policy
 import importlib
 import io
@@ -1641,24 +1641,16 @@ class _LinearMimeVersion(_LinearHeader):
         return self._version
 
 
-class _LinearMessageId(_LinearHeader):
-    """``Message-ID``: the identifier as written."""
-
-    max_count = 1
-
-    @classmethod
-    def decode(cls, value: str) -> str:
-        return value.strip()
-
-
 class _LinearIdentifiers(_LinearHeader):
     """A field of identifiers (:data:`IDENTIFIER_FIELDS`), whatever its length. Whoever reads one
     compares it with the ids of the messages or files they have, so it must come and go as it is.
 
-    **Read** as the text of the field, a word that is an encoded word decoded. They have no place
-    here (RFC 2047 section 5), but this server used to write long ids that way, and so do others:
-    the drafts and Sent copies it stored hold them, and the answers to those mails quote them. What
-    looks like one inside an identifier is its text.
+    **Read** as the text of the field. The standard library cuts a ``Message-ID`` at the first
+    character its grammar does not expect (python/cpython#90550): desktop Outlook's
+    ``<...$@jones@example.org>`` became ``<...$@jones>``, which nobody had sent. A word that is an
+    encoded word is decoded. They have no place here (RFC 2047 section 5), but this server used to
+    write long ids that way, and so do others: the drafts and Sent copies it stored hold them, and
+    the answers to those mails quote them. What looks like one inside an identifier is its text.
 
     **Written** folded at white space alone (:func:`fold_identifiers`). A word that is too long
     for a line of 78 characters is made into encoded words by the standard library
@@ -1671,12 +1663,14 @@ class _LinearIdentifiers(_LinearHeader):
         return _NOT_WIRE.sub(" ", decode_unstructured(value, at_word_start=True)).strip()
 
     def fold(self, *, policy: EmailPolicy) -> str:
+        name: str = self.name  # ty: ignore[unresolved-attribute]
         return fold_identifiers(
-            self.name,  # ty: ignore[unresolved-attribute]
+            name,
             self.decode(self._raw),
             max_line_length=policy.max_line_length or 0,
             linesep=policy.linesep,
-            utf8=policy.utf8,
+            # (a message has to have its own id, so that one goes as it is even beyond ASCII)
+            utf8=policy.utf8 or name.lower() == "message-id",
         )
 
 
@@ -1870,6 +1864,19 @@ def header_addresses(message: Any, header: str) -> list[str]:
     return found
 
 
+def message_id_cut_short(message: Any) -> str:
+    """The ``Message-ID`` of ``message`` as the standard library reads it, which versions up to
+    0.1.7 stored: an identifier cut at the first character its grammar does not expect, with the
+    blanks and comments behind it. Only to find what those versions stored (a second copy of a
+    message comes within hours of the first); :class:`_LinearIdentifiers` reads what was sent."""
+    value = next((str(v) for n, v in message.raw_items() if n.lower() == "message-id"), "")
+    value = _unfold(value)
+    if len(value) <= LINEAR_READ_CHARS:
+        with contextlib.suppress(Exception):  # (``<<<`` is an IndexError in the parser)
+            return str(_STDLIB_REGISTRY("Message-ID", value))
+    return _sanitize(value).strip()
+
+
 def has_header(message: Any, name: str) -> bool:
     """Whether ``message`` carries a ``name`` field at all, readable or not (no parsing)."""
     lowered = name.lower()
@@ -1905,8 +1912,8 @@ _SHORT_HEADERS = frozenset({"mime-version", "content-transfer-encoding"})
 #: section 3.2.5), of a part (RFC 2045 section 7) and Exchange's of a conversation ([MS-OXCMAIL]
 #: 2.2.3.2.8). Read and written by :class:`_LinearIdentifiers` at every length.
 IDENTIFIER_FIELDS = frozenset(
-    {"in-reply-to", "references", "resent-message-id", "original-message-id", "content-id"}
-    | {"thread-index"}
+    {"message-id", "in-reply-to", "references", "resent-message-id", "original-message-id"}
+    | {"content-id", "thread-index"}
 )
 
 
@@ -1971,8 +1978,6 @@ class BoundedHeaderRegistry(HeaderRegistry):
             kind: type = _LinearAddresses
         elif lowered in _PARAMETER_HEADERS:
             kind = _LinearParameters
-        elif lowered == "message-id":
-            kind = _LinearMessageId
         elif lowered in IDENTIFIER_FIELDS:
             kind = _LinearContentId if lowered == "content-id" else _LinearIdentifiers
         elif lowered in _DATE_HEADERS:

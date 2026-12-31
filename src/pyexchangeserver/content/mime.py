@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..mailaddr import domain_a_label
+from .conversation import message_id
 from .headerblocks import head_end, straighten
 from .headerguard import (
     DEFAULT_POLICY,
@@ -1075,7 +1076,7 @@ def _fill_header_fields(result: ParsedMessage, message: Any, headers: Any) -> No
     result.cc = _addresses(headers, "cc")
     result.bcc = _addresses(headers, "bcc")
     result.reply_to = _addresses(headers, "reply-to")
-    result.internet_message_id = str(message["message-id"]) if message["message-id"] else None
+    result.internet_message_id = message_id(str(message["message-id"] or ""))
     result.references = str(message["references"]) if message["references"] else None
     result.in_reply_to = str(message["in-reply-to"]) if message["in-reply-to"] else None
     result.date_sent = None

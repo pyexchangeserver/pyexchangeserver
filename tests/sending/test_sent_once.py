@@ -1260,6 +1260,34 @@ def test_what_counts_as_a_previous_send(rig: Rig) -> None:
         assert previous_send(session, alice, key, now=moment) == made.id, "one still queued"
 
 
+@pytest.mark.parametrize(
+    ("field", "recorded_before"),
+    [
+        ("<1$2$@jones@example.com>", "<1$2$@jones>"),
+        ("<1@example.com> (sent by hand)", "<1@example.com> (sent by hand)"),
+    ],
+)
+def test_a_retry_of_a_send_an_earlier_version_recorded_is_the_same_send(
+    rig: Rig, field: str, recorded_before: str
+) -> None:
+    """A mail program that got no answer sends again after the server was updated. Versions up to
+    0.1.7 recorded what the standard library makes of the Message-ID (Outlook's with two ``@``
+    signs cut at the second): the key of the retry is found under that too."""
+    from pyexchangeserver.smtp.sendkey import AlreadySentError
+
+    with session_scope(rig.factory) as session:
+        alice = mailbox_of(session, ALICE)
+        raw = mail(message_id=field)
+        made = submission.commit_submission(session, alice, prepared(raw), save_to_sent=True)
+        assert made.internet_message_id == field.partition(" ")[0]
+        made.internet_message_id = recorded_before
+        session.flush()
+        with pytest.raises(AlreadySentError) as refused:
+            submission.commit_submission(session, alice, prepared(raw), save_to_sent=True)
+        assert refused.value.earlier == made.id
+    assert seen(rig) == Seen(rows=1, bob=1, sent=1)
+
+
 # --------------------------------------------------------------------------- #
 # 10. The migration that adds the record
 # --------------------------------------------------------------------------- #

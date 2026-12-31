@@ -48,6 +48,7 @@ import hashlib
 import itertools
 import quopri
 import random
+import re
 import tracemalloc
 from email.message import EmailMessage, Message
 from email.utils import parsedate_to_datetime
@@ -116,7 +117,10 @@ def old_parse_message(raw: bytes) -> ParsedMessage:
     result.cc = mime._addresses(headers, "cc")
     result.bcc = mime._addresses(headers, "bcc")
     result.reply_to = mime._addresses(headers, "reply-to")
-    result.internet_message_id = str(message["message-id"]) if message["message-id"] else None
+    # (not as it was: the identifier alone, the first ``<...>`` of the field, or its text)
+    ident = str(message["message-id"] or "").strip()
+    found = re.search(r"<[^<>\s]+>", ident)
+    result.internet_message_id = found.group() if found is not None else ident or None
     result.references = str(message["references"]) if message["references"] else None
     result.in_reply_to = str(message["in-reply-to"]) if message["in-reply-to"] else None
     if message["date"]:
