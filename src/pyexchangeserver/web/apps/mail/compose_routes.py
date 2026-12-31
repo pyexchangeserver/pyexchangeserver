@@ -31,8 +31,10 @@ Every request also says whose it is: ``page``, a random name that one open panel
 windows can have one draft open, with one ``compose_id``), and ``step``, the number of the request,
 counting up. With them the server knows a page's own writes from somebody else's (:class:`_Turn`):
 a page whose last answer was lost comes with the change number from before its own write, and that
-is no conflict; a request that a later one has overtaken changes nothing. A page that was open
-before the server was updated sends neither, and is judged by ``cn`` alone.
+is no conflict; a request that a later one has overtaken changes nothing. Only an upload may be
+overtaken, by the saves that say they went beside it (``upload``, the ``step`` of the upload that is
+still under way). A page that was open before the server was updated sends none of these, and is
+judged by ``cn`` alone.
 
 JSON answers: ``200 {"ok", "mid", "cn", "attachments"}`` (``"note"`` when something the user should
 read came with the save), ``409 {"conflict", "cn"}`` (and ``"mid"``, when the request named no
@@ -184,25 +186,32 @@ def _stated_type(text: str) -> str:
 @dataclass(frozen=True, slots=True)
 class _Step:
     """Which request this is: the ``number`` it has among those of the open panel ``page`` (0: the
-    page is from before the server was updated, and does not say)."""
+    page is from before the server was updated, and does not say), and the number of the ``upload``
+    that this save goes beside (0: none)."""
 
     page: str
     number: int
+    upload: int = 0
 
     @classmethod
     def of(cls, fields: Mapping[str, Any]) -> _Step:
         page, number = str(fields.get("page", "")), parse_id(fields.get("step"))
-        return cls(page, number) if number and drafts.COMPOSE_ID.match(page) else cls("", 0)
+        if not number or not drafts.COMPOSE_ID.match(page):
+            return cls("", 0)
+        return cls(page, number, parse_id(fields.get("upload")) or 0)
 
 
 @dataclass(frozen=True, slots=True)
 class _Written:
     """What a page did last: the number of the request, the draft, and the change number the draft
-    had after it (``None``: the draft is gone, sent or thrown away)."""
+    had after it (``None``: the draft is gone, sent or thrown away); the number of its last upload
+    that was ``stored``, and of the ``upload`` it still waits for, if that was a save beside one."""
 
     number: int
     mid: int | None
     change_number: int | None
+    stored: int = 0
+    upload: int = 0
 
 
 class _Turn:
@@ -221,12 +230,15 @@ class _Turn:
     @property
     def late(self) -> bool:
         """The draft has this request already (a browser repeats one when a connection breaks), or a
-        later one of the same page. It changes nothing: the user has gone on since."""
-        return self.last is not None and self._step.number <= self.last.number
+        later one of the same page. It changes nothing: the user has gone on since. (Not an upload
+        that was overtaken by what was typed beside it alone.)"""
+        last, number = self.last, self._step.number
+        return last is not None and number <= last.number and number != last.upload
 
     @property
     def repeated(self) -> bool:
-        return self.last is not None and self._step.number == self.last.number
+        last, number = self.last, self._step.number
+        return last is not None and number in (last.number, last.stored)
 
     def change_number(self, mid: int | None, posted: int | None) -> int | None:
         """The change number the draft must still have. The page's own last write counts as known to
@@ -237,11 +249,19 @@ class _Turn:
             return posted
         return max(posted or 0, last.change_number)
 
-    def wrote(self, mid: int | None, change_number: int | None) -> None:
-        """The draft has this request now."""
+    def wrote(self, mid: int | None, change_number: int | None, *, file: bool = False) -> None:
+        """The draft has this request now (``file``: an upload)."""
         if self._pages is None or self._key is None:
             return
-        self._pages[self._key] = _Written(self._step.number, mid, change_number)
+        step, last = self._step, self.last or _Written(0, None, None)
+        stored = step.number if file else last.stored
+        self._pages[self._key] = _Written(
+            max(step.number, last.number),
+            mid,
+            change_number,
+            stored=stored,
+            upload=step.upload if step.upload > stored else 0,
+        )
         self._pages.move_to_end(self._key)
         while len(self._pages) > MAX_PAGES:
             self._pages.popitem(last=False)
@@ -363,9 +383,9 @@ class ComposeRoutes:
     @asynccontextmanager
     async def _turn(self, info: SessionInfo, step: _Step) -> AsyncIterator[_Turn]:
         """The turn of one request of a page. The page sends them one after the other, but what it
-        saves when it is left goes beside what runs, and one it has given up can still be under
-        way: here they wait for each other, so that what a page wrote is known when its next
-        request is judged."""
+        saves during an upload, or when it is left, goes beside what runs, and one it has given up
+        can still be under way: here they wait for each other, so that what a page wrote is known
+        when its next request is judged."""
         assert info.mailbox_id is not None
         if not step.number:
             yield _Turn(step)
@@ -921,7 +941,7 @@ class ComposeRoutes:
                     cap=cap,
                 )
                 if outcome.status == "ok":
-                    turn.wrote(outcome.mid, outcome.change_number)
+                    turn.wrote(outcome.mid, outcome.change_number, file=True)
         return _answer(outcome)
 
     async def _attach(

@@ -600,6 +600,10 @@ const commands = {
   press({ selector }) {
     press(find(selector));
   },
+  // with a finger: the keyboard stays, and the focus where it is
+  tap({ selector }) {
+    click(find(selector));
+  },
   key({ selector, key: name, more }) {
     const el = selector ? find(selector) : active;
     focusOn(el);

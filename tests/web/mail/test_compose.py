@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import tracemalloc
+from typing import Any
 
 from aiohttp import FormData
 from lxml import html as lxml_html
@@ -435,6 +436,51 @@ async def test_a_request_that_comes_late_changes_nothing(mail_web) -> None:
     kept = await post(harness, "/mail/compose/attach/remove", off)
     assert [a["name"] for a in (await kept.json())["attachments"]] == ["once.txt"]
     assert [a[1] for a in stored_draft(mail)["attachments"]] == ["once.txt"]
+
+
+async def test_a_save_beside_an_upload_does_not_overtake_it(mail_web) -> None:
+    """The save says which upload is still under way. One that the page does not wait for any more
+    comes too late, and so does one that a later file has overtaken."""
+    harness, mail = mail_web
+    mid, known = await _begun(harness)
+
+    async def save(step: int, text: str, **more: Any) -> dict[str, Any]:
+        fields = form(page=PAGE, step=step, mid=mid, cn=known, body=f"<p>{text}</p>", **more)
+        answer = await post(harness, "/mail/compose/save", fields)
+        assert answer.status == 200, await answer.text()
+        return await answer.json()
+
+    async def upload(step: int, name: str) -> tuple[int, list[str]]:
+        fields = {"page": PAGE, "step": step, "mid": mid, "cn": known, "file_name": name}
+        parts = [_field_part(k, v) for k, v in fields.items()]
+        answer = await _multipart(harness, [*parts, _file_part(b"hello")])
+        return answer.status, [a["name"] for a in (await answer.json())["attachments"]]
+
+    await save(3, "Three", upload=2)
+    await save(5, "Five", upload=2)
+    await save(4, "Four", upload=2)
+    assert await upload(2, "two.txt") == (200, ["two.txt"])
+    await save(4, "Four, late", upload=2)
+    assert "Five" in stored_draft(mail)["body"]
+    await save(6, "Six", upload=2)  # (it was posted before the page had the answer)
+    assert await upload(2, "two.txt") == (200, ["two.txt"]), "the browser sent it twice"
+    await save(8, "Eight", upload=7)
+    await save(9, "Nine")  # (nothing of it had moved for a minute)
+    assert await upload(7, "seven.txt") == (422, ["two.txt"])
+    await save(12, "Twelve", upload=10)
+    assert await upload(11, "eleven.txt") == (422, ["two.txt"])
+    assert await upload(13, "thirteen.txt") == (200, ["two.txt", "thirteen.txt"])
+    assert await upload(10, "ten.txt") == (422, ["two.txt", "thirteen.txt"])
+    assert "Twelve" in stored_draft(mail)["body"]
+    # what somebody else wrote is no more expected by the upload than by the save
+    _written_elsewhere(mail, mid)
+    answer = await post(
+        harness, "/mail/compose/save", form(page=PAGE, step=15, mid=mid, cn=known, upload=14)
+    )
+    assert answer.status == 409
+    fields = {"page": PAGE, "step": 14, "mid": mid, "cn": known, "file_name": "fourteen.txt"}
+    parts = [_field_part(k, v) for k, v in fields.items()]
+    assert (await _multipart(harness, [*parts, _file_part(b"hello")])).status == 409
 
 
 async def test_a_late_answer_does_not_hand_on_what_somebody_else_wrote(mail_web) -> None:

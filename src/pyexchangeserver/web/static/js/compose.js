@@ -14,9 +14,10 @@
 // message has gone, or waits for its time, in an earlier version than the panel holds (an answer
 // that was lost, another window): its files are taken along from that one.
 //
-// Saves, uploads, removals, Send and Send later take turns (Compose.turn). A file that is not
-// attached although it was chosen keeps its line in the list, and Send stops and names it: what the
-// panel shows is what goes.
+// Saves, uploads, removals, Send and Send later take turns (Compose.turn), but for a save while a
+// file goes up, which may take minutes: it goes beside it. A file that is not attached although it
+// was chosen keeps its line in the list, and Send stops and names it: what the panel shows is what
+// goes.
 (function () {
   "use strict";
 
@@ -24,8 +25,10 @@
   const SAVE_EVERY_MS = 30000;
   const KEEPALIVE_LIMIT = 60000;
   // The next request waits for the answer to the one before it, so none is waited for without end:
-  // an answer this long, and an upload as long as something of it moves.
+  // an answer this long, after the time a long text takes on a slow line, and an upload as long as
+  // something of it moves.
   const ANSWER_MS = 120000;
+  const SLOW_LINE = 2; // (bytes in a millisecond)
   const STALL_MS = 60000;
   // What a job in the queue ends with when it has to be done again later.
   const AGAIN = {};
@@ -50,7 +53,7 @@
       const timer = window.setTimeout(() => {
         reject(new Error("no answer"));
         stop.abort();
-      }, ANSWER_MS);
+      }, ANSWER_MS + body.length / SLOW_LINE);
       fetch(url, {
         method: "POST",
         credentials: "same-origin",
@@ -167,6 +170,8 @@
       this.lastSaveAt = 0;
       this.jobs = []; // asked for, and not begun
       this.job = null; // the one that runs
+      this.beside = null; // the save that runs beside it while a file goes up, and ends before it
+      this.uploading = null; // that upload: the number of its request, and what breaks it off
       this.sending = false; // from the press of Send or Schedule to its end
       this.posted = false; // and the request itself is out
       // The message as it went out with it, as long as nobody has said what became of that.
@@ -179,16 +184,18 @@
       // The draft was deleted elsewhere, or an earlier version of it has gone: nothing is saved
       // until "Save as New Draft". What the panel says to somebody who tries, or "".
       this.gone = "";
+      this.asks = 0; // how often the panel has asked such a question, or got an answer to it
       this.held = null; // the version of the message that waits for its time
       this.unhold = false; // it is to be a draft again, with the next save
       this.lostFiles = 0;
-      // An answer was lost: what the draft has now is not known until the next one.
+      // An answer was lost: what the draft has now is not known before the answer to a request that
+      // was made after that, and so has a higher number than ``lost``.
       this.unsure = false;
+      this.lost = 0;
       // The draft was changed since an open message beside the list was shown.
       this.outdated = false;
       this.dropped = []; // files taken off the list that such a draft may have all the same
       this.leaving = []; // the lines of files that were taken off and are not gone yet
-      this.breakOff = null; // ends the upload that runs
       this.wanted = false; // a draft is to be made even if nothing was typed
       // "Don't Save" throws away a draft that was made here and never saved on request.
       this.kept = this.mid !== null;
@@ -305,6 +312,9 @@
     body(extra) {
       const values = this.values();
       const params = this.stamp();
+      if (this.uploading) {
+        params.set("upload", String(this.uploading.step)); // (this does not overtake it)
+      }
       if (this.mine) {
         params.set("force", "1");
       } else if (this.mid !== null && !this.unsaved()) {
@@ -349,6 +359,11 @@
       }
     }
 
+    // (a Close that waits for a file goes on saying "Saving…")
+    saySaved(note) {
+      this.say(this.closing ? "Saving…" : note ? "Draft saved. " + note : "Draft saved");
+    }
+
     refreshTitle() {
       const subject = this.$("#compose-subject").value.trim();
       const title = this.$("#compose-title");
@@ -369,10 +384,11 @@
     // -- one request at a time ------------------------------------------------------------------
 
     // Every request reads the draft and writes it, so they take turns, and each says what the panel
-    // holds when its turn comes. A save goes ``first``, before the files that wait. Send, Send
-    // later and Close with Save are "last": they go when nothing else waits. While the panel asks
-    // about a draft that was changed or deleted elsewhere nothing else goes, and the files that wait
-    // go on after the answer. The promise is that of what ``run`` ends with (false when it breaks).
+    // holds when its turn comes. A save goes ``first``, before the files that wait, and beside one
+    // that is going up. Send, Send later and Close with Save are "last": they go when nothing else
+    // waits. While the panel asks about a draft that was changed or deleted elsewhere nothing else
+    // goes, and the files that wait go on after the answer. The promise is that of what ``run`` ends
+    // with (false when it breaks).
     turn(kind, run, first) {
       const job = { kind, run };
       job.done = new Promise((resolve) => {
@@ -383,28 +399,48 @@
       return job.done;
     }
 
+    // A turn when nothing else waits. That may take minutes while a file goes up: what the panel
+    // holds is saved meanwhile.
+    atLast(run) {
+      const done = this.turn("last", run);
+      if (this.uploading) {
+        this.save();
+      }
+      return done;
+    }
+
     // Whether anything stands before a "last" one.
     waiting() {
       return this.jobs.some((job) => job.kind !== "last");
     }
 
     next() {
-      if (this.job !== null || this.closed) {
+      const asking = this.question() !== "";
+      if (this.closed || this.beside !== null) {
         return;
       }
-      const ordinary = this.jobs.filter((job) => job.kind !== "last" && !this.question());
+      if (this.job !== null) {
+        // (what is "last" posts nothing while the panel asks: it says so, and need not wait for that)
+        const kind = asking ? "last" : "save";
+        this.start("beside", this.uploading && this.jobs.find((job) => job.kind === kind));
+        return;
+      }
+      const ordinary = this.jobs.filter((job) => job.kind !== "last" && !asking);
       const last = this.jobs.filter((job) => job.kind === "last");
-      const job = ordinary[0] || last[0];
+      this.start("job", ordinary[0] || last[0]);
+    }
+
+    start(place, job) {
       if (!job) {
         return;
       }
       this.jobs.splice(this.jobs.indexOf(job), 1);
-      this.job = job;
+      this[place] = job;
       job
         .run()
         .catch(() => false)
         .then((result) => {
-          this.job = null;
+          this[place] = null;
           if (result === AGAIN && !this.closed) {
             this.jobs.unshift(job);
           } else {
@@ -444,7 +480,7 @@
         this.showBeside();
         return;
       }
-      this.status("Saving…"); // (perhaps not at once: a file may be going up)
+      this.status("Saving…"); // (perhaps not at once: a file may be on its way off the draft)
       this.save().then((ok) => {
         if (ok) {
           this.showBeside();
@@ -472,7 +508,7 @@
     }
 
     schedule() {
-      if (this.closed || this.sending || this.conflict || this.gone) {
+      if (this.closed || (this.sending && !this.uploading) || this.conflict || this.gone) {
         return;
       }
       if (this.mid === null) {
@@ -496,9 +532,9 @@
     }
 
     // Save when the turn comes, unless nothing changed. One that waits already will do. A Send
-    // takes everything along, so none starts beside it.
+    // takes everything along, so none starts beside it; but it may have to wait for a file.
     save() {
-      if (this.closed || this.sending || this.conflict || this.gone) {
+      if (this.closed || (this.sending && !this.uploading) || this.conflict || this.gone) {
         return Promise.resolve(false);
       }
       const waiting = this.jobs.find((job) => job.kind === "save");
@@ -509,15 +545,20 @@
     async store(keepalive) {
       this.clearTimer();
       if (!this.due()) {
+        if (this.$(".compose-status").textContent === "Saving…") {
+          this.saySaved(); // (it was to be saved, and was taken back meanwhile)
+        }
         return true;
       }
       const text = this.text();
       this.posting();
       this.say("Saving…");
+      const params = this.body();
+      const step = this.step;
       try {
-        return this.saved(await post("/mail/compose/save", this.body(), keepalive), text);
+        return this.saved(await post("/mail/compose/save", params, keepalive), text, step);
       } catch (error) {
-        this.unsure = true;
+        this.lose();
         this.say("Could not save. Will try again.");
         this.schedule();
         return null;
@@ -526,7 +567,7 @@
       }
     }
 
-    saved(answer, text) {
+    saved(answer, text, step) {
       const { status, json } = answer;
       if (status === 200 && became(json) && !json.earlier) {
         this.finish(became(json));
@@ -536,33 +577,46 @@
         this.mine = false;
         this.unhold = false;
         this.savedText = text;
-        this.take(json);
-        this.say(json.note ? "Draft saved. " + json.note : "Draft saved");
+        this.take(json, step);
+        this.saySaved(json.note);
         if (this.unsaved()) {
           this.schedule();
         }
         return true;
       }
-      return this.failed(answer);
+      return this.failed(answer, step);
     }
 
-    // The draft as an answer states it.
-    take(json) {
-      this.outdated = this.outdated || json.cn !== this.cn;
-      this.mid = json.mid;
-      this.cn = json.cn;
-      this.panel.setAttribute("data-mid", String(json.mid));
-      this.showFiles(json.attachments || []);
-      this.forwardFrom = null;
-      this.unsure = false;
-      this.postedAs = null; // (it is a draft: nothing has gone)
-      this.dropped = [];
+    // An answer did not come.
+    lose() {
+      this.unsure = true;
+      this.lost = this.step;
     }
 
-    failed({ status, json }) {
+    // The draft as the answer to the request ``step`` states it. A save and the file it goes beside
+    // may be answered the other way round than they were done: what the draft was before the state
+    // that is known already is passed over.
+    take(json, step) {
+      if (json.mid !== this.mid || this.cn === null || json.cn >= this.cn) {
+        this.outdated = this.outdated || json.cn !== this.cn;
+        this.mid = json.mid;
+        this.cn = json.cn;
+        this.panel.setAttribute("data-mid", String(json.mid));
+        this.showFiles(json.attachments || []);
+        this.forwardFrom = null;
+      }
+      if (step > this.lost) {
+        this.unsure = false;
+        this.postedAs = null; // (it is a draft: nothing has gone)
+        this.dropped = [];
+      }
+    }
+
+    failed({ status, json }, step) {
       if (json.earlier) {
         this.overtaken(json);
       } else if (status === 409 && json.conflict) {
+        this.asks += 1;
         this.conflict = true;
         this.outdated = true;
         this.mid = json.mid || this.mid; // (the answer to the first save may have been lost)
@@ -573,7 +627,7 @@
         this.markGone();
       } else {
         if (json.mid) {
-          this.take(json); // (a Send that was refused after its save)
+          this.take(json, step); // (a Send that was refused after its save)
         }
         for (const line of this.lines().filter((each) => isLeftOut(each, json.left_out))) {
           this.fail(line, this.noRoom(0) || "not attached"); // (it counts among the others)
@@ -596,6 +650,7 @@
 
     // The panel's text goes over what was written elsewhere, and what waited goes on.
     keepMine() {
+      this.asks += 1;
       this.conflict = false;
       this.$(".compose-conflict").hidden = true;
       this.mine = true;
@@ -668,6 +723,7 @@
     // Nothing goes until the user has chosen: the bar says why, and the panel says ``first`` to
     // whoever tries all the same.
     stop(first, bar) {
+      this.asks += 1;
       this.gone = first;
       this.clearTimer();
       this.leaving = [];
@@ -685,6 +741,7 @@
 
     // The question is answered, and the next save is of the draft ``mid``, or makes one (null).
     goOnWith(mid) {
+      this.asks += 1;
       this.gone = "";
       this.$(".compose-gone").hidden = true;
       this.mid = mid;
@@ -763,7 +820,7 @@
 
     // The draft has a file that was not listed: one that has just gone up, or one that got there
     // with a request whose answer was lost. If it was taken off the list since, it goes; if a line
-    // says that it is not attached, that line goes.
+    // says that it is not attached, or not yet, that line goes.
     arrived(line, file) {
       const at = this.dropped.findIndex((other) => sameFile(other, file));
       if (at >= 0) {
@@ -771,11 +828,9 @@
         this.removeFile(line);
         return;
       }
-      const failed = this.lines().find(
-        (other) => other.hasAttribute("data-failed") && shows(other, file),
-      );
-      if (failed) {
-        failed.remove();
+      const old = this.lines().find((other) => !goesAlong(other) && shows(other, file));
+      if (old) {
+        old.remove();
       }
     }
 
@@ -862,6 +917,9 @@
     }
 
     async upload(file, line) {
+      if (!line.isConnected) {
+        return true; // (the draft has it from a request whose answer was lost)
+      }
       if (this.mid === null || this.mine || this.unsure) {
         this.wanted = true; // an attachment needs the draft, and the page has to know how it is
         const saved = await this.store();
@@ -875,27 +933,39 @@
           this.fail(line, "could not upload");
           return false;
         }
+        if (!line.isConnected) {
+          return true; // (as that answer says)
+        }
       }
-      const answer = await this.transfer(file, line.querySelector("progress"));
+      const asks = this.asks;
+      const sent = this.transfer(file, line.querySelector("progress"));
+      const { step } = this.uploading;
+      const answer = await sent;
+      if (this.beside !== null) {
+        await this.beside.done; // (whatever that one hears, it was not said to this one)
+      }
       if (answer === null) {
-        this.unsure = true;
+        this.lose();
         this.fail(line, "could not upload");
         this.schedule();
         return false;
       }
-      if (answer.status === 200 && answer.json.ok) {
-        this.take(answer.json);
+      if (answer.status === 200 && answer.json.ok && !this.gone && answer.json.mid === this.mid) {
+        this.take(answer.json, step);
         line.remove();
         return true;
       }
+      if (this.asks !== asks) {
+        return AGAIN; // (a save beside it was told more, and this is about the draft before that)
+      }
       if (answer.json.conflict || answer.json.gone) {
-        this.failed(answer);
+        this.failed(answer, step);
         if (this.question()) {
           return AGAIN;
         }
       }
       if (answer.json.mid) {
-        this.take(answer.json);
+        this.take(answer.json, step);
       }
       this.fail(line, answer.json.error || "could not upload");
       return false;
@@ -917,16 +987,16 @@
         let timer = null;
         const end = (answer) => {
           window.clearTimeout(timer);
-          this.breakOff = null;
+          this.uploading = null;
           resolve(answer);
         };
-        this.breakOff = () => {
+        const breakOff = () => {
           end(null);
           request.abort();
         };
         const wait = (ms) => {
           window.clearTimeout(timer);
-          timer = window.setTimeout(() => this.breakOff(), ms);
+          timer = window.setTimeout(breakOff, ms);
         };
         request.open("POST", "/mail/compose/attach");
         request.setRequestHeader("X-CSRF-Token", csrfToken());
@@ -946,6 +1016,11 @@
         };
         wait(STALL_MS);
         request.send(data);
+        this.uploading = { step: this.step, breakOff };
+        this.next(); // (a save that waits)
+        if (this.unsaved()) {
+          this.schedule();
+        }
       });
     }
 
@@ -971,16 +1046,17 @@
           return true; // (the draft does not have it any more, perhaps another with its number)
         }
         const params = this.stamp();
+        const step = this.step;
         params.set("number", String(numberOf(line)));
         try {
           const answer = await post("/mail/compose/attach/remove", params);
           if (answer.status === 200 && answer.json.ok) {
-            this.take(answer.json);
+            this.take(answer.json, step);
           } else if (answer.json.conflict || answer.json.gone) {
-            this.failed(answer);
+            this.failed(answer, step);
           }
         } catch (error) {
-          this.unsure = true;
+          this.lose();
           this.schedule();
         }
       }
@@ -1066,7 +1142,7 @@
       try {
         return await post(url, params, true);
       } catch (error) {
-        this.unsure = true;
+        this.lose();
         return {};
       } finally {
         this.posted = false;
@@ -1080,7 +1156,7 @@
       this.closing = null;
       this.clearTimer();
       this.jobs = this.jobs.filter((job) => job.kind !== "save"); // (this takes everything along)
-      return this.turn("last", async () => {
+      return this.atLast(async () => {
         const answer = await this.deliver(url, extra).catch(() => ({}));
         if (answer === AGAIN) {
           return AGAIN;
@@ -1125,7 +1201,7 @@
         }
         button.disabled = false;
         if (answer.json) {
-          this.failed(answer);
+          this.failed(answer, this.step);
         } else {
           this.status(answer.why || "Could not send. Check your connection and try again.");
         }
@@ -1185,7 +1261,7 @@
         }
         this.status(answer.why || "");
         if (answer.json) {
-          this.failed(answer);
+          this.failed(answer, this.step);
           if (!this.question()) {
             this.status("");
             refuse(answer.json.error || "That did not work.");
@@ -1217,8 +1293,8 @@
       this.closed = true;
       this.clearTimer();
       this.jobs = [];
-      if (this.breakOff) {
-        this.breakOff();
+      if (this.uploading) {
+        this.uploading.breakOff();
       }
       this.panel.remove();
       if (current === this) {
@@ -1292,7 +1368,7 @@
       }
       const asked = {};
       this.closing = asked;
-      await this.turn("last", async () => {
+      await this.atLast(async () => {
         if (this.closing !== asked) {
           return false; // (it was taken back, or Send was pressed after all)
         }
@@ -1349,8 +1425,7 @@
     }
 
     // The page is out of sight. A phone may drop it later without another word, so what is not
-    // saved is saved now. It has its turn all the same: the user may come back in a moment, and a
-    // file that is going up would come too late if this went before it.
+    // saved is saved now. It has its turn all the same: the user may come back in a moment.
     hide() {
       const asks = ".compose-dialog, .compose-later";
       const asking = this.outside(this.panel.querySelectorAll(asks)).some((each) => !each.hidden);

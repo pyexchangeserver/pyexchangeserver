@@ -224,6 +224,10 @@ class Composer:
         """A button of the panel: ``send``, ``save``, ``close``, ``later``, ``keep`` ..."""
         await self._do("press", selector=f'[data-compose="{name}"]')
 
+    async def tap(self, name: str) -> None:
+        """The same with a finger, on a phone: the focus stays in the message."""
+        await self._do("tap", selector=f'[data-compose="{name}"]')
+
     async def key(self, name: str, selector: str | None = None, **more: Any) -> None:
         await self._do("key", selector=selector, key=name, more=more)
 
