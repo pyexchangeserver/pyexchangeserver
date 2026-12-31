@@ -333,6 +333,79 @@ def test_back_replaces_what_is_in_main_and_closes_what_hung_over_it() -> None:
         assert "hx-history-elt" not in left["response"] and left["into"] == "body"
 
 
+EARLY_HARNESS = r"""
+const fs = require("fs");
+const listeners = [];
+global.document = {
+  addEventListener: (name, fn, capture) => listeners.push({ name, fn, capture: capture === true }),
+  querySelectorAll: () => [],
+};
+global.window = {};
+eval(fs.readFileSync(process.argv[1], "utf8"));
+const processed = [];
+const fire = (name, target, capture) => {
+  for (const each of listeners) {
+    if (each.name === name && each.capture === capture) each.fn({ target, preventDefault() {} });
+  }
+};
+const htmx = {
+  process(element) {
+    processed.push(element.kind);
+    fire("htmx:afterProcessNode", element, false);
+  },
+};
+// what is given to htmx on the way down, before the event is at the element itself
+const use = (target, name = "click") => {
+  processed.length = 0;
+  fire(name, target, true);
+  return processed.slice();
+};
+const element = (kind) => ({ kind, matches: () => false, closest(sel) { return sel.split(", ").includes(kind) ? this : null; } });
+const folder = element("a[hx-get]");
+const row = element("a[hx-get]");
+const out = { "without htmx": use(folder) };
+window.htmx = htmx;
+out["a folder"] = use(folder);
+out["the folder again"] = use(folder);
+fire("htmx:afterProcessNode", row, false);
+out["a row that htmx has"] = use(row);
+out["the search field"] = use(element("form[hx-get]"), "submit");
+out["a button of a form"] = use(element("form[hx-post]"));
+out["a button that posts"] = use(element('[type="submit"][hx-post]'));
+out["a button that does nothing by itself"] = use(element('[type="button"][hx-post]'));
+out["a link to another app"] = use(element("a"));
+out["the page"] = use({});
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason=NO_RUNTIME)
+def test_what_is_used_before_htmx_has_taken_it_over_is_given_to_it_first() -> None:
+    """htmx does that when the page has settled, a moment after a new list is on the screen. The
+    second press of a double click on a folder came before, and the browser loaded a whole new
+    page: the mail that was being written was not on it."""
+    assert NODE is not None
+    result = subprocess.run(  # noqa: S603
+        [NODE, "-e", EARLY_HARNESS, str(STATIC_ROOT / "js" / "components.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(result.stdout) == {
+        "without htmx": [],  # (it stays the plain link it is)
+        "a folder": ["a[hx-get]"],
+        "the folder again": [],  # one that htmx has is left alone: its request may be on its way
+        "a row that htmx has": [],
+        "the search field": ["form[hx-get]"],
+        "a button of a form": ["form[hx-post]"],
+        "a button that posts": ['[type="submit"][hx-post]'],
+        "a button that does nothing by itself": [],
+        "a link to another app": [],
+        "the page": [],
+    }
+
+
 async def test_a_page_opened_before_the_update_can_go_back(make_web: WebFactory) -> None:
     """Its script does not name ``<main>``, so its Back takes the whole body. If the page it gets
     had the attribute, htmx would put what is in ``<main>`` there: no top bar, and no place for the

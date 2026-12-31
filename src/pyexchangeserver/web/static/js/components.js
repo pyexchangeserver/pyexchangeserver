@@ -94,6 +94,19 @@
     }
   });
 
+  // htmx takes over what it has put into the page a moment later, when the page has settled. The
+  // second press of a double click on a folder came in that moment and followed the plain link: a
+  // whole new page, and the mail that was being written was not on it. So it was with a form.
+  const taken = new WeakSet();
+  const LOADS = 'a[hx-get], form[hx-get], form[hx-post], [type="submit"][hx-post]';
+  document.addEventListener("htmx:afterProcessNode", (event) => taken.add(event.target));
+  for (const name of ["click", "submit"]) {
+    document.addEventListener(name, (event) => {
+      const used = event.target.closest?.(LOADS);
+      if (used && !taken.has(used)) window.htmx?.process(used);
+    }, true);
+  }
+
   document.addEventListener("focusin", event => {
     if (event.target.closest) closeMenus(event.target.closest("details.menu"));
   });
