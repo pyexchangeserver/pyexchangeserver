@@ -21,6 +21,7 @@ Save and send take: ``compose_id`` (the page's, 16-64 hex), ``mid`` and ``cn`` (
 change number once it exists; ``cn`` is checked: ``409`` and the current ``cn`` when the draft
 changed elsewhere, unless ``force=1``), ``from``, ``to`` / ``cc`` / ``bcc`` (repeated), ``subject``,
 ``body`` (the editor's HTML), ``in_reply_to``, ``references``, ``source`` (``102|103|104:<mid>``),
+``source_id`` (that message's Message-ID, by which it is found when it was moved meanwhile),
 ``forward`` (the original's mid) and ``forward_keep`` (its attachment numbers to take along).
 
 Every request also says whose it is: ``page``, a random name that one open panel gives itself (two
@@ -35,7 +36,8 @@ had gone before; ``"note"`` when something the user should read came with the sa
 {"conflict", "cn"}`` (and ``"mid"``, when the request named no draft), ``410 {"gone"}`` (the draft
 was deleted elsewhere: it is never made again from a request that names it, the page offers "Save
 as New Draft"), ``422 {"error"}``, ``413 {"error"}`` (an upload over the cap). What is refused
-after a save has stored the draft has ``mid``, ``cn`` and ``attachments`` beside its ``error``.
+after a save has stored the draft has ``mid``, ``cn`` and ``attachments`` beside its ``error``, and
+a forward that cannot take all of its files along the numbers of those in ``left_out``.
 
 The recipients are bounded BEFORE they are parsed (``drafts.MAX_RECIPIENT_CHARS``) and parsed off
 the event loop, and so is the decoding of the urlencoded form itself (``MAX_FORM_BYTES``,
@@ -253,8 +255,11 @@ def _draft(outcome: DraftOutcome) -> dict[str, object]:
 
 
 def _refusal(error: str, saved: DraftOutcome | None) -> web.Response:
-    """The answer to what was refused although the draft was ``saved`` before."""
+    """The answer to what was refused: what the draft is now when it was ``saved`` before, and the
+    files (their numbers in the original) for want of which a forward was not."""
     known = _draft(saved) if saved is not None and saved.status == "ok" else {}
+    if saved is not None and saved.left_out:
+        known["left_out"] = list(saved.left_out)
     return _json({"error": error or "That did not work.", **known}, 422)
 
 
@@ -276,7 +281,7 @@ def _answer(outcome: DraftOutcome, *, unnamed: bool = False) -> web.Response:
         return _json({"conflict": True, "cn": outcome.change_number, **which}, 409)
     if outcome.status == "gone":
         return _json({"gone": True}, 410)
-    return _json({"error": outcome.error or "That did not work."}, 422)
+    return _refusal(outcome.error, outcome)
 
 
 def _parse_recipients(
@@ -424,7 +429,7 @@ class ComposeRoutes:
         if len(to) + len(cc) + len(bcc) > drafts.MAX_RECIPIENTS:
             return _json({"error": f"At most {drafts.MAX_RECIPIENTS} recipients."}, 422)
         body = await self.dbwork.compute(_clean_body, str(form.get("body", "")), key=info.id_hash)
-        source = str(form.get("source", ""))
+        source, source_id = str(form.get("source", "")), form.get("source_id")
         data = DraftData(
             compose_id=compose_id,
             sender=str(form.get("from", "")),
@@ -438,6 +443,7 @@ class ComposeRoutes:
             in_reply_to=strip_xml_illegal(str(form.get("in_reply_to", "")))[:998],
             references=strip_xml_illegal(str(form.get("references", "")))[:4000],
             source=source if _SOURCE.match(source) else "",
+            source_id=None if source_id is None else strip_xml_illegal(str(source_id))[:998],
             forward_from=parse_id(form.get("forward")),
             forward_keep=parse_mids(form.get("forward_keep")),
             when=str(form.get("when", ""))[:40],

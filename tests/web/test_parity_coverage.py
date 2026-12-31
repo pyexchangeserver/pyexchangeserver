@@ -145,6 +145,7 @@ READS: dict[str, set[str]] = {
     "mail.drafts": {
         "already_sent",  # the first read of a Send: is its Sent copy there already; reads only
         "attachments_room",
+        "draft_state",  # the answer to a request that changes nothing: the draft as it is
         "find_draft",
         "identities",
         "new_compose",  # builds the compose panel's state (a seed); saves nothing

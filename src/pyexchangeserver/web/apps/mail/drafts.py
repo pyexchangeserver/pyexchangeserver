@@ -100,10 +100,10 @@ from email.utils import getaddresses
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from .... import outgoing
+from .... import itemactions, outgoing
 from ....compose import (
     MSG_IN_REPLY_TO,
     MSG_REFERENCES,
@@ -202,6 +202,9 @@ MAX_ATTACHMENTS_BYTES = 35 * 1024 * 1024
 COMPOSE_ID = re.compile(r"[0-9a-f]{16,64}\Z")
 #: The property that remembers what a draft answers: ``"<verb>:<mid of the original>"``.
 SOURCE_KEY = "web:reply_source"
+#: The Message-ID of that original, which it keeps when it is archived, moved or trashed. (Each of
+#: them gives it a new ``mid``.)
+SOURCE_ID_KEY = "web:reply_source_id"
 MAX_BODY_CHARS = 2_000_000
 MAX_RECIPIENTS = 200
 #: What a save or send may post as recipients, before any of it is parsed: the number of
@@ -426,8 +429,9 @@ class ComposeSeed:
     attachments: tuple[AttachmentInfo, ...]
     in_reply_to: str = ""
     references: str = ""
-    #: ``"102:<mid>"`` when this answers a message ("" otherwise).
+    #: ``"102:<mid>"`` when this answers a message ("" otherwise), and that message's Message-ID.
     source: str = ""
+    source_id: str = ""
     #: A forward's original: its files are offered, and copied into the draft on its first save.
     forward_from: int | None = None
     forward_files: tuple[AttachmentInfo, ...] = ()
@@ -470,13 +474,29 @@ def _address_list(people: Sequence[Person]) -> str:
     return html_lib.escape(", ".join(p.text for p in people))
 
 
-def _original(session: Session, mailbox_id: int, mid: int) -> Item | None:
+def _original(session: Session, mailbox_id: int, mid: int, message_id: str = "") -> Item | None:
+    """The message a draft answers or forwards: by its ``mid``, or by its ``message_id`` when it was
+    archived, moved or trashed since, which gave it another ``mid``. Of several copies it is the one
+    that was moved last. (What lies in Drafts under that id may say something else by now.)"""
+    mail = (
+        Item.mailbox_id == mailbox_id,
+        Item.is_associated.is_(False),
+        itemactions.mail_class_clause(),
+    )
+    found = session.scalar(select(Item).where(*mail, Item.mid == mid))
+    if found is not None or not message_id:
+        return found
+    unsent = (SpecialFolder.DRAFTS.value, SpecialFolder.OUTBOX.value)
     return session.scalar(
-        select(Item).where(
-            Item.mailbox_id == mailbox_id,
-            Item.mid == mid,
-            Item.is_associated.is_(False),
+        select(Item)
+        .join(Folder, Folder.id == Item.folder_id)
+        .where(
+            *mail,
+            Item.internet_message_id == message_id,
+            or_(Folder.special_role.is_(None), Folder.special_role.not_in(unsent)),
         )
+        .order_by(Item.mid.desc())
+        .limit(1)
     )
 
 
@@ -550,7 +570,7 @@ def new_compose(
     tokens = message_id_tokens(original.internet_message_id or "")
     message_id = tokens[-1] if tokens else ""
     quoted = _clean_original(original.body, original.native_body_type)
-    source = f"{verb}:{original.mid}"
+    source, source_id = f"{verb}:{original.mid}", original.internet_message_id or ""
     if forward:
         header = (
             "<div>Begin forwarded message:</div><div><br></div>"
@@ -578,6 +598,7 @@ def new_compose(
             body,
             (),
             source=source,
+            source_id=source_id,
             forward_from=original.mid,
             forward_files=detail.files,
             title="Forward",
@@ -616,6 +637,7 @@ def new_compose(
         in_reply_to=message_id,
         references=references,
         source=source,
+        source_id=source_id,
         title="Reply All" if replyall else "Reply",
         size_cap=size_cap,
     )
@@ -646,7 +668,7 @@ def _open_draft(
     )
     message_id = item.internet_message_id or ""
     compose_id = _compose_id_of(message_id) or new_compose_id()
-    source = next((p.value_text for p in item.properties if p.prop_key == SOURCE_KEY), "") or ""
+    source = _stored(item, SOURCE_KEY) or ""
     headers_reply = _in_reply_to(item)
     to, cc, bcc = (
         _people_of(item, kind, unfinished=True)
@@ -656,8 +678,29 @@ def _open_draft(
         compose_id, item.mid, item.change_number, chosen.address, ids,
         to, cc, bcc, item.subject or "", html, detail.files,
         in_reply_to=headers_reply, references=message_references(item) or "", source=source,
-        title=item.subject or "New Message", size_cap=size_cap,
+        source_id=_source_id(session, item), title=item.subject or "New Message", size_cap=size_cap,
     )  # fmt: skip
+
+
+def _answered(session: Session, item: Item) -> tuple[int | None, Item | None]:
+    """What the draft ``item`` is (102 a reply, 103 to all, 104 a forward) and the message it
+    answers. A reply that was begun before the server kept the Message-ID of that message names it
+    in its In-Reply-To."""
+    verb, _, mid = (_stored(item, SOURCE_KEY) or "").partition(":")
+    number = parse_uint(mid)
+    if number is None:
+        return None, None
+    message_id = _stored(item, SOURCE_ID_KEY) or _stored(item, MSG_IN_REPLY_TO) or ""
+    return parse_uint(verb), _original(session, item.mailbox_id, number, message_id)
+
+
+def _source_id(session: Session, item: Item) -> str:
+    """The Message-ID of the message the draft ``item`` answers, for the page to give back."""
+    known = _stored(item, SOURCE_ID_KEY)
+    if known is not None:
+        return known
+    _verb, original = _answered(session, item)
+    return (original.internet_message_id or "") if original is not None else ""
 
 
 def _in_reply_to(item: Item) -> str:
@@ -750,6 +793,9 @@ class DraftData:
     in_reply_to: str = ""
     references: str = ""
     source: str = ""
+    #: The Message-ID of the message in ``source`` (``None``: the page does not say, because it was
+    #: open before the server was updated; what the draft has of it stays).
+    source_id: str | None = None
     forward_from: int | None = None
     forward_keep: tuple[int, ...] = ()
     #: Send later: the time the user chose, as the form posted it (``datetime-local`` text in
@@ -765,6 +811,12 @@ class DraftData:
         """Whether it names anybody who has no address yet."""
         return not all(valid_address(p.address) for p in self.recipients)
 
+    @property
+    def forward_id(self) -> str:
+        """The Message-ID of the message whose files are taken along ("" when it is not known)."""
+        known = self.source.partition(":")[2] == str(self.forward_from)
+        return (self.source_id or "") if known else ""
+
 
 @dataclass(frozen=True, slots=True)
 class DraftOutcome:
@@ -779,6 +831,8 @@ class DraftOutcome:
     #: Something the user should read although the draft was saved (a forward that could not take
     #: all of the original's files along).
     note: str = ""
+    #: The files of the original, by number, for want of which a forward was not sent.
+    left_out: tuple[int, ...] = ()
 
 
 def clean_body(markup: str) -> str:
@@ -902,11 +956,14 @@ def _raw_draft(identity: Identity, data: DraftData, message_id: str) -> bytes:
 def _threading_values(data: DraftData) -> dict[str, str | None]:
     """The stated threading headers, as EWS CreateItem stores them (a value that is empty is not
     stored -- ``None`` -- and the composed MIME says the same)."""
-    return {
+    values = {
         MSG_REFERENCES: data.references.strip() or None,
         MSG_IN_REPLY_TO: data.in_reply_to.strip() or None,
         SOURCE_KEY: data.source or None,
     }
+    if data.source_id is not None:
+        values[SOURCE_ID_KEY] = data.source_id or None
+    return values
 
 
 def _threading(item: Item, data: DraftData) -> None:
@@ -954,11 +1011,16 @@ def attachments_cap(config: Config | None) -> int:
 
 
 def _forwardable(
-    session: Session, mailbox_id: int, source_mid: int, keep: Sequence[int], cap: int
+    session: Session,
+    mailbox_id: int,
+    source_mid: int,
+    keep: Sequence[int],
+    cap: int,
+    message_id: str = "",
 ) -> tuple[list[Attachment], int]:
     """The original's chosen files that fit in ``cap`` bytes together (a forward is held to the
     same attachment total as :func:`add_file`), in order, and how many did not fit."""
-    source = _original(session, mailbox_id, source_mid)
+    source = _original(session, mailbox_id, source_mid, message_id)
     if source is None:
         return [], 0
     taken: list[Attachment] = []
@@ -973,6 +1035,37 @@ def _forwardable(
         total += original.size or 0
         taken.append(original)
     return taken, left_out
+
+
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """The files a forward was to take along and cannot: their numbers in the original, and why, for
+    the user to read. False when there are none."""
+
+    numbers: tuple[int, ...] = ()
+    why: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.numbers)
+
+
+def _left_out(
+    source: Item | None, keep: Sequence[int], taken: Sequence[Attachment], cap: int
+) -> _LeftOut:
+    """What :func:`_forwardable` did not take of the files ``keep``: those that do not fit, and
+    those that are not there (any more), as when the original itself is gone."""
+    there = {a.attach_number for a in source.attachments} if source is not None else set()
+    going = {a.attach_number for a in taken}
+    numbers = tuple(n for n in dict.fromkeys(keep) if n not in going)
+    missing = sum(1 for n in numbers if n not in there)
+    why = []
+    if missing:
+        files = "1 attachment is" if missing == 1 else f"{missing} attachments are"
+        gone = "there any more: the original message was deleted."
+        why.append(f"{files} not {gone if source is None else 'in the original message any more.'}")
+    if len(numbers) > missing:
+        why.append(_over_cap(len(numbers) - missing, cap))
+    return _LeftOut(numbers, " ".join(why))
 
 
 def _copy_forwarded(
@@ -1273,6 +1366,7 @@ def _unchanged(item: Item, data: DraftData, rows: Sequence[Recipient | DraftReci
         and (_stored(item, MSG_REFERENCES) or "") == data.references.strip()
         and (_stored(item, MSG_IN_REPLY_TO) or "") == data.in_reply_to.strip()
         and (_stored(item, SOURCE_KEY) or "") == data.source
+        and data.source_id in (None, _stored(item, SOURCE_ID_KEY) or "")
     )
 
 
@@ -1309,13 +1403,13 @@ def _resolve(
 @dataclass(frozen=True, slots=True)
 class _ForwardFacts:
     """What a new draft's forward takes along, as the read step found it: the original's chosen
-    files that fit (:func:`_forwardable`, numbered as the draft will number them) and how many did
-    not, the original's change number (``None``: there is no such message) to tell whether they are
-    still its files, and what the draft's MIME is composed from before the draft exists."""
+    files that fit (:func:`_forwardable`, numbered as the draft will number them) and which ones do
+    not go, the original's change number (``None``: there is no such message) to tell whether they
+    are still its files, and what the draft's MIME is composed from before the draft exists."""
 
     source_change_number: int | None
     files: tuple[DraftAttachment, ...]
-    left_out: int
+    left_out: _LeftOut
     owner_address: str
     message_id: str
     #: The original's attachment rows the files are copies of, by id, and whether their content was
@@ -1370,10 +1464,11 @@ def _read_forward(
     content: bool = True,
 ) -> _ForwardFacts:
     assert data.forward_from is not None
-    files, left_out = _forwardable(
-        session, mailbox_id, data.forward_from, data.forward_keep, attachments_cap(config)
+    cap = attachments_cap(config)
+    source = _original(session, mailbox_id, data.forward_from, data.forward_id)
+    files, _ = _forwardable(
+        session, mailbox_id, data.forward_from, data.forward_keep, cap, data.forward_id
     )
-    source = _original(session, mailbox_id, data.forward_from)
     return _ForwardFacts(
         source_change_number=source.change_number if source is not None else None,
         files=tuple(
@@ -1382,7 +1477,7 @@ def _read_forward(
             )
             for n, a in enumerate(files)
         ),
-        left_out=left_out,
+        left_out=_left_out(source, data.forward_keep, files, cap),
         owner_address=_mailbox(session, mailbox_id).owner.primary_address,
         message_id=web_message_id(data.compose_id, primary_domain(session, mailbox_id)),
         ids=tuple(a.id for a in files),
@@ -1433,10 +1528,7 @@ def read_save(
         if data.forward_from is not None and data.forward_keep:
             forward = _read_forward(session, mailbox_id, data, config, content=snapshot)
             if forward.left_out and sending:
-                cap = attachments_cap(config)
-                return SaveFacts(
-                    outcome=DraftOutcome("invalid", error=_over_cap(forward.left_out, cap))
-                )
+                return SaveFacts(outcome=_without(forward.left_out))
         weight = sum(f.size for f in forward.files) * 4 // 3 if forward is not None else 0
         return SaveFacts(
             identity=identity,
@@ -1602,11 +1694,13 @@ def plan_saved(
     return plan_save(facts, data), forward
 
 
-def _same_original(
-    session: Session, mailbox_id: int, source_mid: int, forward: _ForwardFacts
-) -> bool:
-    source = _original(session, mailbox_id, source_mid)
+def _same_original(source: Item | None, forward: _ForwardFacts) -> bool:
     return (source.change_number if source is not None else None) == forward.source_change_number
+
+
+def _without(left_out: _LeftOut) -> DraftOutcome:
+    """The answer to a Send of a forward that cannot take all of its files along: it does not go."""
+    return DraftOutcome("invalid", error=left_out.why, left_out=left_out.numbers)
 
 
 def write_save(
@@ -1636,12 +1730,11 @@ def write_save(
     if item is None:
         files: Sequence[Attachment | DraftAttachment] = ()
         ids: Sequence[int] = ()
-        left_out = 0
+        left_out = _LeftOut()
         planned: CreatePlan | None = plan if isinstance(plan, CreatePlan) else None
         if data.forward_from is not None and data.forward_keep:
-            if forward is not None and _same_original(
-                session, mailbox_id, data.forward_from, forward
-            ):
+            source = _original(session, mailbox_id, data.forward_from, data.forward_id)
+            if forward is not None and _same_original(source, forward):
                 files, left_out, ids = forward.files, forward.left_out, forward.ids
             else:
                 planned = None
@@ -1650,18 +1743,19 @@ def write_save(
                         "a web save copies the files again inside its transaction: the message "
                         "forwarded changed since it was read"
                     )
-                files, left_out = _forwardable(
-                    session, mailbox_id, data.forward_from, data.forward_keep, cap
+                taken, _ = _forwardable(
+                    session, mailbox_id, data.forward_from, data.forward_keep, cap, data.forward_id
                 )
+                files, left_out = taken, _left_out(source, data.forward_keep, taken, cap)
         if left_out and sending:
-            return DraftOutcome("invalid", error=_over_cap(left_out, cap))
+            return _without(left_out)
         item = _create(session, mailbox_id, user_id, data, identity, config, files, planned, ids)
         return DraftOutcome(
             "ok",
             item.mid,
             item.change_number,
             attachments=_attachment_infos(item),
-            note=_over_cap(left_out, cap) if left_out else "",
+            note=left_out.why,
         )
     if not force and change_number is not None and item.change_number != change_number:
         return DraftOutcome("conflict", item.mid, item.change_number)
@@ -2632,13 +2726,9 @@ def _commit_web_send(
         prepared=ready.wire_reading,
     )
     del ready  # (the rows are written: nothing reads the wire message or its reading again)
-    source = _stored(item, SOURCE_KEY) or ""
-    verb_text, _, source_mid = source.partition(":")
-    verb, replied_mid = parse_uint(verb_text), parse_uint(source_mid)
-    if verb in _VERBS.values() and replied_mid is not None:
-        original = _original(session, mailbox_id, replied_mid)
-        if original is not None:
-            record_verb(session, original, verb)
+    verb, original = _answered(session, item)
+    if verb in _VERBS.values() and original is not None:
+        record_verb(session, original, verb)
     delete_item(session, item)
     return SendOutcome("sent", recorded=tuple(take_pending_sends(session)))
 

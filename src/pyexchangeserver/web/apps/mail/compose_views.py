@@ -223,6 +223,7 @@ def compose_panel(
         data_mid=str(seed.mid) if seed.mid is not None else None,
         data_cn=str(seed.change_number) if seed.change_number is not None else None,
         data_source=seed.source,
+        data_source_id=seed.source_id or None,
         data_forward_from=str(seed.forward_from) if seed.forward_from is not None else None,
         data_size_cap=str(seed.size_cap) if seed.size_cap else None,
     )[

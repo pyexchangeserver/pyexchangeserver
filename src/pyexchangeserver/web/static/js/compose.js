@@ -149,6 +149,7 @@
       const cn = panel.getAttribute("data-cn");
       this.cn = cn ? parseInt(cn, 10) : null;
       this.source = panel.getAttribute("data-source") || "";
+      this.sourceId = panel.getAttribute("data-source-id") || "";
       const forward = panel.getAttribute("data-forward-from");
       this.forwardFrom = forward ? parseInt(forward, 10) : null;
       this.cap = parseInt(panel.getAttribute("data-size-cap") || "0", 10);
@@ -290,6 +291,7 @@
       params.set("in_reply_to", this.form.elements.in_reply_to.value);
       params.set("references", this.form.elements.references.value);
       params.set("source", this.source);
+      params.set("source_id", this.sourceId);
       if (this.forwardFrom !== null && this.mid === null) {
         params.set("forward", String(this.forwardFrom));
         params.set("forward_keep", this.forwardKeep().join(","));
@@ -513,6 +515,9 @@
       } else {
         if (json.mid) {
           this.take(json); // (a Send that was refused after its save)
+        }
+        for (const line of this.lines().filter((each) => isLeftOut(each, json.left_out))) {
+          this.fail(line, this.noRoom(0) || "not attached"); // (it counts among the others)
         }
         this.say(json.error || "That did not work.");
       }
@@ -1655,6 +1660,12 @@
 
   function isForwarded(line) {
     return line.hasAttribute("data-forward-number");
+  }
+
+  // The answer says which files of the original cannot go along with a forward.
+  function isLeftOut(line, numbers) {
+    const number = Number(line.getAttribute("data-forward-number"));
+    return isForwarded(line) && (numbers || []).includes(number);
   }
 
   function goesAlong(line) {
