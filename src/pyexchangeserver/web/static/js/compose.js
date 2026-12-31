@@ -1423,6 +1423,11 @@
         this.uploading.breakOff();
       }
       this.panel.remove();
+      try {
+        this.editor.destroy(); // (it listens on the document, and would keep the whole panel)
+      } catch (error) {
+        // whatever breaks in there: the panel is closed
+      }
       if (current === this) {
         current = null;
       }

@@ -502,6 +502,9 @@ class Squire {
   focus() {
     focusOn(this.root);
   }
+  destroy() {
+    this.destroyed = true;
+  }
   getSelection() {
     return { commonAncestorContainer: this.root };
   }
@@ -631,6 +634,7 @@ function state() {
     cn: page.cn,
     html: editor.html,
     writable: editor.root.getAttribute("contenteditable") === "true",
+    destroyed: !!editor.destroyed,
     asked: editor.asked,
     pressed: all(".compose-format button").filter((el) =>
       el.getAttribute("aria-pressed") === "true"

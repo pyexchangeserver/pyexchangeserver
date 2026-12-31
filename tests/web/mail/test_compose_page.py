@@ -601,6 +601,23 @@ async def test_only_a_picture_is_called_one(mail_web, types, html, refused) -> N
 # --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("how", ["send", "close", "discard"])
+async def test_the_editor_goes_with_its_panel(mail_web, how) -> None:
+    """It listens on the document: the whole panel stayed in the memory of the tab, one more with
+    each mail."""
+    harness, _mail = mail_web
+    async with composer(harness) as page:
+        await begin(page)
+        assert not page.destroyed
+        if how == "send":
+            await page.press("send")
+        else:
+            await page.write(MORE)
+            await page.press("close")
+            await page.choose("save" if how == "close" else "discard")
+        assert not page.open and page.destroyed
+
+
 @ENGINES
 async def test_saves_uploads_and_removals_take_turns(mail_web, engine) -> None:
     """Each is made when the one before it is answered, with the draft as it is by then: the
