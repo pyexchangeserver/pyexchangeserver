@@ -118,6 +118,9 @@ example domains such as `example.org` and IP addresses from the documentation ra
   for the relevant [suite results](protocol-coverage.md#microsoft-interop-test-suites) before
   merging. Keep `interop/` and the workflows' case lists intact when investigating a failure.
 
+The tests of the web pages run the shipped scripts with Node.js or Deno. They are skipped where
+neither is installed, so install one of them before you change a script in `web/static/js/`.
+
 To run the local code tests without the device tests, use `uv run pytest --ignore=tests/device`.
 This still runs most of the suite and can take hours.
 

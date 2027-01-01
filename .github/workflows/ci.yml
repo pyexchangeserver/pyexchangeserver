@@ -66,9 +66,9 @@ jobs:
       COVERAGE_CORE: sysmon
       COVERAGE_FILE: .coverage.${{ matrix.shard }}
     steps:
-      - name: Git, the host's Python and systemd-analyze (the image has none of them)
+      - name: Git, Node.js, the host's Python and systemd-analyze (the image has none of them)
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends git python3 systemd
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends git nodejs python3 systemd
           git config --system --add safe.directory '*'
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
