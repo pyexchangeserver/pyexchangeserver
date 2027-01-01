@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -117,6 +118,9 @@ async def test_the_panel_knows_whether_a_container_has_an_address_for_its_alerts
 
 def test_the_address_of_the_alerts_gets_a_line_of_its_own(tmp_path: Path) -> None:
     """The commands of the page, run as they are: beside a line that has no end, and in no file."""
+    shell = shutil.which("sh")  # (on Windows it is that of Git, and not in /bin)
+    if shell is None:
+        pytest.skip("there is no shell to run the commands in")
     deployment.configure(Config(deployment="docker"))
     *commands, start = deployment.alerts_command().splitlines()
     assert start == "docker compose up -d"
@@ -126,7 +130,7 @@ def test_the_address_of_the_alerts_gets_a_line_of_its_own(tmp_path: Path) -> Non
         if before:
             (folder / "secrets").mkdir()
             (folder / "secrets" / "monitor.env").write_text(before)
-        subprocess.run(["/bin/sh", "-ec", "\n".join(commands)], cwd=folder, check=True)
+        subprocess.run([shell, "-e"], input="\n".join(commands).encode(), cwd=folder, check=True)
         lines = (folder / "secrets" / "monitor.env").read_text().split("\n")
         assert [x for x in lines if x] == [
             *([before] if before else []),
