@@ -9,6 +9,26 @@ We follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.1.8]
+
+Mail is now on the disk before the server confirms it, so a power cut no longer takes any back. In
+webmail, what you see in a message is what goes out: every file, every address and every word, also
+when a file is still uploading, the connection drops or the draft was begun on your iPhone. Replies
+to people at Microsoft 365 and Outlook.com join their conversation. This release changes no database
+tables, so rolling back to 0.1.7 needs only the earlier image or tag.
+
+**Upgrade action on Docker, if you want alerts on your phone.** The server now sends alerts of its
+own and needs the address you gave the monitor. The new `compose.yaml` hands it
+`secrets/monitor.env`, so run `docker compose up -d` once after updating. If you maintain your own
+`compose.yaml`, first add [the lines from the guide](docs/install-docker.md#alerts-on-your-phone).
+Without them the server runs as before, and only the monitor's alerts arrive.
+
+**Upgrade action on systemd: refresh the maintenance tools.** This release changes them. Install them
+again from the new release before you deploy it, as
+[the upgrade guide](docs/operations.md#systemd-pyx-deploy-and-pyx-rollback) says. The new monitor
+alerts at once when the stored certificate is damaged. The old one says nothing then, and may advise
+a restart, which would take the server down.
+
 ### Fixed
 
 Mail, certificates and alerts:
